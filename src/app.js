@@ -1,0 +1,734 @@
+import { bookmarkUrl, buildFolderIndex, flattenBookmarks, findDuplicates, normalizeUrl, recommendFolder, searchBookmarks, searchFolders } from './core.js';
+import { analyzeBookmarks, validateProvider } from './ai.js';
+import { effectiveRules, expandedRules, RULES } from './protection.js';
+import { findDuplicateGroups } from './duplicates.js';
+import { applyBulkMoves } from './bulk-organize.js';
+import { embedTexts, rankSemantic } from './semantic.js';
+import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexState, listSemanticIndex, runSemanticIndex, withSemanticIndexLock } from './semantic-index.js';
+import { createAnalysisJob, runAnalysisJob, resetFailed } from './analysis-queue.js';
+import { fetchPageEvidence } from './page-analysis.js';
+import { checkLink, suggestReview } from './link-health.js';
+import { readLiveEligibility } from './live-guard.js';
+
+const $ = selector => document.querySelector(selector);
+const strings = {
+  en: {
+    navLibrary:'Library', navOrganize:'Organize', navHealth:'Link check', navActivity:'Activity', navPreferences:'PREFERENCES', navSettings:'Settings & privacy', privateByDefault:'Private by default', sidebarPrivacy:'Your bookmarks stay yours. Nothing is moved without your approval.', eyebrow:'A LITTLE MORE CLARITY', appTitle:'Your bookmarks, rediscovered.', appSubtitle:'Make sense of what you saved, one thoughtful step at a time.', refresh:'↻ Refresh', welcomeEyebrow:"LET'S GET STARTED", welcomeTitle:'Start with your permission.', welcomeText:"Allow access to see your existing Chrome bookmarks. Chrome grants read and change access together; this extension won't change anything without your confirmation. You can decline and decide later.", allowBookmarks:'Allow bookmark access', notNow:'Not now', welcomeNote:'No analysis or upload starts automatically. You can revoke access in Settings.', scopeLabel:'YOUR SCOPE', scope:'Analyze', scopeHint:'Choose the whole library or a folder including its subfolders.', localOnly:'Local by default', libraryEyebrow:'YOUR COLLECTION', libraryTitle:'The library', librarySubtitle:"Find what you've saved and see where it lives.", searchPlaceholder:'Search title, URL, folder or tags', newOnly:'Recently added', organizeEyebrow:'A GENTLE TIDY-UP', organizeTitle:'Suggestions, not surprises.', organizeSubtitle:'Review a suggestion, choose a destination, and confirm before anything moves.', organizeRuleTitle:'How local suggestions work', organizeRuleText:'We suggest a folder when other bookmarks from the same domain are mostly kept there. This is a simple rule, not an understanding of the website. Suggestions are not automatically applied.', healthEyebrow:'A FRESH LOOK', healthTitle:'Check your links.', healthSubtitle:'A failed request is a signal, not proof that a website is gone.', healthPrivacyTitle:'Before you check', healthPrivacyText:'Checking contacts each selected website, which can see your IP address and URL path (which may contain sensitive data). URL query strings and fragments are removed; cookies are not sent. Login, redirects, blocking and changed networks can lead to uncertain results. No bookmarks are deleted.', checkLinks:'Check displayed scope', stop:'Stop', activityEyebrow:'YOUR CHANGE LOG', activityTitle:'A little peace of mind.', activitySubtitle:'Review moves made here and undo when the bookmark has not changed since.', backupTitle:'Export a Chrome bookmark backup before organizing', backupText:'Chrome menu → Bookmarks and lists → Bookmark manager → ⋮ → Export bookmarks. Undo is best-effort, not a full backup. Chrome import adds bookmarks rather than replacing your existing collection.', settingsEyebrow:'YOUR CHOICES', settingsTitle:'Settings & privacy.', settingsSubtitle:'Choose what runs and what leaves your browser.', searchSettingTitle:'Search-page reminders', searchSettingText:'Show matching saved links and mark exact matches on selected search pages.', searchPrivacy:'Requires access to the selected search engines. The search term and result links are processed locally. The page can read displayed bookmarks; links with query parameters or fragments are omitted, but titles, folders and paths may still be sensitive. The page may change and matches can be incomplete.', aiTitle:'AI suggestions', aiText:'Optional, user-provided OpenAI-compatible endpoint. No AI requests are made automatically.', aiEndpoint:'API base URL', aiModel:'Model', aiKey:'API key (this session only)', aiPrivacy:"Only explicit single or batch analysis sends data. Single analysis sends titles, full URLs and folders; batch analysis can optionally send page content. URLs and content may be private. Results may be inaccurate. Credentials are not saved.", runAi:'Analyze up to 20 in scope', dataTitle:'Your data & permissions', dataText:"AI summaries, tags, check results and move history are stored locally in this extension; removing it deletes them. Local storage is not a secure secret vault. Export Chrome's native bookmarks separately.", exportData:'Export extension data', revoke:'Revoke bookmark access', footerLeft:'Made for the things worth saving.', all:'All bookmarks', bookmarks:'Bookmarks', folders:'Folders', duplicates:'Duplicate groups', recent:'Recently added', results:'shown', noBookmarks:'No bookmarks match this view.', noSuggestions:'No folder suggestions in this scope yet.', noChecks:'No checks in this scope yet.', noActivity:'No changes made by this extension yet.', sameDomain:'same-domain bookmarks in this folder', aiSuggested:'AI suggested folder · based on title and URL only', move:'Move…', confirmMove:'Move this bookmark?\n\n', from:'From', to:'To', moved:'Bookmark moved.', moveError:'Could not move this bookmark. It may have changed or be managed.', undo:'Undo', undone:'Undone', undoConflict:'Cannot undo: bookmark or folder changed since the move. Please review manually.', canceled:'Nothing was changed.', permissionDenied:'Permission was not granted.', enabled:'Enabled · turn off', disabled:'Enable search reminders', confirmSearch:'Enable Google and Bing search-page reminders?\n\nThe page can read the bookmark information displayed on it. Your search terms and result links are processed locally.', searchEnabled:'Search reminders enabled. Refresh open search pages to use them.', searchDisabled:'Search reminders disabled. Refresh open search pages to remove existing markers.', grantError:'Could not request permission.', noData:'No bookmarks in this scope.', confirmHealth:'Check links in this scope?\n\nThis requests broad HTTP/HTTPS website access and contacts each eligible website without cookies. URL paths may contain sensitive data. Query strings and fragments are removed. No links are deleted.', checking:'Checking', checked:'Check completed', stopped:'Check stopped', reachable:'Responded', uncertain:'Uncertain', failed:'Could not reach', skipped:'Skipped: unsupported or local address', status:'HTTP', confirmRevoke:'Revoke access to Chrome bookmarks? Your bookmarks will not be deleted. Search-page reminders will be disabled.', revoked:'Bookmark access revoked.', exportName:'bookmark-companion-data.json', aiConfirm:'Send up to 20 bookmarks and the available folder names to your selected AI provider?\n\nFull bookmark URLs (including query strings), titles and folder names may contain private information. The provider may retain or process them under its own policies. No page content is sent.', aiWorking:'Analyzing…', aiDone:'Analysis saved locally. Summaries are inferences, not verified page contents.', aiError:'Analysis failed. Check the provider settings and permissions.', aiNone:'No bookmarks in the selected scope.', summaryBasis:'AI inference from title and URL', loadMore:'Show more', manual:'Choose folder', moveHistory:'Moved', alreadyUndone:'Undone', currentFolder:'Current folder', recentHint:'The “recently added” list starts after this extension gets permission.', healthHint:'Only public-looking HTTP(S) URLs are checked; redirects are not followed.', scopeResults:'bookmarks', update:'Updated', aiOriginDenied:'Provider access was not granted.', searchNoPermission:'Allow bookmark access first.', noMatching:'No related bookmarks.', progressDone:'Done', warningLarge:'Only the first 500 eligible bookmarks will be checked in this run.', metaExport:'The exported file contains private bookmark metadata. Keep it safe.', checkError:'Unable to check links.', allFolders:'Folders', permissionMissing:'Please allow bookmark access first.'
+  },
+  zh: {
+    navLibrary:'书签库', navOrganize:'整理建议', navHealth:'链接检查', navActivity:'操作记录', navPreferences:'偏好设置', navSettings:'设置与隐私', privateByDefault:'默认本地处理', sidebarPrivacy:'书签始终由你掌控，未经确认不会移动。', eyebrow:'让收藏重新清晰', appTitle:'让你的书签，再次被发现。', appSubtitle:'从容整理曾经收藏的内容，让每一个有用的网页都能被找到。', refresh:'↻ 刷新', welcomeEyebrow:'开始之前', welcomeTitle:'一切从你的授权开始。', welcomeText:'允许访问现有 Chrome 书签。Chrome 会同时授予读取和修改权限；本插件承诺未经你的确认不修改书签。你可以拒绝，之后再决定。', allowBookmarks:'允许访问书签', notNow:'暂时不用', welcomeNote:'不会自动开始分析或上传。你可以在设置中撤销授权。', scopeLabel:'整理范围', scope:'分析范围', scopeHint:'选择全部书签，或选择某个目录及其所有子目录。', localOnly:'默认本地处理', libraryEyebrow:'你的收藏', libraryTitle:'书签库', librarySubtitle:'找回收藏的网页，看看它们存放在哪里。', searchPlaceholder:'搜索标题、网址、目录或标签', newOnly:'新添加的书签', organizeEyebrow:'轻松整理', organizeTitle:'只给建议，不做主张。', organizeSubtitle:'查看建议、选择目标目录，并确认后才会移动。', organizeRuleTitle:'本地建议如何生成', organizeRuleText:'如果同一网站的其他书签大多存放在某个目录，会推荐该目录。这只是简单规则，并不代表插件理解了网站内容；建议不会自动执行。', healthEyebrow:'重新检查', healthTitle:'检查链接。', healthSubtitle:'一次请求失败只是提示，并不能证明网站已经停止维护。', healthPrivacyTitle:'检查前请了解', healthPrivacyText:'检查会访问所选网站，网站可以看到你的 IP 地址和 URL 路径（路径也可能包含敏感信息）。会移除查询参数和片段，不发送 Cookie。登录、跳转、拦截或网络变化都可能导致结果不确定，不会删除书签。', checkLinks:'检查当前范围', stop:'停止', activityEyebrow:'操作记录', activityTitle:'每一次变更，都有记录。', activitySubtitle:'查看通过本插件进行的移动；书签未被其他操作改变时可尝试撤销。', backupTitle:'整理前请先导出 Chrome 原生书签备份', backupText:'Chrome 菜单 → 书签和清单 → 书签管理器 → ⋮ → 导出书签。撤销只能尽力恢复，不能代替备份；Chrome 导入书签通常会新增而不是覆盖现有收藏。', settingsEyebrow:'由你决定', settingsTitle:'设置与隐私。', settingsSubtitle:'选择哪些功能运行，以及哪些数据会离开浏览器。', searchSettingTitle:'搜索页面提醒', searchSettingText:'在所选搜索页面显示相关收藏，并标记精确匹配的已收藏链接。', searchPrivacy:'需要访问所选搜索引擎。搜索词和结果链接在本地处理。网站可能读取页面上显示的书签内容；不展示带查询参数或片段的书签，但标题、目录和路径仍可能包含敏感信息。页面结构变化可能导致匹配不完整。', aiTitle:'AI 建议', aiText:'可选配置自备的 OpenAI 兼容服务；不会自动发起 AI 请求。', aiEndpoint:'API 地址', aiModel:'模型名称', aiKey:'API 密钥（仅当前页面会话）', aiPrivacy:'仅在主动点击单次分析或批量分析后发送数据。单次分析发送标题、完整 URL 和目录；批量任务可选发送网页内容。URL 和正文可能包含隐私，结果可能有误。密钥不保存。', runAi:'分析范围内最多 20 条', dataTitle:'数据与权限', dataText:'AI 摘要、标签、检查结果和操作记录保存在插件本地；卸载插件会删除它们。本地存储不是安全的密钥保险箱。Chrome 原生书签需另外导出备份。', exportData:'导出插件数据', revoke:'撤销书签权限', footerLeft:'为值得收藏的内容而作。', all:'全部书签', bookmarks:'书签', folders:'目录', duplicates:'重复链接组', recent:'新添加', results:'条已显示', noBookmarks:'当前视图没有符合条件的书签。', noSuggestions:'当前范围暂时没有目录建议。', noChecks:'当前范围还没有检查结果。', noActivity:'本插件还没有进行过书签变更。', sameDomain:'条同网站书签保存在此目录', aiSuggested:'AI 推荐目录 · 仅依据标题和 URL', move:'移动…', confirmMove:'确认移动此书签？\n\n', from:'原位置', to:'目标位置', moved:'书签已移动。', moveError:'移动失败，书签可能已变化或受到管理策略限制。', undo:'撤销', undone:'已撤销', undoConflict:'无法撤销：书签或目录在移动后发生了变化，请手动检查。', canceled:'没有进行任何修改。', permissionDenied:'未获得权限。', enabled:'已开启 · 点击关闭', disabled:'开启搜索提醒', confirmSearch:'开启 Google 和 Bing 搜索页提醒？\n\n搜索页面可能读取显示在页面上的书签信息；搜索词和结果链接在本地处理。', searchEnabled:'搜索提醒已开启。请刷新已打开的搜索页面。', searchDisabled:'搜索提醒已关闭。请刷新已打开的搜索页面以移除现有标记。', grantError:'无法申请权限。', noData:'当前范围没有书签。', confirmHealth:'检查当前范围的链接？\n\n这会申请访问 HTTP/HTTPS 网站的广泛权限，并且不带 Cookie 逐个访问符合条件的网站。URL 路径可能包含敏感信息；查询参数和片段会被移除。不会删除任何书签。', checking:'正在检查', checked:'检查完成', stopped:'已停止检查', reachable:'网站有响应', uncertain:'结果不确定', failed:'无法访问', skipped:'已跳过：不支持或本地地址', status:'HTTP', confirmRevoke:'撤销 Chrome 书签权限？不会删除你的书签，搜索页提醒也将关闭。', revoked:'书签权限已撤销。', exportName:'bookmark-companion-data.json', aiConfirm:'向所选 AI 服务发送当前范围最多 20 条书签和可选目录名称？\n\n完整书签 URL（包括查询参数）、标题和目录名称可能包含隐私数据。服务商可能按照其政策保存或处理数据。不会发送网页正文。', aiWorking:'正在分析…', aiDone:'分析结果已保存到本地。摘要只是推测，不是经过核实的网页内容。', aiError:'分析失败，请检查服务商设置和权限。', aiNone:'当前范围没有书签。', summaryBasis:'AI 根据标题和 URL 推测', loadMore:'显示更多', manual:'选择目录', moveHistory:'已移动', alreadyUndone:'已撤销', currentFolder:'当前目录', recentHint:'“新添加的书签”从本插件获得授权后开始记录。', healthHint:'只检查看起来是公开地址的 HTTP(S) 链接，不跟随重定向。', scopeResults:'条书签', update:'已更新', aiOriginDenied:'未获得访问 AI 服务的权限。', searchNoPermission:'请先允许访问书签。', noMatching:'没有相关收藏。', progressDone:'完成', warningLarge:'单次最多检查前 500 条符合条件的书签。', metaExport:'导出文件包含可能敏感的书签元数据，请妥善保存。', checkError:'链接检查失败。', allFolders:'目录', permissionMissing:'请先允许访问书签。'
+  }
+};
+let language = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+let allBookmarks = [], allFolders = [], scopedBookmarks = [], scopedFolders = [];
+let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSet = new Set();
+let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, protectionRules = {}, profiles = [], semanticIndex = null;
+let batchSelection = new Set(), analysisController = null, operationActive = false, semanticActive = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, inboxLimit = 100, controller = null, toastTimer, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0;
+const selectedDestinations = new Map();
+Object.assign(strings.en, {navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'KEEP WHAT MATTERS',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Review exact and possible duplicates. Nothing is removed.',selectSuggestions:'Select displayed',applySuggestions:'Review selected moves',protectionTitle:'Folder protection',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Semantic search',semanticPrivacy:'Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build index for first 200 bookmarks',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data'});
+Object.assign(strings.zh, {navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'保留有用的收藏',duplicatesTitle:'重复书签',duplicatesText:'查看完全重复和可能重复的书签；不会自动删除。',selectSuggestions:'选择当前显示',applySuggestions:'预览所选移动',protectionTitle:'目录保护',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'语义搜索',semanticPrivacy:'需要配置兼容的 embedding 模型。建立索引会将标题、URL 和摘要发送给该服务；每次语义查询也会发送搜索词。向量保存在本地，可随时删除。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'为前 200 条书签建立索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据'});
+strings.en.testProvider = 'Test connection'; strings.zh.testProvider = '测试连接';
+strings.en.librarySemantic = 'AI semantic search'; strings.zh.librarySemantic = 'AI 语义搜索';
+strings.en.buildIndex = 'Build or resume index'; strings.zh.buildIndex = '建立或继续索引';
+strings.en.pauseIndex = 'Pause index'; strings.zh.pauseIndex = '暂停索引';
+const t = key => strings[language][key] || strings.en[key] || key;
+const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+function toast(message) { const node = $('#toast'); node.textContent = message; node.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { node.hidden = true; }, 4000); }
+function translate() {
+  document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+  document.querySelectorAll('[data-i18n]').forEach(node => { node.textContent = t(node.dataset.i18n); });
+  document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
+  $('#toggle-search').textContent = t(searchEnabled ? 'enabled' : 'disabled');
+  if (aiTargetId) $('#run-ai').textContent = language === 'zh' ? '分析已选择的书签' : 'Analyze selected bookmark';
+  updateScopeOptions(); render();
+}
+function showView(name) {
+  view = name;
+  if (name !== 'settings') { aiTargetId = null; $('#ai-status').textContent = ''; }
+  $('#run-ai').textContent = aiTargetId ? (language === 'zh' ? '分析已选择的书签' : 'Analyze selected bookmark') : t('runAi');
+  document.querySelectorAll('[data-view]').forEach(node => node.classList.toggle('active', node.dataset.view === name));
+  document.querySelectorAll('[data-panel]').forEach(node => { node.hidden = node.dataset.panel !== name; });
+  render();
+}
+function updateScopeOptions() {
+  const select = $('#scope-select'); const selected = select.value || 'all';
+  select.replaceChildren(); const all = el('option', '', t('all')); all.value = 'all'; select.append(all);
+  for (const folder of allFolders) { const option = el('option', '', folder.path); option.value = folder.id; select.append(option); }
+  select.value = [...select.options].some(option => option.value === selected) ? selected : 'all';
+  const protectedSelect = $('#protected-folder'); const protectedId = protectedSelect.value;
+  protectedSelect.replaceChildren();
+  for (const folder of allFolders) { const option = el('option','',folder.path); option.value = folder.id; protectedSelect.append(option); }
+  if ([...protectedSelect.options].some(option => option.value === protectedId)) protectedSelect.value = protectedId;
+  renderProtection();
+}
+async function updateScope({reset = true} = {}) {
+  const id = $('#scope-select').value, generation = ++scopeGeneration;
+  let bookmarks = allBookmarks, folders = allFolders;
+  if (id !== 'all') {
+    try {
+      const subtree = flattenBookmarks(await chrome.bookmarks.getSubTree(id));
+      const ids = new Set(subtree.bookmarks.map(item => item.id)), folderIds = new Set(subtree.folders.map(item => item.id));
+      bookmarks = allBookmarks.filter(item => ids.has(item.id)); folders = allFolders.filter(item => folderIds.has(item.id));
+    } catch { bookmarks = []; folders = []; }
+  }
+  if (generation !== scopeGeneration || id !== $('#scope-select').value) return;
+  scopedBookmarks = bookmarks; scopedFolders = folders;
+  if (reset) { displayLimit = 50; folderLimit = 50; organizeLimit = 100; inboxLimit = 100; batchSelection.clear(); selectedDestinations.clear(); }
+  render();
+}
+async function refresh() {
+  const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] });
+  $('#onboarding').hidden = allowed; $('#workspace').hidden = !allowed;
+  if (!allowed) return;
+  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null });
+  metadata = data.metadata; checks = data.checks; history = data.history; searchEnabled = data.searchEnabled; protectionRules = data.protectionRules; profiles = data.profiles; semanticIndex = data.semanticIndex;
+  for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).checked = data.searchEngines.includes(id);
+  ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(await chrome.bookmarks.getTree()));
+  newBookmarkIds = allBookmarks.filter(item => data.newBookmarksSince && item.dateAdded >= data.newBookmarksSince).map(item => item.id);
+  newBookmarkSet = new Set(newBookmarkIds);
+  folderIndex = buildFolderIndex(allBookmarks, allFolders); folderMap = new Map(allFolders.map(folder => [folder.id,folder]));
+  updateScopeOptions(); renderProfiles(); await updateScope({reset:false}); $('#toggle-search').textContent = t(searchEnabled ? 'enabled' : 'disabled');
+  for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).disabled = searchEnabled;
+  const {analysisJob} = await chrome.storage.local.get({analysisJob:null});
+  renderAnalysisProgress(analysisJob);
+  const all = await chrome.permissions.getAll?.();
+  if (all) $('#permission-status').textContent = `${language === 'zh' ? '当前授权' : 'Current grants'}: ${(all.permissions || []).join(', ')} · ${(all.origins || []).join(', ')}`;
+}
+function renderAnalysisProgress(job) {
+  $('#analysis-progress').textContent = job ? `${language === 'zh' ? '完成批次' : 'Completed batches'} ${job.complete.length} · ${language === 'zh' ? '待处理' : 'Pending'} ${job.pending.length} · ${language === 'zh' ? '处理中/失败' : 'Processing/failed'} ${job.processing.length + job.failed.length}` : '';
+  const container = $('#analysis-failures'); container.replaceChildren();
+  for (const failure of job?.failed || []) {
+    const bookmarks = job.bookmarks.slice(failure.batchIndex*20,(failure.batchIndex+1)*20);
+    container.append(el('p','',`${language === 'zh' ? '失败批次' : 'Failed batch'} ${failure.batchIndex+1} · ${failure.code}: ${bookmarks.map(item=>item.title).join('、')}`));
+  }
+}
+function hasRule(bookmark, rule) { return effectiveRules(bookmark, folderMap, protectionRules)[rule]; }
+async function verifyLiveBookmarks(bookmarks, checks) {
+  return readLiveEligibility({ ids:bookmarks, checks, getTree:()=>chrome.bookmarks.getTree(), getRules:async()=>(await chrome.storage.local.get({protectionRules:{}})).protectionRules });
+}
+async function authorizeProvider(baseUrl) {
+  const provider = new URL(baseUrl);
+  return chrome.permissions.request({origins:[`${provider.protocol}//${provider.hostname}/*`]});
+}
+function renderProtection() {
+  const own = protectionRules[$('#protected-folder').value] || {};
+  for (const rule of RULES) $(`#rule-${rule}`).checked = Boolean(own[rule]);
+}
+function renderProfiles() {
+  const select = $('#profile-select'); const current = select.value;
+  select.replaceChildren(); const blank = el('option','',language === 'zh' ? '选择配置' : 'Choose profile'); blank.value = ''; select.append(blank);
+  for (const profile of profiles) { const option = el('option','',profile.name); option.value = profile.id; select.append(option); }
+  if (profiles.some(profile => profile.id === current)) select.value = current;
+}
+function addStat(label, value, icon) { const box = el('div','stat card'); box.append(el('div','stat-label',label)); const bottom = el('div','stat-bottom'); bottom.append(el('span','stat-number',String(value)),el('span','stat-icon',icon)); box.append(bottom); return box; }
+function empty(container, message) { container.replaceChildren(el('div','empty',message)); }
+function titleNode(bookmark) {
+  const url = bookmarkUrl(bookmark.url);
+  const node = el(url ? 'a' : 'span','bookmark-title',bookmark.title);
+  if (url) { node.href = url; node.target = '_blank'; node.rel = 'noopener noreferrer'; }
+  return node;
+}
+function bookmarkRow(bookmark) {
+  const row = el('div','bookmark-row'); const icon = el('div','bookmark-icon',bookmark.title.trim().charAt(0).toUpperCase() || '↗');
+  const main = el('div','bookmark-main'); main.append(titleNode(bookmark), el('div','bookmark-url',bookmark.url), el('div','bookmark-path',bookmark.path));
+  const extra = metadata[bookmark.id];
+  if (extra?.summary) {
+    const basis = extra.basis === 'page-text' ? (language === 'zh' ? '依据网页正文（AI 生成）' : 'Based on page text (AI-generated)') : extra.basis === 'page-description' ? (language === 'zh' ? '依据页面描述（AI 生成）' : 'Based on page description (AI-generated)') : t('summaryBasis');
+    main.append(el('div','bookmark-description',`${basis}: ${extra.summary}`));
+    if (extra.evidenceAt) main.append(el('div','bookmark-path',`${language === 'zh' ? '分析时间' : 'Analyzed'}: ${new Date(extra.evidenceAt).toLocaleString()}`));
+  }
+  if (extra?.evidenceStatus && extra.evidenceStatus !== 'ok' && extra.evidenceStatus !== 'not-requested') main.append(el('div','bookmark-path',`${language === 'zh' ? '网页获取状态' : 'Page retrieval'}: ${extra.evidenceStatus}`));
+  if (Array.isArray(extra?.tags)) for (const tag of extra.tags.slice(0,5)) main.append(el('span','tag',tag));
+  row.append(icon,main); return { row, main };
+}
+function renderLibrary() {
+  const query = $('#search-input').value.trim();
+  const searchAll = Boolean(query && !searchScopeOverride);
+  let list = searchAll ? allBookmarks : scopedBookmarks;
+  if ($('#new-only').checked) { const ids = new Set(newBookmarkIds); list = list.filter(bookmark => ids.has(bookmark.id)); }
+  if (query) list = searchBookmarks(query, list, metadata, list.length);
+  const matchedFolders = query ? searchFolders(query,searchAll ? allFolders : scopedFolders) : [];
+  $('#search-scope-hint').textContent = query ? (searchAll ? ($('#new-only').checked ? (language === 'zh' ? '正在本地搜索全部目录和新增书签，不调用 AI。' : 'Searching all folders and recently added bookmarks locally; no AI request.') : (language === 'zh' ? '正在本地搜索全部书签与目录，不调用 AI。' : 'Searching all bookmarks and folders locally; no AI request.')) : (language === 'zh' ? '正在搜索所选目录及其子目录。' : 'Searching the selected folder and descendants.')) : '';
+  $('#library-count').textContent = `${list.length} ${t('scopeResults')}${matchedFolders.length ? ` · ${matchedFolders.length} ${t('folders')}` : ''}${$('#new-only').checked ? ` · ${t('recentHint')}` : ''}`;
+  const container = $('#library-list');
+  if (!list.length && !matchedFolders.length) return empty(container,t('noBookmarks'));
+  container.replaceChildren();
+  for (const folder of matchedFolders.slice(0,folderLimit)) {
+    const row=el('div','bookmark-row'); row.append(el('div','bookmark-icon','▤')); const main=el('div','bookmark-main');
+    main.append(el('div','bookmark-title',folder.title || folder.path),el('div','bookmark-path',folder.path)); row.append(main);
+    const button=el('button','button subtle small-button',language === 'zh' ? '打开目录' : 'Open folder');
+    button.addEventListener('click',async()=>{ searchScopeOverride=false; $('#search-input').value=''; $('#scope-select').value=folder.id; await updateScope(); }); row.append(button); container.append(row);
+  }
+  if (matchedFolders.length > folderLimit) { const button = el('button','load-more',`${language === 'zh' ? '显示更多目录' : 'Show more folders'} (${folderLimit} / ${matchedFolders.length})`); button.addEventListener('click',()=>{ folderLimit += 50; renderLibrary(); }); container.append(button); }
+  for (const bookmark of list.slice(0,displayLimit)) {
+    const { row } = bookmarkRow(bookmark);
+    if (!bookmark.managed && normalizeUrl(bookmark.url)) {
+      const actions = el('div','bookmark-actions'); const button = el('button','button subtle small-button',language === 'zh' ? 'AI 分析此条' : 'Analyze with AI');
+      button.addEventListener('click',()=>{ aiTargetId = bookmark.id; showView('settings'); $('#ai-status').textContent = `${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`; $('#ai-endpoint').focus(); });
+      actions.append(button); row.append(actions);
+    }
+    container.append(row);
+  }
+  if (list.length > displayLimit) { const button = el('button','load-more',`${t('loadMore')} (${displayLimit} / ${list.length})`); button.addEventListener('click',()=>{ displayLimit += 50; renderLibrary(); }); container.append(button); }
+}
+function suggestions() {
+  const result = scopedBookmarks.map(bookmark => {
+    if (bookmark.managed || hasRule(bookmark,'protect')) return null;
+    const extra = metadata[bookmark.id];
+    const candidate = extra?.suggestedFolderId && folderIndex.folderMap.get(extra.suggestedFolderId);
+    const aiFolder = candidate && candidate.id !== bookmark.parentId && !hasRule(candidate,'protect') ? candidate : null;
+    const rawRule = recommendFolder(bookmark,allBookmarks,allFolders,folderIndex);
+    const rule = rawRule && !hasRule(rawRule.folder,'protect') ? rawRule : null;
+    if (aiFolder) return { bookmark, folder: aiFolder, reason:t('aiSuggested') };
+    if (rule) return { bookmark, folder:rule.folder, reason:`${rule.count} ${t('sameDomain')}` };
+    return null;
+  }).filter(Boolean);
+  return result.sort((a,b) => Number(newBookmarkSet.has(b.bookmark.id)) - Number(newBookmarkSet.has(a.bookmark.id)));
+}
+function renderOrganize() {
+  const list = suggestions(); $('#suggestion-count').textContent = String(list.length); $('#organize-count').textContent = `${list.length} ${t('results')}`;
+  const container = $('#organize-list'); if (!list.length) return empty(container,t('noSuggestions'));
+  container.replaceChildren();
+  const display = list.slice(0,organizeLimit);
+  const visibleIds = new Set(display.map(item=>item.bookmark.id));
+  batchSelection = new Set([...batchSelection].filter(id=>visibleIds.has(id)));
+  for (const suggestion of display) {
+    const { row, main } = bookmarkRow(suggestion.bookmark); main.append(el('div','bookmark-description',`${suggestion.reason} → ${suggestion.folder.path}`));
+    if (newBookmarkSet.has(suggestion.bookmark.id)) main.append(el('span','tag',language === 'zh' ? '新书签' : 'New bookmark'));
+    const actions = el('div','bookmark-actions');
+    const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.setAttribute('aria-label', language === 'zh' ? '选择此建议' : 'Select suggestion'); checkbox.checked = batchSelection.has(suggestion.bookmark.id);
+    checkbox.addEventListener('change',()=>{ if (checkbox.checked) batchSelection.add(suggestion.bookmark.id); else batchSelection.delete(suggestion.bookmark.id); });
+    const select = el('select','move-select'); select.setAttribute('aria-label',t('manual')); select.dataset.bookmarkId = suggestion.bookmark.id;
+    for (const folder of allFolders.filter(item => !item.managed && !hasRule(item,'protect') && item.id !== suggestion.bookmark.parentId)) { const option = el('option','',folder.path); option.value = folder.id; select.append(option); }
+    const chosen = selectedDestinations.get(suggestion.bookmark.id);
+    select.value = [...select.options].some(option=>option.value===chosen) ? chosen : suggestion.folder.id;
+    select.addEventListener('change',()=>selectedDestinations.set(suggestion.bookmark.id,select.value));
+    const button = el('button','button subtle small-button',t('move'));
+    button.addEventListener('click',()=>moveBookmark(suggestion.bookmark,select.value,button)); actions.append(checkbox,select,button); row.append(actions); container.append(row);
+  }
+  if (list.length > display.length) { const button=el('button','load-more',`${t('loadMore')} (${display.length} / ${list.length})`); button.addEventListener('click',()=>{organizeLimit+=100;renderOrganize();}); container.append(button); }
+}
+function renderDuplicates() {
+  const container = $('#duplicates-list'); const groups = findDuplicateGroups(scopedBookmarks);
+  container.replaceChildren();
+  for (const [type, collections] of [['exact',groups.exact],['possible',groups.possible]]) {
+    for (const group of collections.slice(0,100)) {
+      container.append(el('div','small',type === 'exact' ? (language === 'zh' ? '完全重复' : 'Exact duplicate') : (language === 'zh' ? '可能重复 · 不自动修改' : 'Possible duplicate · no changes')));
+      for (const bookmark of group) container.append(bookmarkRow(bookmark).row);
+    }
+  }
+  if (!container.children.length) empty(container,language === 'zh' ? '当前范围没有发现重复书签。' : 'No duplicates in this scope.');
+}
+function renderInbox() {
+  const container = $('#inbox-list'); const recommended = new Set(suggestions().map(item=>item.bookmark.id));
+  const items = scopedBookmarks.filter(item => newBookmarkSet.has(item.id) || recommended.has(item.id) || (checks[item.id] && !['online','reachable'].includes(checks[item.id].status || checks[item.id].kind)));
+  if (!items.length) return empty(container,language === 'zh' ? '当前没有待处理事项。' : 'Nothing needs review.');
+  container.replaceChildren();
+  for (const bookmark of items.slice(0,inboxLimit)) {
+    const {row,main} = bookmarkRow(bookmark);
+    if (newBookmarkSet.has(bookmark.id)) main.append(el('span','tag',language === 'zh' ? '新书签' : 'New'));
+    if (recommended.has(bookmark.id)) main.append(el('span','tag',language === 'zh' ? '目录建议' : 'Folder suggestion'));
+    if (checks[bookmark.id] && !['online','reachable'].includes(checks[bookmark.id].status || checks[bookmark.id].kind)) main.append(el('span','tag',language === 'zh' ? '链接待复查' : 'Link to review'));
+    container.append(row);
+  }
+  if (items.length > inboxLimit) { const button=el('button','load-more',`${t('loadMore')} (${inboxLimit} / ${items.length})`); button.addEventListener('click',()=>{inboxLimit+=100;renderInbox();}); container.append(button); }
+}
+function renderHealth() {
+  const container = $('#health-list'); const items = scopedBookmarks.filter(item => checks[item.id]);
+  if (!items.length) return empty(container,t('noChecks'));
+  container.replaceChildren();
+  if (items.length > 200) container.append(el('div','small',language === 'zh' ? '仅显示前 200 条检查结果，请缩小目录范围查看更多。' : 'Showing the first 200 checks. Narrow the folder scope to see more.'));
+  for (const bookmark of items.slice(0,200)) {
+    const { row } = bookmarkRow(bookmark); const check = checks[bookmark.id];
+    const statusNames = language === 'zh' ? {online:'有响应',auth:'需要登录',blocked:'被拦截', 'not-found':'页面未找到',gone:'页面已移除',redirect:'跳转',uncertain:'结果不确定',unreachable:'无法访问',skipped:'已跳过'} : {online:'Responded',auth:'Authentication required',blocked:'Blocked','not-found':'Not found',gone:'Gone',redirect:'Redirect',uncertain:'Uncertain',unreachable:'Unreachable',skipped:'Skipped'};
+    const state = check.kind || check.status; const label = statusNames[state] || t(state);
+    const code = check.httpStatus || (typeof check.status === 'number' ? check.status : null);
+    const detail = el('div',`health-status ${['online','reachable'].includes(state) ? 'ok' : ['unreachable','failed'].includes(state) ? 'error' : ''}`,`${label}${code ? ` · HTTP ${code}` : ''}${suggestReview(check) ? (language === 'zh' ? ' · 建议人工复查' : ' · review manually') : ''}`);
+    row.append(detail); container.append(row);
+  }
+}
+function renderHistory() {
+  const container = $('#activity-list'); if (!history.length) return empty(container,t('noActivity'));
+  container.replaceChildren();
+  for (const entry of history.slice(0,historyLimit)) {
+    const row = el('div','bookmark-row'); row.append(el('div','bookmark-icon','↶')); const main = el('div','bookmark-main');
+    main.append(el('div','bookmark-title',entry.title),el('div','bookmark-path',`${entry.fromPath} → ${entry.toPath}`),el('div','bookmark-url',`${new Date(entry.at).toLocaleString()}${['pending','undo-pending'].includes(entry.state) ? (language === 'zh' ? ' · 状态待核对' : ' · status needs review') : ''}`)); row.append(main);
+    const button = el('button','button subtle small-button',t(entry.undone ? 'alreadyUndone' : 'undo')); button.disabled = Boolean(entry.undone || entry.state === 'undo-pending');
+    button.addEventListener('click',()=>undoMove(entry,button)); row.append(button); container.append(row);
+  }
+  if (history.length > historyLimit) { const button=el('button','load-more',t('loadMore')); button.addEventListener('click',()=>{historyLimit+=100;renderHistory();}); container.append(button); }
+}
+function render() {
+  if ($('#workspace').hidden) return;
+  const summary = $('#summary'); summary.replaceChildren(addStat(t('bookmarks'),scopedBookmarks.length,'◫'),addStat(t('folders'),scopedFolders.length,'▤'),addStat(t('duplicates'),findDuplicates(scopedBookmarks).length,'≋'),addStat(t('recent'),scopedBookmarks.filter(item => newBookmarkSet.has(item.id)).length,'✦'));
+  $('#suggestion-count').textContent = String(suggestions().length);
+  if (view === 'library') renderLibrary(); if (view === 'organize') renderOrganize(); if (view === 'health') renderHealth(); if (view === 'activity') renderHistory(); if (view === 'duplicates') renderDuplicates(); if (view === 'inbox') renderInbox();
+}
+async function withMetadataLock(callback) {
+  if (!navigator.locks?.request) throw new Error('lock unavailable');
+  return navigator.locks.request('bookmark-companion-metadata',callback);
+}
+async function lockMutation(callback) {
+  if (!navigator.locks?.request) throw new Error('lock unavailable');
+  return navigator.locks.request('bookmark-companion-mutation',{ifAvailable:true},async lock=>{
+    if (!lock) throw new Error('busy');
+    const latest = await chrome.storage.local.get({protectionRules:{}}); protectionRules = latest.protectionRules;
+    return callback();
+  });
+}
+async function moveBookmark(bookmark, folderId, button) {
+  const folder = allFolders.find(item => item.id === folderId && !item.managed); if (!folder || operationActive || hasRule(bookmark,'protect') || hasRule(folder,'protect')) return;
+  if (!confirm(`${t('confirmMove')}${bookmark.title}\n${t('from')}: ${bookmark.path}\n${t('to')}: ${folder.path}`)) return toast(t('canceled'));
+  if (operationActive) return;
+  button.disabled = true; operationActive = true;
+  let moveAttempted = false;
+  try {
+    await lockMutation(async()=>{
+    const liveTree = flattenBookmarks(await chrome.bookmarks.getTree());
+    const liveFolders = new Map(liveTree.folders.map(item=>[item.id,item]));
+    const liveBookmark = liveTree.bookmarks.find(item=>item.id===bookmark.id), liveDestination = liveFolders.get(folder.id);
+    if (!liveBookmark || !liveDestination || liveBookmark.path !== bookmark.path || liveDestination.path !== folder.path || effectiveRules(liveBookmark,liveFolders,protectionRules).protect || effectiveRules(liveDestination,liveFolders,protectionRules).protect) throw new Error('protected');
+    const [current] = await chrome.bookmarks.get(bookmark.id);
+    if (!current || current.unmodifiable || current.parentId !== bookmark.parentId || current.url !== bookmark.url || (current.title || current.url) !== bookmark.title) throw new Error('changed');
+    const [destination] = await chrome.bookmarks.get(folder.id); if (!destination || destination.url || destination.unmodifiable) throw new Error('invalid destination');
+    const entry = { id:crypto.randomUUID(), bookmarkId:bookmark.id, title:bookmark.title, url:bookmark.url, fromId:current.parentId, fromIndex:current.index, fromPath:bookmark.path, toId:folder.id, toPath:folder.path, at:Date.now(), undone:false, state:'pending' };
+    const stored = await chrome.storage.local.get({ history:[] });
+    let unresolved = stored.history.filter(item=>!item || ![undefined,'applied','undone'].includes(item.state)).length;
+    if (unresolved >= 500) throw new Error('history full');
+    const kept = [];
+    for (const item of stored.history) {
+      if (!item || ![undefined,'applied','undone'].includes(item.state)) { kept.push(item); unresolved--; }
+      else if (kept.length + unresolved < 499) kept.push(item);
+    }
+    history = [entry,...kept]; await chrome.storage.local.set({ history });
+    const recheck = flattenBookmarks(await chrome.bookmarks.getTree());
+    const recheckFolders = new Map(recheck.folders.map(item=>[item.id,item]));
+    const recheckBookmark = recheck.bookmarks.find(item=>item.id===bookmark.id), recheckDestination = recheckFolders.get(folder.id);
+    if (!recheckBookmark || !recheckDestination || recheckBookmark.parentId!==bookmark.parentId || recheckBookmark.index!==current.index || recheckBookmark.title!==bookmark.title || recheckBookmark.url!==bookmark.url || recheckBookmark.path!==bookmark.path || recheckDestination.path!==folder.path || effectiveRules(recheckBookmark,recheckFolders,protectionRules).protect || effectiveRules(recheckDestination,recheckFolders,protectionRules).protect) throw new Error('changed after journal');
+    moveAttempted = true;
+    await chrome.bookmarks.move(bookmark.id,{ parentId:folder.id });
+    try {
+      history = history.map(item => item.id === entry.id ? {...item,state:'applied'} : item);
+      await chrome.storage.local.set({ history });
+    } catch {
+      toast(language === 'zh' ? '书签已移动，但操作记录更新失败；请手动核对。' : 'Moved, but the change log could not be updated. Please review manually.');
+      await refresh(); return;
+    }
+    toast(t('moved')); await refresh();
+    });
+  } catch { toast(moveAttempted ? (language === 'zh' ? '操作结果待核对，请检查书签和操作记录。' : 'Move status is uncertain. Please check the bookmark and activity log.') : t('moveError')); button.disabled = false; await refresh(); }
+  finally { operationActive = false; }
+}
+async function undoMove(entry, button) {
+  if (operationActive) return;
+  const sourceFolder = folderMap.get(entry.toId), destinationFolder = folderMap.get(entry.fromId);
+  const bookmark = allBookmarks.find(item => item.id === entry.bookmarkId);
+  if (!bookmark || !sourceFolder || !destinationFolder || hasRule(bookmark,'protect') || hasRule(destinationFolder,'protect')) return toast(t('undoConflict'));
+  button.disabled = true; operationActive = true;
+  let moveAttempted = false;
+  try {
+    await lockMutation(async()=>{
+    const liveTree = flattenBookmarks(await chrome.bookmarks.getTree());
+    const liveFolders = new Map(liveTree.folders.map(item=>[item.id,item]));
+    const liveBookmark = liveTree.bookmarks.find(item=>item.id===bookmark.id), liveDestination = liveFolders.get(destinationFolder.id);
+    if (!liveBookmark || !liveDestination || effectiveRules(liveBookmark,liveFolders,protectionRules).protect || effectiveRules(liveDestination,liveFolders,protectionRules).protect) throw new Error('protected');
+    const [current] = await chrome.bookmarks.get(entry.bookmarkId); const [folder] = await chrome.bookmarks.get(entry.fromId);
+    if (!current || current.unmodifiable || !folder || folder.url || folder.unmodifiable || current.parentId !== entry.toId || current.url !== entry.url || (current.title || current.url) !== entry.title) throw new Error('changed');
+    const siblings = await chrome.bookmarks.getChildren(entry.fromId);
+    const stored = await chrome.storage.local.get({ history:[] });
+    const matches = stored.history.filter(item=>item?.id===entry.id), saved = matches[0];
+    if (matches.length!==1 || saved.undone || ![undefined,'applied','pending'].includes(saved.state) || saved.bookmarkId!==entry.bookmarkId || saved.fromId!==entry.fromId || saved.toId!==entry.toId || saved.fromIndex!==entry.fromIndex || saved.fromPath!==entry.fromPath || saved.toPath!==entry.toPath || saved.url!==entry.url || saved.title!==entry.title) throw new Error('history changed');
+    history = stored.history.map(item => item?.id === entry.id ? {...item,state:'undo-pending'} : item); await chrome.storage.local.set({ history });
+    const recheck = flattenBookmarks(await chrome.bookmarks.getTree());
+    const recheckFolders = new Map(recheck.folders.map(item=>[item.id,item]));
+    const recheckBookmark = recheck.bookmarks.find(item=>item.id===entry.bookmarkId), recheckDestination = recheckFolders.get(entry.fromId);
+    if (!recheckBookmark || !recheckDestination || recheckBookmark.parentId!==entry.toId || recheckBookmark.title!==entry.title || recheckBookmark.url!==entry.url || recheckDestination.path!==entry.fromPath || effectiveRules(recheckBookmark,recheckFolders,protectionRules).protect || effectiveRules(recheckDestination,recheckFolders,protectionRules).protect) throw new Error('changed after journal');
+    moveAttempted = true;
+    await chrome.bookmarks.move(entry.bookmarkId,{ parentId:saved.fromId, index:Math.min(saved.fromIndex ?? siblings.length,siblings.length) });
+    try {
+      history = history.map(item => item.id === entry.id ? {...item,undone:true,state:'undone'} : item); await chrome.storage.local.set({ history });
+    } catch {
+      toast(language === 'zh' ? '书签已移回，但操作记录更新失败；请手动核对。' : 'Moved back, but the change log could not be updated. Please review manually.');
+      await refresh(); return;
+    }
+    toast(t('undone')); await refresh();
+    });
+  } catch { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : t('undoConflict')); await refresh(); }
+  finally { operationActive = false; }
+}
+async function applySelectedSuggestions() {
+  if (operationActive) return;
+  const available = new Map(suggestions().map(item => [item.bookmark.id,item]));
+  const moves = [];
+  for (const id of batchSelection) {
+    const item = available.get(id), select = [...document.querySelectorAll('select[data-bookmark-id]')].find(node=>node.dataset.bookmarkId===id);
+    if (!item || !select) continue;
+    const folder = folderMap.get(select.value); if (!folder || folder.id === item.bookmark.parentId || hasRule(folder,'protect')) continue;
+    moves.push({bookmarkId:id,title:item.bookmark.title,url:item.bookmark.url,fromId:item.bookmark.parentId,fromIndex:item.bookmark.index,fromPath:item.bookmark.path,toId:folder.id,toPath:folder.path});
+  }
+  if (operationActive) return;
+  if (!moves.length) return toast(language === 'zh' ? '请选择要移动的建议。' : 'Select suggestions to move.');
+  const preview = moves.map(item => `• ${item.title}\n  ${item.fromPath} → ${item.toPath}`).join('\n');
+  if (!confirm(`${language === 'zh' ? '请先导出 Chrome 原生书签备份。确认执行以下移动？' : 'Export a Chrome bookmark backup first. Apply these moves?'}\n\n${preview}`)) return;
+  operationActive = true;
+  try {
+    await lockMutation(async()=>{
+    const liveTree = flattenBookmarks(await chrome.bookmarks.getTree());
+    const protectedIds = expandedRules(liveTree.bookmarks,liveTree.folders,protectionRules,'protect');
+    const result = await applyBulkMoves({moves,protectedIds,getBookmark:id=>chrome.bookmarks.get(id),getChildren:id=>chrome.bookmarks.getChildren(id),moveBookmark:(id,dest)=>chrome.bookmarks.move(id,dest),readHistory:async()=> (await chrome.storage.local.get({history:[]})).history,writeHistory:async value=>chrome.storage.local.set({history:value})});
+    batchSelection.clear(); selectedDestinations.clear();
+    const details = $('#organize-result'); details.hidden = false; details.replaceChildren(el('strong','',`${language === 'zh' ? '批量处理结果' : 'Batch results'}: ${result.applied} / ${moves.length}`));
+    for (const detail of result.details.filter(item=>item.status !== 'applied')) {
+      const move = moves[detail.index]; details.append(el('p','',`${move?.title || detail.bookmarkId || ''}: ${detail.status} · ${detail.reason || ''}`));
+    }
+    toast(`${language === 'zh' ? '已移动' : 'Moved'}: ${result.applied} · ${language === 'zh' ? '跳过' : 'Skipped'}: ${result.skipped} · ${language === 'zh' ? '待核对' : 'Uncertain'}: ${result.uncertain}`);
+    await refresh();
+    });
+  } catch { toast(language === 'zh' ? '批量操作失败，请核对操作记录。' : 'Batch failed. Review the activity log.'); }
+  finally { operationActive = false; }
+}
+async function semanticAction(build) {
+  if (semanticActive || analysisController || aiSingleActive) return;
+  const latest = await chrome.storage.local.get({protectionRules:{},metadata:{}}); protectionRules = latest.protectionRules; metadata = latest.metadata;
+  const live = flattenBookmarks(await chrome.bookmarks.getTree()); allBookmarks = live.bookmarks; allFolders = live.folders; folderMap = new Map(allFolders.map(item=>[item.id,item]));
+  const baseUrl = $('#ai-endpoint').value.trim(), model = $('#embedding-model').value.trim(), apiKey = $('#ai-key').value;
+  try { validateProvider({baseUrl,model,apiKey}); } catch { return toast(t('aiError')); }
+  const candidates = allBookmarks.filter(item=>!hasRule(item,'noCloud'));
+  const snapshots = new Map(candidates.map(item=>[item.id,item]));
+  const indexItems = candidates.map(item=>({id:item.id,title:item.title,url:item.url,summary:(metadata[item.id]?.summary || '').slice(0,8192)}));
+  const indexById = new Map(indexItems.map(item=>[item.id,item]));
+  const query = $('#semantic-query').value.trim();
+  if (build && !candidates.length) return toast(t('noData'));
+  if (!build && !query) return toast(language === 'zh' ? '请输入搜索词。' : 'Enter a search query.');
+  const description = build ? `${candidates.length} ${language === 'zh' ? '条书签的标题、完整 URL 和摘要可能被分批发送给服务商；已有有效索引会跳过。' : 'bookmark titles, complete URLs and summaries may be sent in batches; unchanged entries are skipped.'}` : `${language === 'zh' ? '搜索词将发送至服务商：' : 'Query will be sent to provider: '}${query}`;
+  if (!confirm(`${description}\n${baseUrl}`)) return;
+  const provider = new URL(baseUrl); const origin = `${provider.protocol}//${provider.hostname}/*`;
+  try { if (!(await chrome.permissions.request({origins:[origin]}))) return toast(t('permissionDenied')); } catch { return toast(t('grantError')); }
+  if (semanticActive || analysisController || aiSingleActive) return;
+  semanticActive = true; semanticController = new AbortController();
+  let store;
+  try {
+    store = await createIndexedDBSemanticStore();
+    const checkBatch = async batch=>{
+      const original = batch.map(item=>snapshots.get(item.id));
+      if (original.some(item=>!item)) return false;
+      try {
+        await verifyLiveBookmarks(original,{noCheck:false,noCloud:true});
+        const stored = await chrome.storage.local.get({metadata:{}});
+        return batch.every(item=>(stored.metadata[item.id]?.summary || '').slice(0,8192) === item.summary);
+      } catch { return false; }
+    };
+    if (build) {
+      let restart = false;
+      const progress = state=>{ $('#semantic-status').textContent = `${state.cursor}/${state.total} · ${state.status}${state.failure ? ` · ${state.failure}` : ''}`; };
+      const options = {store,baseUrl,model,apiKey,bookmarks:indexItems,confirmed:true,checkBatch,embedBatch:embedTexts,withLock:withSemanticIndexLock,signal:semanticController.signal,onProgress:progress};
+      let state;
+      try { state = await runSemanticIndex(options); }
+      catch (error) {
+        if (error.code !== 'DATA_CHANGED' || !confirm(language === 'zh' ? '暂停后的书签内容已变化。重新扫描不会删除旧索引，但可能再次调用模型；继续吗？' : 'Bookmarks changed since the paused scan. Restart without deleting old records?')) throw error;
+        restart = true; state = await runSemanticIndex({...options,restart});
+      }
+      progress(state);
+    } else {
+      $('#semantic-results').replaceChildren();
+      const indexState = await getSemanticIndexState({store,baseUrl,model});
+      if (!indexState.dimension) return toast(language === 'zh' ? '请先为当前模型建立索引。' : 'Build an index for this model first.');
+      const [vector] = await embedTexts({baseUrl,model,apiKey,texts:[query],signal:semanticController.signal});
+      const records = [];
+      for await (const page of listSemanticIndex({store,baseUrl,model,bookmarks:indexItems,checkBatch})) records.push(...page);
+      const byId = new Map(candidates.map(item=>[item.id,item]));
+      const result = rankSemantic(vector,records,10); const container = $('#semantic-results');
+      for (const item of result) {
+        const bookmark = byId.get(records[item.index].id); const indexItem = indexById.get(bookmark?.id);
+        if (!bookmark || !indexItem || !await checkBatch([indexItem])) continue;
+        const row = bookmarkRow(bookmark); row.main.append(el('div','small',`${language === 'zh' ? '相似度' : 'Similarity'}: ${item.score.toFixed(3)}`)); container.append(row.row);
+      }
+      if (!container.children.length) empty(container,t('noMatching'));
+      $('#semantic-status').textContent = `${language === 'zh' ? '已匹配有效索引' : 'Current indexed entries'}: ${records.length}`;
+    }
+  } catch (error) {
+    $('#semantic-results').replaceChildren();
+    $('#semantic-status').textContent = `${language === 'zh' ? '语义索引操作失败，请核对权限、服务和书签变更' : 'Semantic index failed. Check permissions, service, and bookmark changes'}: ${error.code || 'REQUEST_FAILED'}`;
+  } finally { store?.close(); semanticController = null; semanticActive = false; }
+}
+async function runBatchAnalysis(mode) {
+  if (analysisController || semanticActive || aiSingleActive) return;
+  const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
+  try { validateProvider({baseUrl,model,apiKey}); } catch { return toast(t('aiError')); }
+  const latest = await chrome.storage.local.get({analysisJob:null,protectionRules:{}}); protectionRules = latest.protectionRules;
+  const live = flattenBookmarks(await chrome.bookmarks.getTree()); allBookmarks = live.bookmarks; allFolders = live.folders; folderMap = new Map(allFolders.map(item=>[item.id,item]));
+  const scopeIds = new Set(scopedBookmarks.map(item=>item.id)); scopedBookmarks = allBookmarks.filter(item=>scopeIds.has(item.id));
+  let job = latest.analysisJob;
+  const observedJobSnapshot = JSON.stringify(job);
+  if (mode === 'start') {
+    if (apiKey && scopedBookmarks.some(item=>[item.title,item.url,item.path].some(value=>value.includes(apiKey)))) return toast(language === 'zh' ? '书签内容包含当前 API 密钥，已停止任务。' : 'A bookmark contains the current API key. Job stopped.');
+    if (job && (job.pending?.length || job.processing?.length || job.failed?.length) && !confirm(language === 'zh' ? '当前有未完成任务。替换将丢失进度，确定继续？' : 'Replace the unfinished job and its progress?')) return;
+    const items = scopedBookmarks.filter(item=>!hasRule(item,'noCloud') && (!$('#analysis-page-content').checked || !hasRule(item,'noCheck')) && !metadata[item.id]?.summary);
+    if (!items.length) return toast(language === 'zh' ? '当前范围没有可分析的新书签。' : 'No eligible unanalyzed bookmarks in scope.');
+    try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([baseUrl,model]),includePageContent:$('#analysis-page-content').checked}); }
+    catch { return toast(language === 'zh' ? '任务过大或书签信息无效；请缩小目录范围。' : 'Job too large or invalid. Narrow the scope.'); }
+  } else if (!job) return toast(language === 'zh' ? '没有可恢复的任务。' : 'No saved analysis job.');
+  if (job.modelId !== JSON.stringify([baseUrl,model])) return toast(language === 'zh' ? '恢复时必须使用任务原来的服务地址和模型。' : 'Resume with the original provider and model.');
+  if (mode === 'retry') {
+    if (job.processing?.length) return toast(language === 'zh' ? '请先点击继续以标记中断批次，核对后再重试。' : 'Resume once to mark interrupted work, then review before retrying.');
+    if (!job.failed?.length) return toast(language === 'zh' ? '没有失败批次。' : 'No failed batches.');
+    if (!confirm(language === 'zh' ? '重试失败或中断批次可能再次调用 AI 并产生费用，请先核对结果。确定重试？' : 'Retrying failed or interrupted batches can resend data and incur charges. Review results first. Retry?')) return;
+    try { job = resetFailed(job); } catch { return toast(t('aiError')); }
+  }
+  const allowedFolders = allFolders.filter(item=>!item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000);
+  const siteText = job.includePageContent ? (language === 'zh' ? '将访问书签网站并向 AI 发送网页标题、描述和最多 6000 字正文；网站能看到 IP 和路径。' : 'Websites will be contacted and up to 6000 characters of page text will be sent to the provider; sites see your IP and path.') : (language === 'zh' ? '仅发送标题、完整 URL 和目录，不抓取网页。' : 'Only titles, full URLs and folders will be sent; no page content will be fetched.');
+  if (!confirm(`${language === 'zh' ? '批量任务会在本地保存完整书签快照，向服务商发送数据；继续前请确认无敏感内容。' : 'This job saves full bookmark snapshots locally and sends data to the provider. Confirm there is no sensitive content.'}\n${siteText}\n${baseUrl}\n${job.bookmarks.length} ${t('scopeResults')} · ${Math.ceil(job.bookmarks.length/20)} ${language === 'zh' ? '批（费用依实际用量）' : 'batches (charges depend on usage)'}\n${language === 'zh' ? '最多发送目录数' : 'Maximum folder names sent'}: ${allowedFolders.length}\n${allowedFolders.map(item=>`• ${item.path}`).join('\n')}`)) return;
+  const provider = new URL(baseUrl); const origins = [`${provider.protocol}//${provider.hostname}/*`, ...(job.includePageContent ? ['http://*/*','https://*/*'] : [])];
+  try { if (!(await chrome.permissions.request({origins}))) return toast(t('permissionDenied')); } catch { return toast(t('grantError')); }
+  if (!navigator.locks?.request) return toast(language === 'zh' ? '当前浏览器不支持任务锁，无法安全运行。' : 'A browser job lock is required.');
+  if (analysisController) return;
+  analysisController = new AbortController();
+  try {
+    await navigator.locks.request('bookmark-companion-analysis',{ifAvailable:true},async lock=>{
+      if (!lock) throw new Error('busy');
+      const saved = await chrome.storage.local.get({analysisJob:null});
+      if (mode !== 'start' && saved.analysisJob?.jobId !== job.jobId) throw new Error('changed');
+      if (mode === 'retry') {
+        if (JSON.stringify(saved.analysisJob) !== observedJobSnapshot || saved.analysisJob.processing?.length || !saved.analysisJob.failed?.length) throw new Error('changed');
+        job = resetFailed(saved.analysisJob);
+      } else if (mode !== 'start') job = saved.analysisJob;
+      else if (JSON.stringify(saved.analysisJob) !== observedJobSnapshot) throw new Error('changed');
+      await runAnalysisJob({job,signal:analysisController.signal,
+        saveState:state=>chrome.storage.local.set({analysisJob:state}),
+        onProgress:state=>renderAnalysisProgress(state),
+        processBatch:async ({bookmarks,includePageContent,signal})=>{
+          const state = await chrome.storage.local.get({protectionRules:{}}); const live = flattenBookmarks(await chrome.bookmarks.getTree()); const map = new Map(live.bookmarks.map(item=>[item.id,item])); const folders = new Map(live.folders.map(item=>[item.id,item]));
+          for (const item of bookmarks) { const actual=map.get(item.id); const rules=actual && effectiveRules(actual,folders,state.protectionRules); if (!actual || actual.url!==item.url || actual.parentId!==item.parentId || actual.title!==item.title || actual.path!==item.path || rules.noCloud || (includePageContent && rules.noCheck)) throw new Error('changed'); }
+          const approved = new Map(allowedFolders.map(item=>[item.id,item.path]));
+          const choices = live.folders.filter(item=>approved.get(item.id)===item.path && !item.managed && !effectiveRules(item,folders,state.protectionRules).noCloud && !effectiveRules(item,folders,state.protectionRules).protect).map(item=>({id:item.id,path:item.path}));
+          const inputs = [], evidence = new Map();
+          for (const bookmark of bookmarks) {
+            const item = {id:bookmark.id,title:bookmark.title,url:bookmark.url,folder:bookmark.path};
+            if (includePageContent) {
+              await verifyLiveBookmarks([bookmark],{noCheck:true,noCloud:true});
+              const page = await fetchPageEvidence(bookmark,{signal});
+              if (signal.aborted) throw new Error('cancelled');
+              evidence.set(bookmark.id,page);
+              if (page.status === 'ok') item.evidence = {title:page.title,description:page.description,text:page.text};
+              await new Promise(resolve=>setTimeout(resolve,250));
+            }
+            inputs.push(item);
+          }
+          await verifyLiveBookmarks(bookmarks,{noCheck:includePageContent,noCloud:true});
+          const latestRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
+          const latestTree = flattenBookmarks(await chrome.bookmarks.getTree()); const latestFolders = new Map(latestTree.folders.map(folder=>[folder.id,folder]));
+          const latestBookmarks = new Map(latestTree.bookmarks.map(bookmark=>[bookmark.id,bookmark]));
+          if (bookmarks.some(item=>{ const current=latestBookmarks.get(item.id); return !current || current.url!==item.url || current.title!==item.title || current.parentId!==item.parentId || current.path!==item.path || effectiveRules(current,latestFolders,latestRules).noCloud || (includePageContent && effectiveRules(current,latestFolders,latestRules).noCheck); })) throw new Error('protected or changed');
+          const safeChoices = choices.filter(choice=>{ const folder=latestFolders.get(choice.id); if (!folder || folder.path!==choice.path || folder.managed) return false; const rules=effectiveRules(folder,latestFolders,latestRules); return !rules.noCloud && !rules.protect; });
+          const results = await analyzeBookmarks({baseUrl,model,apiKey,bookmarks:inputs,folders:safeChoices,language,signal});
+          return results.map(result=>{const page=evidence.get(result.id);return {...result,basis:page?.status==='ok' && page.text ? 'page-text' : page?.status==='ok' && page.description ? 'page-description' : 'title-url',evidenceStatus:page?.status || 'not-requested',evidenceAt:Date.now()};});
+        },
+        persistResults:async ({results,bookmarks})=>withMetadataLock(async()=>{
+          const live = flattenBookmarks(await chrome.bookmarks.getTree()); const current = new Map(live.bookmarks.map(item=>[item.id,item])); const folders = new Map(live.folders.map(item=>[item.id,item]));
+          const state = await chrome.storage.local.get({metadata:{},protectionRules:{}}); const next={...state.metadata};
+          for (const item of results) { const before=bookmarks.find(bookmark=>bookmark.id===item.id), now=current.get(item.id); if (!before || !now || now.url!==before.url || now.title!==before.title || now.path!==before.path || effectiveRules(now,folders,state.protectionRules).noCloud) throw new Error('changed'); next[item.id]={...item}; }
+          await chrome.storage.local.set({metadata:next}); metadata=next;
+        })
+      });
+    });
+    await refresh();
+  } catch { toast(language === 'zh' ? '任务未运行或保存失败，请核对进度后重试。' : 'Job could not run or save. Review its progress before retrying.'); }
+  finally { analysisController=null; }
+}
+async function toggleSearch() {
+  if (searchEnabled) {
+    searchEnabled = false; await chrome.storage.local.set({ searchEnabled });
+    try { await chrome.scripting.unregisterContentScripts({ ids:['bookmark-search'] }); } catch { /* Already unregistered. */ }
+    $('#toggle-search').textContent = t('disabled'); for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).disabled = false; return toast(t('searchDisabled'));
+  }
+  if (!confirm(language === 'zh' ? '开启所选搜索引擎的提醒？页面可能读取显示的书签标题、路径和目录。搜索词和结果链接在本地匹配。' : 'Enable reminders for the selected search engines? The page may read displayed bookmark titles, paths and folders. Queries and links are matched locally.')) return;
+  const engines = [
+    {id:'google',origin:'https://www.google.com/*',match:'https://www.google.com/search*'},
+    {id:'bing',origin:'https://www.bing.com/*',match:'https://www.bing.com/search*'},
+    {id:'ddg',origin:'https://duckduckgo.com/*',match:'https://duckduckgo.com/*'},
+    {id:'baidu',origin:'https://www.baidu.com/*',match:'https://www.baidu.com/s*'}
+  ].filter(item=>$(`#engine-${item.id}`).checked);
+  if (!engines.length) return toast(language === 'zh' ? '请选择至少一个搜索引擎。' : 'Choose at least one search engine.');
+  try {
+    const granted = await chrome.permissions.request({ permissions:['bookmarks','scripting'], origins:engines.map(item=>item.origin) });
+    if (!granted) return toast(t('permissionDenied'));
+    const scripts = await chrome.scripting.getRegisteredContentScripts({ ids:['bookmark-search'] });
+    if (scripts.length) await chrome.scripting.unregisterContentScripts({ids:['bookmark-search']});
+    await chrome.scripting.registerContentScripts([{ id:'bookmark-search', matches:engines.map(item=>item.match), js:['src/search-content.js'], runAt:'document_idle', persistAcrossSessions:true }]);
+    searchEnabled = true; await chrome.storage.local.set({ searchEnabled, searchEngines:engines.map(item=>item.id) }); $('#toggle-search').textContent = t('enabled'); for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).disabled = true; toast(t('searchEnabled'));
+  } catch { toast(t('grantError')); }
+}
+async function checkLinks() {
+  if (!scopedBookmarks.length) return toast(t('noData'));
+  if (!confirm(t('confirmHealth'))) return;
+  try {
+    const granted = await chrome.permissions.request({ origins:['http://*/*','https://*/*'] });
+    if (!granted) return toast(t('permissionDenied'));
+  } catch { return toast(t('grantError')); }
+  if (controller) return;
+  const latest = await chrome.storage.local.get({protectionRules:{}}); protectionRules = latest.protectionRules;
+  const live = flattenBookmarks(await chrome.bookmarks.getTree()); folderMap = new Map(live.folders.map(item=>[item.id,item]));
+  const selectedIds = new Set(scopedBookmarks.map(item=>item.id));
+  const items = live.bookmarks.filter(item => selectedIds.has(item.id) && !hasRule(item,'noCheck')).slice(0,500); controller = new AbortController();
+  $('#check-links').disabled = true; $('#stop-check').disabled = false;
+  if (scopedBookmarks.length > 500) toast(t('warningLarge'));
+  let done = 0, skipped = 0, failed = 0;
+  for (const bookmark of items) {
+    if (controller.signal.aborted) break;
+    try { await verifyLiveBookmarks([bookmark],{noCheck:true,noCloud:false}); }
+    catch (error) { if (error.code === 'LIVE_NO_CHECK') skipped++; else failed++; $('#check-progress').textContent = `${t('checking')} ${done + skipped + failed} / ${items.length}`; continue; }
+    const result = await checkLink(bookmark,{signal:controller.signal,history:checks[bookmark.id]});
+    if (result.reason === 'aborted') break;
+    checks[bookmark.id] = result; done++; $('#check-progress').textContent = `${t('checking')} ${done} / ${items.length}`;
+    if (done % 10 === 0) { await chrome.storage.local.set({ checks }); renderHealth(); }
+  }
+  await chrome.storage.local.set({ checks }); const stopped = controller.signal.aborted; controller = null;
+  $('#check-links').disabled = false; $('#stop-check').disabled = true; $('#check-progress').textContent = `${t(stopped ? 'stopped' : 'checked')} · ${language === 'zh' ? '已检查' : 'Checked'} ${done} · ${language === 'zh' ? '保护跳过' : 'Protected'} ${skipped} · ${language === 'zh' ? '校验失败' : 'Validation failed'} ${failed} / ${items.length}`; renderHealth();
+}
+async function runAi() {
+  if (analysisController || semanticActive) return;
+  const latest = await chrome.storage.local.get({protectionRules:{}}); protectionRules = latest.protectionRules;
+  const live = flattenBookmarks(await chrome.bookmarks.getTree()); folderMap = new Map(live.folders.map(item=>[item.id,item]));
+  const scopeIds = new Set(scopedBookmarks.map(item=>item.id));
+  const eligible = live.bookmarks.filter(item => !hasRule(item,'noCloud'));
+  const selected = aiTargetId ? eligible.filter(item => item.id === aiTargetId) : eligible.filter(item=>scopeIds.has(item.id)).slice(0,20);
+  if (!selected.length) return toast(t('aiNone'));
+  const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
+  const folderChoices = live.folders.filter(item => !item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000).map(item => ({id:item.id,path:item.path}));
+  try { validateProvider({baseUrl,model,apiKey}); } catch { $('#ai-status').textContent = t('aiError'); return; }
+  if (!confirm(`${t('aiConfirm')}\n\n${language === 'zh' ? '服务地址' : 'Provider'}: ${baseUrl}\n${selected.length} ${t('scopeResults')}\n${selected.map(item => `• ${item.title} — ${item.url}`).join('\n')}\n\n${language === 'zh' ? '可选目录' : 'Available folders'} (${folderChoices.length}):\n${folderChoices.map(folder => `• ${folder.path}`).join('\n')}`)) return;
+  const providerUrl = new URL(baseUrl);
+  const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
+  try {
+    const granted = await chrome.permissions.request({origins:[origin]});
+    if (!granted) return toast(t('aiOriginDenied'));
+  } catch { return toast(t('aiOriginDenied')); }
+  if (analysisController || semanticActive) return;
+  aiSingleActive = true;
+  const button = $('#run-ai'); button.disabled = true; $('#ai-status').textContent = t('aiWorking');
+  try {
+    await verifyLiveBookmarks(selected,{noCheck:false,noCloud:true});
+    const latestRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
+    const safeFolders = folderChoices.filter(folder=>{ const current=folderMap.get(folder.id); return current && !effectiveRules(current,folderMap,latestRules).noCloud && !effectiveRules(current,folderMap,latestRules).protect; });
+    const results = await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:selected.map(item => ({id:item.id,title:item.title,url:item.url,folder:item.path})),folders:safeFolders});
+    let savedCount = 0;
+    await withMetadataLock(async()=>{
+    const current = flattenBookmarks(await chrome.bookmarks.getTree()); const currentMap = new Map(current.bookmarks.map(item=>[item.id,item])); const currentFolders = new Map(current.folders.map(item=>[item.id,item]));
+    const currentRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
+    const saved = await chrome.storage.local.get({metadata:{}}); const updated = {...saved.metadata};
+    for (const item of results) { const before=selected.find(bookmark=>bookmark.id===item.id), now=currentMap.get(item.id); if (before && now && now.url===before.url && now.title===before.title && now.path===before.path && !effectiveRules(now,currentFolders,currentRules).noCloud) { updated[item.id] = {summary:item.summary,tags:item.tags,suggestedFolderId:item.suggestedFolderId,updatedAt:Date.now()}; savedCount++; } }
+    await chrome.storage.local.set({metadata:updated}); metadata=updated;
+    });
+    aiTargetId = null; $('#run-ai').textContent = t('runAi');
+    $('#ai-status').textContent = savedCount === results.length ? t('aiDone') : (language === 'zh' ? `仅保存 ${savedCount}/${results.length} 条；其余书签或保护规则已变化，请重新检查。` : `Saved ${savedCount}/${results.length}; other bookmarks or protections changed.`); render();
+  } catch { $('#ai-status').textContent = t('aiError'); }
+  finally { button.disabled = false; aiSingleActive = false; }
+}
+$('#library-semantic').addEventListener('click',()=>{
+  const query=$('#search-input').value.trim(); if (!query) return toast(language === 'zh' ? '请先输入搜索词。' : 'Enter a search query first.');
+  $('#semantic-query').value=query; showView('settings'); $('#semantic-query').focus();
+  $('#semantic-status').textContent=language === 'zh' ? '请配置 embedding 模型并创建索引；点击搜索后才会向服务商发送搜索词。' : 'Configure an embedding model and build an index. Your query is sent only when you start semantic search.';
+});
+$('#start-analysis').addEventListener('click',()=>runBatchAnalysis('start').catch(()=>toast(t('aiError'))));
+$('#resume-analysis').addEventListener('click',()=>runBatchAnalysis('resume').catch(()=>toast(t('aiError'))));
+$('#retry-analysis').addEventListener('click',()=>runBatchAnalysis('retry').catch(()=>toast(t('aiError'))));
+$('#pause-analysis').addEventListener('click',()=>analysisController?.abort());
+$('#build-index').addEventListener('click',()=>semanticAction(true).catch(()=>toast(t('aiError'))));
+$('#pause-index').addEventListener('click',()=>semanticController?.abort());
+$('#semantic-search').addEventListener('click',()=>semanticAction(false).catch(()=>toast(t('aiError'))));
+$('#test-provider').addEventListener('click',async()=>{
+  const baseUrl=$('#ai-endpoint').value.trim(), model=$('#ai-model').value.trim(), apiKey=$('#ai-key').value;
+  try { validateProvider({baseUrl,model,apiKey}); } catch { return toast(t('aiError')); }
+  if (!confirm(language === 'zh' ? '测试会向所配置服务发送一条固定的模拟书签数据，可能产生费用；不发送你的真实书签。继续？' : 'Test sends one fixed synthetic bookmark to your provider and may incur a charge. No real bookmark is sent. Continue?')) return;
+  try { if (!(await authorizeProvider(baseUrl))) return toast(t('permissionDenied')); await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:[{id:'test',title:'Example',url:'https://example.com/',folder:'Example'}],folders:[{id:'folder',path:'Example'}]}); toast(language === 'zh' ? '测试请求成功。' : 'Test request succeeded.'); }
+  catch { toast(language === 'zh' ? '测试失败，服务可能不支持本插件要求的 JSON 格式。' : 'Test failed; the service may not support the required JSON output.'); }
+});
+$('#clear-index').addEventListener('click',async()=>{
+  if (semanticActive) return toast(language === 'zh' ? '请等待索引任务结束。' : 'Wait for indexing to finish.');
+  const baseUrl=$('#ai-endpoint').value.trim(), model=$('#embedding-model').value.trim();
+  try { validateProvider({baseUrl,model}); } catch { return toast(t('aiError')); }
+  if (!confirm(language === 'zh' ? '删除当前服务和模型的本地语义索引？' : 'Delete the local index for this service and model?')) return;
+  let store;
+  try { store=await createIndexedDBSemanticStore(); await deleteSemanticIndex({store,baseUrl,model,confirmed:true,withLock:withSemanticIndexLock}); $('#semantic-results').replaceChildren(); $('#semantic-status').textContent=''; }
+  catch { toast(language === 'zh' ? '索引删除失败。' : 'Could not delete the index.'); }
+  finally { store?.close(); }
+});
+$('#clear-data').addEventListener('click',async()=>{
+  if (!confirm(language === 'zh' ? '删除插件摘要、检查结果、操作记录、AI 任务和语义索引？Chrome 原生书签不会被删除。' : 'Delete extension summaries, checks, activity, analysis job and semantic index? Chrome bookmarks are not deleted.')) return;
+  if (operationActive || analysisController || semanticActive || aiSingleActive || controller) return;
+  if (!navigator.locks?.request) return toast(t('grantError'));
+  try {
+    await navigator.locks.request('bookmark-companion-analysis',{ifAvailable:true},async analysisLock=>{
+      if (!analysisLock) throw new Error('busy');
+      await navigator.locks.request('bookmark-companion:semantic:all',{ifAvailable:true},async indexLock=>{
+        if (!indexLock) throw new Error('busy');
+        await lockMutation(()=>withMetadataLock(async()=>{
+          const store=await createIndexedDBSemanticStore();
+          try { await store.clearAll(); await chrome.storage.local.set({metadata:{},checks:{},history:[],analysisJob:null,semanticIndex:null}); }
+          finally { store.close(); }
+        }));
+      });
+    });
+    await refresh();
+  } catch { toast(language === 'zh' ? '其他窗口正在处理，请稍后重试。' : 'Another window is working. Try again later.'); }
+});
+$('#select-suggestions').addEventListener('click',()=>{ batchSelection = new Set(suggestions().slice(0,organizeLimit).map(item=>item.bookmark.id)); renderOrganize(); });
+$('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions());
+$('#protected-folder').addEventListener('change',renderProtection);
+$('#save-protection').addEventListener('click',async()=>{
+  const id = $('#protected-folder').value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive || controller) return;
+  const values = Object.fromEntries(RULES.map(rule=>[rule,$(`#rule-${rule}`).checked]));
+  try {
+    await lockMutation(async()=>{
+      protectionRules = {...protectionRules,[id]:values}; await chrome.storage.local.set({protectionRules});
+    });
+    $('#protection-status').textContent = language === 'zh' ? '已保存。已打开的搜索页面请刷新以清除旧提示。' : 'Saved. Refresh open search pages to clear previous suggestions.';
+    batchSelection.clear(); render();
+  } catch { toast(language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.'); }
+});
+$('#save-profile').addEventListener('click',async()=>{
+  const name = $('#profile-name').value.trim(), baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), key = $('#ai-key').value;
+  try { validateProvider({baseUrl,model,apiKey:key}); if (!name || name.length > 100 || (key && (name.includes(key) || $('#embedding-model').value.includes(key)))) throw new Error(); }
+  catch { return toast(t('aiError')); }
+  const existing = profiles.find(item=>item.name===name);
+  const profile = {id:existing?.id || crypto.randomUUID(),name,baseUrl,model,embeddingModel:$('#embedding-model').value.trim()};
+  profiles = [profile,...profiles.filter(item=>item.id!==profile.id)].slice(0,30); await chrome.storage.local.set({profiles}); renderProfiles(); $('#profile-select').value = profile.id;
+});
+$('#profile-select').addEventListener('change',()=>{
+  const profile = profiles.find(item=>item.id===$('#profile-select').value); if (!profile) return;
+  $('#profile-name').value=profile.name; $('#ai-endpoint').value=profile.baseUrl; $('#ai-model').value=profile.model; $('#embedding-model').value=profile.embeddingModel || ''; $('#ai-key').value='';
+});
+$('#delete-profile').addEventListener('click',async()=>{
+  const id = $('#profile-select').value; if (!id) return;
+  profiles = profiles.filter(item=>item.id!==id); await chrome.storage.local.set({profiles}); renderProfiles();
+});
+$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); if (!newBookmarksSince) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); await refresh(); } else toast(t('permissionDenied')); } catch { toast(t('grantError')); } });
+$('#decline-bookmarks').addEventListener('click',()=>toast(t('canceled')));
+$('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
+$('#scope-select').addEventListener('change',()=>{ aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); updateScope().catch(()=>toast(t('permissionMissing'))); });
+$('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;renderLibrary();});
+$('#new-only').addEventListener('change',()=>{displayLimit=50;renderLibrary();});
+document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.view)));
+$('#language-toggle').addEventListener('click',()=>{language=language==='zh'?'en':'zh';chrome.storage.local.set({language});translate();});
+$('#toggle-search').addEventListener('click',()=>toggleSearch());
+$('#check-links').addEventListener('click',()=>checkLinks().catch(()=>{ $('#check-links').disabled=false; $('#stop-check').disabled=true; controller=null; toast(t('checkError')); }));
+$('#stop-check').addEventListener('click',()=>controller?.abort());
+$('#run-ai').addEventListener('click',()=>runAi().catch(()=>toast(t('aiError'))));
+$('#revoke-bookmarks').addEventListener('click',async()=>{if(analysisController || semanticActive || aiSingleActive || controller || operationActive) return; if(!confirm(t('confirmRevoke')))return; try{try{await chrome.scripting.unregisterContentScripts({ids:['bookmark-search']});}catch{} await chrome.storage.local.set({searchEnabled:false}); await chrome.permissions.remove({permissions:['bookmarks']}); toast(t('revoked')); await refresh();}catch{toast(t('grantError'));}});
+$('#export-data').addEventListener('click',async()=>{const data=await chrome.storage.local.get(['metadata','checks','history','protectionRules','profiles','analysisJob']); const blob=new Blob([JSON.stringify({version:1,exportedAt:new Date().toISOString(),...data},null,2)],{type:'application/json'}); const url=URL.createObjectURL(blob); const anchor=el('a');anchor.href=url;anchor.download=t('exportName');document.body.append(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(t('metaExport'));});
+function subscribeBookmarkChanges() {
+  const events = [chrome.bookmarks?.onCreated, chrome.bookmarks?.onChanged, chrome.bookmarks?.onMoved, chrome.bookmarks?.onRemoved, chrome.bookmarks?.onImportEnded];
+  for (const event of events) {
+    if (!event?.addListener || event.hasListener?.(scheduleBookmarkRefresh)) continue;
+    event.addListener(scheduleBookmarkRefresh);
+  }
+}
+function scheduleBookmarkRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(()=>{
+    if (operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation) return scheduleBookmarkRefresh();
+    refresh().catch(()=>toast(t('permissionMissing')));
+  },400);
+}
+chrome.storage.local.get({language}).then(result=>{ if (['en','zh'].includes(result.language)) language=result.language; translate(); return refresh(); }).then(()=>{if (!$('#workspace').hidden) subscribeBookmarkChanges();}).catch(()=>toast(t('permissionMissing')));

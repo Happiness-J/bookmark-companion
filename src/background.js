@@ -1,0 +1,93 @@
+import { bookmarkUrl, flattenBookmarks, normalizeUrl, searchBookmarks } from './core.js';
+import { expandedRules } from './protection.js';
+
+const SEARCH_HOSTS = new Set(['www.google.com', 'www.bing.com', 'duckduckgo.com', 'www.baidu.com']);
+const SEARCH_PATHS = new Map([['www.google.com','/search'],['www.bing.com','/search'],['duckduckgo.com','/'],['www.baidu.com','/s']]);
+const SEARCH_ENGINE_IDS = new Map([['www.google.com','google'],['www.bing.com','bing'],['duckduckgo.com','ddg'],['www.baidu.com','baidu']]);
+const SEARCH_MATCHES = ['https://www.google.com/*','https://www.bing.com/*','https://duckduckgo.com/*','https://www.baidu.com/*'];
+// Bound work from a content script without silently truncating the page query.
+const MAX_SEARCH_QUERY_LENGTH = 8192;
+async function invalidateSearchPages() {
+  try {
+    const tabs = await chrome.tabs.query({url:SEARCH_MATCHES});
+    await Promise.allSettled(tabs.filter(tab=>tab.id != null).map(tab=>chrome.tabs.sendMessage(tab.id,{type:'BOOKMARK_SEARCH_INVALIDATE'})));
+  } catch { /* Search tabs without permission cannot receive a message. */ }
+}
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if (area === 'local' && ['searchEnabled','searchEngines','protectionRules','metadata'].some(key=>key in changes)) invalidateSearchPages();
+});
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+});
+
+for (const event of ['onCreated','onChanged','onMoved','onRemoved']) {
+  try { chrome.bookmarks?.[event]?.addListener(invalidateSearchPages); } catch { /* Permission may not be granted. */ }
+}
+chrome.permissions.onRemoved.addListener(async permissions => {
+  invalidateSearchPages();
+  if (!permissions.permissions?.includes('bookmarks')) return;
+  await chrome.storage.local.set({ searchEnabled: false });
+  try { await chrome.scripting.unregisterContentScripts({ ids: ['bookmark-search'] }); } catch { /* Already unregistered. */ }
+});
+
+chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: chrome.runtime.getURL('index.html') }));
+
+chrome.omnibox.onInputChanged.addListener((text, suggest) => {
+  (async () => {
+    if (!(await chrome.permissions.contains({permissions:['bookmarks']}))) return [];
+    const {bookmarks,folders} = flattenBookmarks(await chrome.bookmarks.getTree());
+    const stored = await chrome.storage.local.get({metadata:{},protectionRules:{}});
+    const hidden = expandedRules(bookmarks,folders,stored.protectionRules,'noSearch');
+    return searchBookmarks(text,bookmarks.filter(item=>!hidden.has(item.id)),stored.metadata,5,true).map(item=>({content:item.id,description:item.title.replace(/[<>&]/g, char=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[char]))}));
+  })().then(suggest).catch(()=>suggest([]));
+});
+chrome.omnibox.onInputEntered.addListener(async id => {
+  try {
+    if (!(await chrome.permissions.contains({permissions:['bookmarks']}))) return;
+    const {bookmarks,folders} = flattenBookmarks(await chrome.bookmarks.getTree());
+    const {protectionRules} = await chrome.storage.local.get({protectionRules:{}});
+    if (expandedRules(bookmarks,folders,protectionRules,'noSearch').has(id)) return;
+    const bookmark = bookmarks.find(item=>item.id===id); const url = bookmarkUrl(bookmark?.url);
+    if (url) await chrome.tabs.create({url});
+  } catch { /* Bookmark may no longer exist. */ }
+});
+
+async function searchPage(message, sender) {
+  let senderUrl;
+  try { senderUrl = new URL(sender.url); } catch { return { error: 'Invalid sender' }; }
+  if (sender.id !== chrome.runtime.id || !SEARCH_HOSTS.has(senderUrl.hostname) || senderUrl.protocol !== 'https:' || senderUrl.pathname !== SEARCH_PATHS.get(senderUrl.hostname)) return { error: 'Invalid sender' };
+  const enabled = await chrome.storage.local.get({ searchEnabled: false, searchEngines: ['google','bing'], metadata: {}, protectionRules: {} });
+  if (!enabled.searchEnabled || !enabled.searchEngines.includes(SEARCH_ENGINE_IDS.get(senderUrl.hostname)) || !(await chrome.permissions.contains({ permissions: ['bookmarks'] }))) return { error: 'Disabled' };
+  const queryParam = senderUrl.hostname === 'www.baidu.com' ? 'wd' : 'q';
+  const actualQuery = senderUrl.searchParams.get(queryParam) || '';
+  if (typeof message.query !== 'string') return { error: 'Invalid query' };
+  if (message.query.length > MAX_SEARCH_QUERY_LENGTH || actualQuery.length > MAX_SEARCH_QUERY_LENGTH) return { error: 'Query too long' };
+  if (message.query !== actualQuery) return { error: 'Invalid query' };
+  const query = message.query;
+  const links = Array.isArray(message.links) ? message.links.slice(0, 100) : [];
+  const { bookmarks, folders } = flattenBookmarks(await chrome.bookmarks.getTree());
+  const hidden = expandedRules(bookmarks, folders, enabled.protectionRules, 'noSearch');
+  const bookmarksWithoutQuery = bookmarks.filter(bookmark => {
+    try { const url = new URL(bookmark.url); return !hidden.has(bookmark.id) && !url.username && !url.password && !url.search && !url.hash; } catch { return false; }
+  });
+  const knownUrls = new Set(bookmarksWithoutQuery.map(bookmark => normalizeUrl(bookmark.url)).filter(Boolean));
+  const bookmarkedUrls = [];
+  for (const item of links) {
+    if (typeof item?.url !== 'string' || item.url.length > 4096) continue;
+    try {
+      const parsed = new URL(item.url);
+      const normalized = parsed.hash ? '' : normalizeUrl(item.url);
+      if (normalized && knownUrls.has(normalized)) bookmarkedUrls.push(item.url);
+    } catch { /* Invalid result link. */ }
+  }
+  const results = searchBookmarks(query, bookmarksWithoutQuery, enabled.metadata, 5, true)
+    .map(({ id, title, url, path }) => ({ id, title, url, folder: path }));
+  return { results, bookmarkedUrls };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'SEARCH_PAGE') return false;
+  searchPage(message, sender).then(sendResponse).catch(() => sendResponse({ error: 'Unavailable' }));
+  return true;
+});

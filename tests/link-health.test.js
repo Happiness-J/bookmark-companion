@@ -1,0 +1,239 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkLink, suggestReview } from '../src/link-health.js';
+
+const DAY = 86_400_000;
+const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
+const extensionChrome = { runtime: { id: 'testextension' } };
+
+function setGlobal(t, name, value) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, name, original);
+    else delete globalThis[name];
+  });
+}
+
+function extension(t, fetchImpl) {
+  setGlobal(t, 'location', extensionLocation);
+  setGlobal(t, 'chrome', extensionChrome);
+  setGlobal(t, 'fetch', fetchImpl);
+}
+
+function reply(status, type = 'basic', extra = {}) {
+  return { status, type, redirected: false, ...extra };
+}
+
+function noFetch() {
+  throw new Error('fetch must not be called');
+}
+
+test('makes exactly one sanitized unauthenticated HEAD without following redirects', async t => {
+  const calls = [];
+  extension(t, async (...args) => { calls.push(args); return reply(200); });
+  const result = await checkLink({ url: 'https://EXAMPLE.org:443/path/to/page?token=secret#section' });
+  assert.equal(calls.length, 1);
+  const [url, options] = calls[0];
+  assert.equal(url, 'https://example.org/path/to/page');
+  assert.equal(options.method, 'HEAD');
+  assert.equal(options.credentials, 'omit');
+  assert.equal(options.redirect, 'manual');
+  assert.equal(options.cache, 'no-store');
+  assert.equal(options.referrer, '');
+  assert.equal(options.referrerPolicy, 'no-referrer');
+  assert.ok(options.signal instanceof AbortSignal);
+  assert.equal(result.status, 'online');
+  assert.equal(result.httpStatus, 200);
+  assert.equal(result.lastSuccessAt, result.checkedAt);
+  assert.equal(result.consecutiveFailures, 0);
+  assert.deepEqual(result.checked, [{ status: 'online', httpStatus: 200, checkedAt: result.checkedAt }]);
+});
+
+test('classifies visible HTTP responses conservatively', async t => {
+  let response;
+  extension(t, async () => response);
+  const cases = [
+    [200, 'online'], [204, 'online'], [301, 'redirect'], [302, 'redirect'], [304, 'uncertain'],
+    [401, 'auth'], [407, 'auth'], [403, 'blocked'], [429, 'blocked'], [451, 'blocked'],
+    [404, 'not-found'], [410, 'gone'], [405, 'uncertain'], [500, 'uncertain']
+  ];
+  for (const [code, expected] of cases) {
+    response = reply(code);
+    const result = await checkLink({ url: 'https://example.com/' });
+    assert.equal(result.status, expected, `HTTP ${code}`);
+    assert.equal(result.httpStatus, code);
+    assert.equal(result.checked.length, 1);
+  }
+});
+
+test('opaque responses and a reported followed redirect cannot become online', async t => {
+  let response;
+  extension(t, async () => response);
+  for (response of [reply(0, 'opaqueredirect'), reply(0, 'opaque'), reply(0), reply(200, 'basic', { redirected: true })]) {
+    const result = await checkLink({ url: 'https://example.com/' });
+    assert.equal(result.status, 'uncertain');
+    assert.equal(result.httpStatus, undefined);
+  }
+});
+
+test('skips missing, unsafe and local URLs without making any requests', async t => {
+  extension(t, noFetch);
+  for (const bookmark of [
+    null, {}, { url: '' }, { url: 2 }, { url: 'not a URL' },
+    { url: 'file:///etc/passwd' }, { url: 'javascript:alert(1)' },
+    { url: 'https://user:password@example.com/' }, { url: 'http://localhost:3000/' },
+    { url: 'http://service.localhost/' }, { url: 'http://service.local/' },
+    { url: 'http://service.internal/' }, { url: 'http://service.lan/' },
+    { url: 'http://service.home/' }, { url: 'http://service.corp/' },
+    { url: 'http://service.test/' }, { url: 'http://service.invalid/' },
+    { url: 'http://intranet/' }, { url: 'http://127.0.0.1/' },
+    { url: 'http://10.0.0.1/' }, { url: 'http://169.254.169.254/' },
+    { url: 'http://192.168.1.2/' }, { url: 'http://2130706433/' },
+    { url: 'http://[::1]/' }, { url: 'http://[fd00::1]/' }
+  ]) {
+    const result = await checkLink(bookmark);
+    assert.equal(result.status, 'skipped', JSON.stringify(bookmark));
+    assert.equal(result.reason, 'unsupported-or-local');
+    assert.deepEqual(result.checked, []);
+  }
+});
+
+test('never sends requests from a regular web page or an unrelated extension', async t => {
+  setGlobal(t, 'fetch', noFetch);
+  setGlobal(t, 'chrome', extensionChrome);
+  setGlobal(t, 'location', { protocol: 'https:', hostname: 'example.com' });
+  let result = await checkLink({ url: 'http://private.example.com/' });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.reason, 'untrusted-context');
+  globalThis.location = { protocol: 'chrome-extension:', hostname: 'otherextension' };
+  result = await checkLink({ url: 'http://example.com/' });
+  assert.equal(result.reason, 'untrusted-context');
+});
+
+test('pre-abort and in-flight abort do not count as failed observations', async t => {
+  let calls = 0;
+  extension(t, (_url, options) => {
+    calls++;
+    return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+  });
+  const history = { lastSuccessAt: 1, consecutiveFailures: 2, checked: [{ status: 'not-found', checkedAt: 2, httpStatus: 404 }] };
+  const before = structuredClone(history);
+  const controller = new AbortController();
+  controller.abort();
+  const pre = await checkLink({ url: 'https://example.com/' }, { signal: controller.signal, history });
+  assert.equal(calls, 0);
+  assert.equal(pre.reason, 'aborted');
+  assert.deepEqual(pre.checked, history.checked);
+  assert.equal(pre.consecutiveFailures, 2);
+  assert.equal(pre.lastSuccessAt, 1);
+
+  const active = new AbortController();
+  const pending = checkLink({ url: 'https://example.com/' }, { signal: active.signal, history });
+  assert.equal(calls, 1);
+  active.abort();
+  const stopped = await pending;
+  assert.equal(stopped.status, 'skipped');
+  assert.equal(stopped.reason, 'aborted');
+  assert.deepEqual(stopped.checked, history.checked);
+  assert.equal(stopped.consecutiveFailures, 2);
+  assert.deepEqual(history, before);
+});
+
+test('timeout aborts the single request after 12 seconds and records a transient failure', async t => {
+  let delay;
+  let abortObserved = false;
+  let calls = 0;
+  const clearCalls = [];
+  setGlobal(t, 'setTimeout', (callback, ms) => { delay = ms; queueMicrotask(callback); return 123; });
+  setGlobal(t, 'clearTimeout', id => clearCalls.push(id));
+  extension(t, (_url, options) => {
+    calls++;
+    return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => {
+      abortObserved = true;
+      reject(new Error('aborted'));
+    }, { once: true }));
+  });
+  const result = await checkLink({ url: 'https://example.com/' });
+  assert.equal(delay, 12_000);
+  assert.equal(calls, 1);
+  assert.equal(abortObserved, true);
+  assert.deepEqual(clearCalls, [123]);
+  assert.equal(result.status, 'unreachable');
+  assert.equal(result.reason, 'timeout');
+  assert.equal(result.consecutiveFailures, 1);
+  assert.equal(result.checked.length, 1);
+});
+
+test('fetch rejection may mean an invisible HEAD rather than an unreachable site', async t => {
+  extension(t, async () => { throw new TypeError('network error or CORS'); });
+  const result = await checkLink({ url: 'https://example.com/' });
+  assert.equal(result.status, 'uncertain');
+  assert.equal(result.reason, 'network-or-visibility');
+  assert.equal(result.consecutiveFailures, 0);
+  assert.equal(suggestReview(result), null);
+});
+
+test('timeout and cancellation complete even if fetch ignores abort', async t => {
+  let fireTimeout;
+  let calls = 0;
+  setGlobal(t, 'setTimeout', callback => { fireTimeout = callback; return 123; });
+  setGlobal(t, 'clearTimeout', () => {});
+  extension(t, () => { calls++; return new Promise(() => {}); });
+  const timeout = checkLink({ url: 'https://example.com/' });
+  fireTimeout();
+  assert.equal((await timeout).reason, 'timeout');
+  const controller = new AbortController();
+  const cancelled = checkLink({ url: 'https://example.com/' }, { signal: controller.signal });
+  controller.abort();
+  assert.equal((await cancelled).reason, 'aborted');
+  assert.equal(calls, 2);
+});
+
+test('tracks last success and consecutive failures without mutating previous results', async t => {
+  let status = 404;
+  extension(t, async () => reply(status));
+  const previous = { lastSuccessAt: 100, consecutiveFailures: 2, checked: [{ status: 'online', checkedAt: 100, httpStatus: 200 }] };
+  const snapshot = structuredClone(previous);
+  const first = await checkLink({ url: 'https://example.com/' }, { history: previous });
+  assert.equal(first.lastSuccessAt, 100);
+  assert.equal(first.consecutiveFailures, 3);
+  assert.equal(first.checked.length, 2);
+  assert.deepEqual(previous, snapshot);
+  status = 401;
+  const auth = await checkLink({ url: 'https://example.com/' }, { history: first });
+  assert.equal(auth.status, 'auth');
+  assert.equal(auth.consecutiveFailures, 0);
+  assert.equal(auth.lastSuccessAt, 100);
+  status = 200;
+  const success = await checkLink({ url: 'https://example.com/' }, { history: auth });
+  assert.equal(success.consecutiveFailures, 0);
+  assert.equal(success.lastSuccessAt, success.checkedAt);
+  assert.equal(success.checked.length, 4);
+});
+
+test('review needs missing responses on at least three distinct dates since last success', () => {
+  const start = Date.UTC(2026, 0, 1);
+  const observation = (days, status = 'not-found') => ({ checkedAt: start + days * DAY, status });
+  assert.equal(suggestReview({ checked: [observation(0), observation(0), observation(1)] }), null);
+  assert.equal(suggestReview({ checked: [observation(0), observation(1), observation(2, 'gone')] }), 'review');
+  assert.equal(suggestReview({ lastSuccessAt: start + DAY, checked: [observation(0), observation(1), observation(2)] }), null);
+  assert.equal(suggestReview({ checked: [observation(0, 'unreachable'), observation(1, 'unreachable'), observation(2, 'unreachable')] }), null);
+  assert.equal(suggestReview({ checked: [observation(0, 'auth'), observation(1, 'blocked'), observation(2, 'uncertain')] }), null);
+  for (const status of ['auth', 'blocked', 'redirect', 'uncertain', 'unreachable', 'online']) {
+    assert.equal(suggestReview({ checked: [observation(0), observation(1), observation(2), observation(3, status)] }), null, status);
+  }
+  assert.equal(suggestReview({ checked: [{ status: 'not-found', checkedAt: Infinity }, null] }), null);
+});
+
+test('bounds stored checks and cleans malformed history', async t => {
+  extension(t, async () => reply(200));
+  const checks = Array.from({ length: 45 }, (_, i) => ({ status: 'not-found', checkedAt: i, httpStatus: 404, ignored: 'value' }));
+  const result = await checkLink({ url: 'https://example.com/' }, {
+    history: { checked: [...checks, null, { status: 'invalid', checkedAt: 1 }], consecutiveFailures: -1 }
+  });
+  assert.equal(result.checked.length, 30);
+  assert.deepEqual(result.checked[0], { status: 'not-found', checkedAt: 16, httpStatus: 404 });
+  assert.equal(result.checked.at(-1).status, 'online');
+  assert.equal(result.consecutiveFailures, 0);
+});

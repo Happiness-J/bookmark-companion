@@ -1,0 +1,116 @@
+export function flattenBookmarks(tree) {
+  const bookmarks = [];
+  const folders = [];
+  function visit(node, path, managed) {
+    const isManaged = managed || node.unmodifiable === 'managed';
+    if (node.url) {
+      bookmarks.push({
+        id: node.id, title: node.title || node.url, url: node.url,
+        parentId: node.parentId, index: node.index, path: path.join(' / '),
+        managed: isManaged, dateAdded: node.dateAdded
+      });
+      return;
+    }
+    const nextPath = node.id === '0' ? path : [...path, node.title || ''];
+    if (node.id !== '0') {
+      folders.push({ id: node.id, parentId: node.parentId, path: nextPath.join(' / '), title: node.title, managed: isManaged });
+    }
+    for (const child of node.children || []) visit(child, nextPath, isManaged);
+  }
+  for (const root of tree) visit(root, [], false);
+  return { bookmarks, folders };
+}
+
+export function bookmarkUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+}
+
+export function normalizeUrl(value) {
+  try {
+    const url = new URL(value);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
+export function getCheckUrl(value) {
+  const normalized = normalizeUrl(value);
+  if (!normalized) return '';
+  const url = new URL(normalized);
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const internalSuffixes = ['.localhost', '.local', '.internal', '.lan', '.home', '.corp', '.test', '.invalid'];
+  if (!host.includes('.') || host === 'localhost' || host === 'home.arpa' || host.endsWith('.home.arpa') || host === 'localdomain' || host.endsWith('.localdomain') || internalSuffixes.some(suffix => host.endsWith(suffix)) || /^\d+(\.\d+)*$/.test(host) || host.includes(':')) return '';
+  url.search = '';
+  return url.href;
+}
+
+export function findDuplicates(bookmarks) {
+  const groups = new Map();
+  for (const bookmark of bookmarks) {
+    const url = normalizeUrl(bookmark.url);
+    if (!url) continue;
+    const group = groups.get(url) || [];
+    group.push(bookmark);
+    groups.set(url, group);
+  }
+  return [...groups.values()].filter(group => group.length > 1);
+}
+
+export function buildFolderIndex(bookmarks, folders) {
+  const domains = new Map();
+  const folderMap = new Map(folders.filter(folder => !folder.managed).map(folder => [folder.id, folder]));
+  for (const bookmark of bookmarks) {
+    if (!bookmark.parentId || !folderMap.has(bookmark.parentId)) continue;
+    try {
+      const host = new URL(bookmark.url).hostname.toLowerCase();
+      if (!host) continue;
+      const counts = domains.get(host) || new Map();
+      counts.set(bookmark.parentId, (counts.get(bookmark.parentId) || 0) + 1);
+      domains.set(host, counts);
+    } catch { /* Invalid saved URL is ignored. */ }
+  }
+  return { domains, folderMap };
+}
+
+export function recommendFolder(bookmark, bookmarks, folders, index = buildFolderIndex(bookmarks, folders)) {
+  let host;
+  try { host = new URL(bookmark.url).hostname.toLowerCase(); } catch { return null; }
+  const counts = index.domains.get(host);
+  if (!counts) return null;
+  const ranked = [...counts.entries()].map(([id, count]) => [id, count - (id === bookmark.parentId ? 1 : 0)])
+    .filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
+  if (!ranked.length || ranked[0][0] === bookmark.parentId || (ranked[1] && ranked[0][1] === ranked[1][1])) return null;
+  const target = index.folderMap.get(ranked[0][0]);
+  return target ? { folder: target, count: ranked[0][1], reason: 'same-domain' } : null;
+}
+
+export function searchFolders(query, folders, limit = folders.length) {
+  const value = String(query || '').trim().toLocaleLowerCase();
+  if (!value) return [];
+  const tokens = value.split(/\s+/).filter(Boolean);
+  return folders.filter(folder => tokens.every(token => folder.path.toLocaleLowerCase().includes(token)))
+    .sort((a,b)=>Number(!a.title?.toLocaleLowerCase().includes(value))-Number(!b.title?.toLocaleLowerCase().includes(value)) || a.path.length-b.path.length)
+    .slice(0,limit);
+}
+
+export function searchBookmarks(query, bookmarks, metadata = {}, limit = 5, webOnly = false) {
+  const value = String(query || '').trim().toLocaleLowerCase();
+  if (!value) return [];
+  const tokens = value.split(/\s+/).filter(Boolean);
+  return bookmarks.filter(bookmark => !webOnly || normalizeUrl(bookmark.url)).map(bookmark => {
+    const extra = metadata[bookmark.id] || {};
+    const title = bookmark.title.toLocaleLowerCase();
+    const haystack = [title, bookmark.url, bookmark.path, extra.summary, ...(Array.isArray(extra.tags) ? extra.tags : [])].join(' ').toLocaleLowerCase();
+    if (!tokens.every(token => haystack.includes(token))) return null;
+    let score = title.includes(value) ? 5 : 0;
+    if (bookmark.url.toLocaleLowerCase().includes(value)) score += 3;
+    if (haystack.includes(value)) score += 2;
+    return { ...bookmark, score };
+  }).filter(Boolean).sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, limit);
+}

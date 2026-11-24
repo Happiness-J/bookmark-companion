@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Bookmark Companion",
+  "version": "0.1.0",
+  "description": "Understand and safely organize your Chrome bookmarks, and rediscover them while searching.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage"],
+  "optional_permissions": ["bookmarks", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Bookmark Companion"
+  },
+  "omnibox": { "keyword": "bm" },
+  "commands": { "_execute_action": { "suggested_key": { "default": "Alt+Shift+B" }, "description": "Open Bookmark Companion" } },
+  "options_page": "index.html",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

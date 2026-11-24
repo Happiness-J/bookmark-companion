@@ -1,0 +1,222 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { createServer } = require('node:http');
+const { resolve, extname, sep } = require('node:path');
+
+const playwrightPath = process.env.PLAYWRIGHT_CORE_PATH;
+const chromePath = process.env.CHROME_PATH;
+
+test('real browser UI with simulated Chrome APIs', { skip: !playwrightPath || !chromePath, timeout: 90000 }, async () => {
+  const { chromium } = require(playwrightPath);
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    await context.addInitScript(() => {
+      let granted = false;
+      const data = {};
+      const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+        {id:'2',title:'Test A',parentId:'1',children:[{id:'a',title:'Docs',url:'https://example.com/docs',parentId:'2',index:0},{id:'b',title:'Guide',url:'https://example.com/guide',parentId:'2',index:1}]},
+        {id:'3',title:'Test B',parentId:'1',children:[{id:'c',title:'Tutorial',url:'https://example.com/tutorial',parentId:'3',index:0,dateAdded:Date.now()+10000}]}
+      ]}]}];
+      function locate(id, node = tree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
+      const bookmarkListeners = new Map();
+      window.testTree = tree; window.testData = data; window.testRequests = [];
+      window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
+      const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
+      window.fetch = async (url, options) => {
+        window.testRequests.push({url,body:options?.body});
+        if (url === 'https://ai.example/v1/chat/completions') {
+          const input=JSON.parse(JSON.parse(options.body).messages[1].content);
+          return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(input.bookmarks.map(item=>({id:item.id,summary:'Synthetic result',tags:['test'],suggestedFolderId:null})))}}]}),{status:200,headers:{'content-type':'application/json'}});
+        }
+        if (url === 'https://ai.example/v1/embeddings') {
+          const input=JSON.parse(options.body).input;
+          return new Response(JSON.stringify({data:input.map((_,index)=>({index,embedding:[1,0.5]}))}),{status:200,headers:{'content-type':'application/json'}});
+        }
+        if (String(url).startsWith('https://example.com/')) return new Response('<html><head><title>Test page</title><meta name="description" content="Test page description"></head><body><p>Example article text</p></body></html>',{status:200,headers:{'content-type':'text/html; charset=utf-8'}});
+        throw new Error('unexpected request');
+      };
+      window.chrome = {
+        permissions:{contains:async()=>granted,request:async()=>{granted=true;return true;},remove:async()=>{granted=false;return true;}},
+        storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
+        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+        scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
+      };
+    });
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror',error=>errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').waitFor();
+    assert.equal(await page.locator('#workspace').isHidden(), true);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.locator('#decline-bookmarks').click();
+    assert.equal(await page.locator('#workspace').isHidden(), true);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.getByText('Tutorial', {exact:true}).first().waitFor();
+    await page.locator('#new-only').check();
+    assert.equal(await page.getByText('Tutorial', {exact:true}).count(),1);
+    assert.equal(await page.getByText('Docs', {exact:true}).count(),0);
+    await page.locator('#search-input').fill('example.com');
+    assert.equal(await page.getByText('Tutorial', {exact:true}).count(),1);
+    assert.equal(await page.getByText('Docs', {exact:true}).count(),0);
+    await page.locator('#search-input').fill('');
+    await page.locator('#new-only').uncheck();
+    await page.locator('#scope-select').selectOption('2');
+    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('2 bookmarks'));
+    assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
+    await page.locator('#search-input').fill('Tutorial');
+    await page.getByText('Tutorial',{exact:true}).first().waitFor();
+    assert.equal(await page.evaluate(()=>window.testRequests.length),0);
+    await page.locator('#search-input').fill('Test B');
+    await page.locator('#library-list').getByRole('button',{name:'Open folder'}).first().waitFor();
+    await page.locator('#library-list').getByRole('button',{name:'Open folder'}).first().click();
+    assert.equal(await page.locator('#scope-select').inputValue(),'3');
+    assert.equal(await page.locator('#search-input').inputValue(),'');
+    await page.evaluate(()=>{
+      const parent=window.testTree[0].children[0];
+      for(let i=0;i<55;i++) parent.children.push({id:`folder-${i}`,title:`Linux ${i}`,parentId:'1',children:[]});
+      parent.children[2].children.push({id:'new-linux',title:'Linux added',url:'https://linux.example/',parentId:'folder-0',dateAdded:Date.now()});
+      window.emitBookmark('created');
+    });
+    await page.locator('#search-input').fill('linux');
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('55 Folders'));
+    assert.equal(await page.locator('#library-list').getByRole('button',{name:'Open folder'}).count(),50);
+    await page.locator('#library-list').getByRole('button',{name:/Show more folders/}).click();
+    assert.equal(await page.locator('#library-list').getByRole('button',{name:'Open folder'}).count(),55);
+    await page.getByText('Linux added',{exact:true}).waitFor();
+    await page.evaluate(()=>{const parent=window.testTree[0].children[0];parent.children=parent.children.filter(item=>!item.id.startsWith('folder-'));window.emitBookmark('removed');});
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(()=>document.querySelector('#summary .stat-number').textContent === '3');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#protected-folder').selectOption('3');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.locator('[data-view="organize"]').click();
+    assert.equal(await page.locator('#organize-list .bookmark-row').filter({hasText:'Tutorial'}).count(),0);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#rule-protect').uncheck();
+    await page.locator('#save-protection').click();
+    await page.locator('[data-view="organize"]').click();
+    const suggestion = page.locator('#organize-list .bookmark-row').filter({ hasText:'Tutorial' });
+    await suggestion.waitFor();
+    page.once('dialog', dialog => dialog.dismiss());
+    await suggestion.getByRole('button').click();
+    assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[1].children[0].parentId),'3');
+    const originalSet = await page.evaluate(() => {window.originalStorageSet=chrome.storage.local.set; chrome.storage.local.set=async()=>{throw new Error('storage full');}; return true;});
+    assert.equal(originalSet,true);
+    page.once('dialog', dialog => dialog.accept());
+    await suggestion.getByRole('button').click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Could not move'));
+    assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[1].children.some(item=>item.id==='c')),true);
+    await page.evaluate(()=>{chrome.storage.local.set=window.originalStorageSet;});
+    page.once('dialog', dialog => dialog.accept());
+    await suggestion.getByRole('button').click();
+    await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='c'));
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list button').first().click();
+    await page.waitForFunction(()=>window.testTree[0].children[0].children[1].children.some(item=>item.id==='c'));
+    await page.locator('[data-view="settings"]').click();
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#toggle-search').click();
+    await page.waitForFunction(()=>document.querySelector('#toggle-search').textContent.includes('turn off'));
+    await page.locator('[data-view="organize"]').click();
+    const again = page.locator('#organize-list .bookmark-row').filter({hasText:'Tutorial'});
+    await again.waitFor();
+    page.once('dialog', dialog=>dialog.accept());
+    await again.getByRole('button').click();
+    await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='c'));
+    await page.locator('[data-view="activity"]').click();
+    await page.evaluate(()=>{window.testTree[0].children[0].children[0].children.find(item=>item.id==='c').title='Edited elsewhere';});
+    await page.locator('#activity-list button').first().click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Cannot undo'));
+    await page.waitForFunction(()=>document.querySelector('#activity-list').textContent.includes('Edited elsewhere') === false);
+    assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='c')),true);
+    await page.evaluate(()=>{
+      const a=window.testTree[0].children[0].children[0], b=window.testTree[0].children[0].children[1];
+      const item=a.children.find(item=>item.id==='a'); a.children=a.children.filter(node=>node.id!=='a'); a.children.forEach((node,index)=>node.index=index); item.parentId='3';item.index=0;b.children.push(item);
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    const reverse = page.locator('#organize-list .bookmark-row').filter({hasText:'Docs'});
+    await reverse.waitFor();
+    await reverse.locator('select').selectOption('2');
+    await reverse.locator('input[type="checkbox"]').check();
+    page.once('dialog',dialog=>dialog.accept());
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a'));
+    await page.waitForFunction(()=>window.testData.history?.some(item=>item.bookmarkId==='a' && item.state==='applied'));
+    await page.locator('[data-view="activity"]').click();
+    const staleEntry = await page.evaluate(()=>{
+      const entry=window.testData.history.find(item=>item.bookmarkId==='a' && item.state==='applied');
+      window.testData.history=window.testData.history.filter(item=>item.id!==entry.id); return entry.id;
+    });
+    assert.ok(staleEntry);
+    const staleRow=page.locator('#activity-list .bookmark-row').filter({hasText:'Docs'}).first();
+    await staleRow.getByRole('button').click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Cannot undo'));
+    assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a')),true);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#protected-folder').selectOption('3');
+    await page.locator('#rule-noCloud').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(()=>window.testData.protectionRules['3'].noCloud === true);
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(()=>document.querySelector('#summary .stat-number').textContent === '0');
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('No eligible'));
+    assert.equal(await page.evaluate(()=>window.testRequests.length),0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(()=>document.querySelector('#summary .stat-number').textContent === '3');
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#analysis-page-content').check();
+    page.once('dialog',dialog=>dialog.accept());
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(()=>window.testData.analysisJob?.complete?.length === 1);
+    const analyzed = await page.evaluate(()=>({job:window.testData.analysisJob,metadata:window.testData.metadata,requests:window.testRequests}));
+    assert.equal(analyzed.job.bookmarks.length,3);
+    assert.equal(analyzed.metadata.a.basis,'page-text');
+    assert.equal(analyzed.metadata.a.summary,'Synthetic result');
+    assert.equal(JSON.stringify(analyzed.job).includes('fake-key'),false);
+    assert.equal(analyzed.requests.some(item=>String(item.url).includes('example.com/docs')),true);
+    await page.locator('#embedding-model').fill('embedding-model');
+    page.once('dialog',dialog=>dialog.accept());
+    await page.locator('#build-index').click();
+    await page.waitForFunction(()=>document.querySelector('#semantic-status').textContent.includes('3/3 · completed'));
+    await page.locator('#semantic-query').fill('example');
+    page.once('dialog',dialog=>dialog.accept());
+    await page.locator('#semantic-search').click();
+    await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 3);
+    await page.evaluate(()=>{window.testTree[0].children[0].children[0].children.find(item=>item.id==='a').title='Modified after index';});
+    page.once('dialog',dialog=>dialog.accept());
+    await page.locator('#semantic-search').click();
+    await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 2);
+    await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'process-failed'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
+    assert.deepEqual(errors,[]);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

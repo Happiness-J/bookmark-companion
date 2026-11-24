@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bookmark Companion</title>
+  <link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><div class="brand-icon">✦</div><div><strong>Bookmark<br>Companion</strong><span>YOUR LIBRARY, REDISCOVERED</span></div></div>
+      <nav aria-label="Navigation">
+        <button class="nav-item active" data-view="library"><span>◫</span><span data-i18n="navLibrary">Library</span></button>
+        <button class="nav-item" data-view="organize"><span>✧</span><span data-i18n="navOrganize">Organize</span><span class="nav-count" id="suggestion-count">0</span></button>
+        <button class="nav-item" data-view="inbox"><span>☷</span><span data-i18n="navInbox">Review inbox</span></button>
+        <button class="nav-item" data-view="duplicates"><span>≋</span><span data-i18n="navDuplicates">Duplicates</span></button>
+        <button class="nav-item" data-view="health"><span>◉</span><span data-i18n="navHealth">Link check</span></button>
+        <button class="nav-item" data-view="activity"><span>↶</span><span data-i18n="navActivity">Activity</span></button>
+        <div class="nav-caption" data-i18n="navPreferences">PREFERENCES</div>
+        <button class="nav-item" data-view="settings"><span>⚙</span><span data-i18n="navSettings">Settings & privacy</span></button>
+      </nav>
+      <div class="sidebar-note"><span class="note-icon">⌁</span><div><strong data-i18n="privateByDefault">Private by default</strong><p data-i18n="sidebarPrivacy">Your bookmarks stay yours. Nothing is moved without your approval.</p></div></div>
+      <div class="sidebar-footer"><span>v0.1.0 · Prototype</span><button class="text-button" id="language-toggle">中文 / EN</button></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div><span class="eyebrow" data-i18n="eyebrow">A LITTLE MORE CLARITY</span><h1 data-i18n="appTitle">Your bookmarks, rediscovered.</h1><p data-i18n="appSubtitle">Make sense of what you saved, one thoughtful step at a time.</p></div><button class="button subtle" id="refresh-button" data-i18n="refresh">↻ Refresh</button></header>
+      <section id="onboarding" class="welcome card" hidden>
+        <div class="welcome-art"><span>✦</span><span>◫</span><span>✧</span></div>
+        <div><span class="eyebrow" data-i18n="welcomeEyebrow">LET'S GET STARTED</span><h2 data-i18n="welcomeTitle">Start with your permission.</h2><p data-i18n="welcomeText">Allow access to see your existing Chrome bookmarks. Chrome grants read and change access together; this extension won't change anything without your confirmation. You can decline and decide later.</p><div class="button-row"><button class="button primary" id="grant-bookmarks" data-i18n="allowBookmarks">Allow bookmark access</button><button class="button subtle" id="decline-bookmarks" data-i18n="notNow">Not now</button></div><p class="small" data-i18n="welcomeNote">No analysis or upload starts automatically. You can revoke access in Settings.</p></div>
+      </section>
+      <section id="workspace" hidden>
+        <div class="section-head"><div><span class="eyebrow" data-i18n="scopeLabel">YOUR SCOPE</span><div class="scope-row"><label for="scope-select" data-i18n="scope">Analyze</label><select id="scope-select"></select></div><p class="helper" data-i18n="scopeHint">Choose the whole library or a folder including its subfolders.</p></div><div class="scope-badge"><span class="status-dot"></span><span data-i18n="localOnly">Local by default</span></div></div>
+        <div id="summary" class="stat-grid"></div>
+        <section class="view" data-panel="library">
+          <div class="content-head"><div><span class="eyebrow" data-i18n="libraryEyebrow">YOUR COLLECTION</span><h2 data-i18n="libraryTitle">The library</h2><p data-i18n="librarySubtitle">Find what you've saved and see where it lives.</p><p id="search-scope-hint" class="small"></p></div><div class="searchbox"><span>⌕</span><input id="search-input" data-placeholder="searchPlaceholder" placeholder="Search title, URL, folder or tags" type="search"></div></div>
+          <div class="toolbar"><span id="library-count"></span><div class="button-row"><label class="check-label"><input type="checkbox" id="new-only"><span data-i18n="newOnly">Recently added</span></label><button class="button subtle small-button" id="library-semantic" data-i18n="librarySemantic">AI semantic search</button></div></div>
+          <div id="library-list" class="list card"></div>
+        </section>
+        <section class="view" data-panel="organize" hidden>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="organizeEyebrow">A GENTLE TIDY-UP</span><h2 data-i18n="organizeTitle">Suggestions, not surprises.</h2><p data-i18n="organizeSubtitle">Review a suggestion, choose a destination, and confirm before anything moves.</p></div></div>
+          <div class="callout"><strong data-i18n="organizeRuleTitle">How local suggestions work</strong><p data-i18n="organizeRuleText">We suggest a folder when other bookmarks from the same domain are mostly kept there. This is a simple rule, not an understanding of the website. Suggestions are not automatically applied.</p></div>
+          <div class="toolbar"><span id="organize-count"></span><div class="button-row"><button class="button subtle small-button" id="select-suggestions" data-i18n="selectSuggestions">Select displayed</button><button class="button primary small-button" id="apply-suggestions" data-i18n="applySuggestions">Review selected moves</button></div></div><div id="organize-result" class="callout" hidden></div><div id="organize-list" class="list card"></div>
+        </section>
+        <section class="view" data-panel="inbox" hidden>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="inboxEyebrow">A MOMENT TO REVIEW</span><h2 data-i18n="inboxTitle">Review inbox</h2><p data-i18n="inboxText">New bookmarks, checks and suggestions that may need your attention.</p></div></div>
+          <div id="inbox-list" class="list card"></div>
+        </section>
+        <section class="view" data-panel="duplicates" hidden>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="duplicatesEyebrow">KEEP WHAT MATTERS</span><h2 data-i18n="duplicatesTitle">Duplicate bookmarks</h2><p data-i18n="duplicatesText">Review exact and possible duplicates. Nothing is removed.</p></div></div>
+          <div id="duplicates-list" class="list card"></div>
+        </section>
+        <section class="view" data-panel="health" hidden>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="healthEyebrow">A FRESH LOOK</span><h2 data-i18n="healthTitle">Check your links.</h2><p data-i18n="healthSubtitle">A failed request is a signal, not proof that a website is gone.</p></div></div>
+          <div class="callout warning"><strong data-i18n="healthPrivacyTitle">Before you check</strong><p data-i18n="healthPrivacyText">Checking contacts each selected website, which can see your IP address. URL query strings and fragments are removed; cookies are not sent. Login-protected pages, redirects, blocking and changed networks can lead to uncertain results. No bookmarks are deleted.</p></div>
+          <div class="button-row health-actions"><button class="button primary" id="check-links" data-i18n="checkLinks">Check displayed scope</button><button class="button subtle" id="stop-check" data-i18n="stop" disabled>Stop</button><span id="check-progress" class="small"></span></div>
+          <div id="health-list" class="list card"></div>
+        </section>
+        <section class="view" data-panel="activity" hidden>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="activityEyebrow">YOUR CHANGE LOG</span><h2 data-i18n="activityTitle">A little peace of mind.</h2><p data-i18n="activitySubtitle">Review moves made here and undo when the bookmark has not changed since.</p></div></div>
+          <div class="callout warning"><strong data-i18n="backupTitle">Export a Chrome bookmark backup before organizing</strong><p data-i18n="backupText">Chrome menu → Bookmarks and lists → Bookmark manager → ⋮ → Export bookmarks. Undo is best-effort, not a full backup. Chrome import adds bookmarks rather than replacing your existing collection.</p></div>
+          <div id="activity-list" class="list card"></div>
+        </section>
+        <section class="view" data-panel="settings" hidden>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="settingsEyebrow">YOUR CHOICES</span><h2 data-i18n="settingsTitle">Settings & privacy.</h2><p data-i18n="settingsSubtitle">Choose what runs and what leaves your browser.</p></div></div>
+          <div class="settings-grid">
+            <article class="setting-card card" id="protection-card"><div class="setting-heading"><span class="setting-icon">⊡</span><div><h3 data-i18n="protectionTitle">Folder protection</h3><p data-i18n="protectionText">Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.</p></div></div><label class="field"><span data-i18n="protectedFolder">Folder</span><select id="protected-folder"></select></label><label class="check-label"><input type="checkbox" id="rule-protect"><span data-i18n="ruleProtect">Do not move</span></label><label class="check-label"><input type="checkbox" id="rule-noCloud"><span data-i18n="ruleNoCloud">Do not send to AI</span></label><label class="check-label"><input type="checkbox" id="rule-noCheck"><span data-i18n="ruleNoCheck">Do not contact websites</span></label><label class="check-label"><input type="checkbox" id="rule-noSearch"><span data-i18n="ruleNoSearch">Do not show on search pages</span></label><button class="button subtle" id="save-protection" data-i18n="saveProtection">Save folder rules</button><p id="protection-status" class="small"></p></article>
+            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">⌕</span><div><h3 data-i18n="searchSettingTitle">Search-page reminders</h3><p data-i18n="searchSettingText">Show matching saved links and mark exact matches on Google and Bing search pages.</p></div></div><p class="small" data-i18n="searchPrivacy">Search terms and results are matched locally. The page can read displayed bookmark information. Enable only the engines you trust.</p><label class="check-label"><input type="checkbox" id="engine-google" checked>Google</label><label class="check-label"><input type="checkbox" id="engine-bing" checked>Bing</label><label class="check-label"><input type="checkbox" id="engine-ddg">DuckDuckGo</label><label class="check-label"><input type="checkbox" id="engine-baidu">百度</label><button class="button subtle" id="toggle-search"></button></article>
+            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">✧</span><div><h3 data-i18n="aiTitle">AI suggestions</h3><p data-i18n="aiText">Optional, user-provided OpenAI-compatible endpoint. No AI requests are made automatically.</p></div></div><label class="field"><span data-i18n="profileName">Profile name</span><input id="profile-name" autocomplete="off"></label><label class="field"><span data-i18n="savedProfiles">Saved profiles (no key)</span><select id="profile-select"></select></label><div class="button-row"><button class="button subtle small-button" id="save-profile" data-i18n="saveProfile">Save profile</button><button class="button subtle small-button" id="delete-profile" data-i18n="deleteProfile">Delete profile</button></div><label class="field"><span data-i18n="aiEndpoint">API base URL</span><input id="ai-endpoint" placeholder="https://api.example.com/v1" autocomplete="off"></label><label class="field"><span data-i18n="aiModel">Model</span><input id="ai-model" placeholder="model-name" autocomplete="off"></label><label class="field"><span data-i18n="aiKey">API key (this session only)</span><input id="ai-key" type="password" autocomplete="off"></label><p class="small" data-i18n="aiPrivacy">When you explicitly run AI analysis, the selected provider receives the selected bookmarks' titles, full URLs and folder names. URLs may contain sensitive tokens. Page content is not fetched; results are inferences, not verified summaries. Credentials are not saved.</p><div class="button-row"><button class="button subtle" id="run-ai" data-i18n="runAi">Analyze up to 20 in scope</button><button class="button subtle" id="test-provider" data-i18n="testProvider">Test connection</button></div><p id="ai-status" class="small" role="status"></p><label class="check-label"><input id="analysis-page-content" type="checkbox"><span data-i18n="analysisPageContent">Fetch page content for AI analysis</span></label><p class="small" data-i18n="analysisPagePrivacy">The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.</p><div class="button-row"><button class="button primary small-button" id="start-analysis" data-i18n="startAnalysis">Start batch analysis</button><button class="button subtle small-button" id="resume-analysis" data-i18n="resumeAnalysis">Resume</button><button class="button subtle small-button" id="pause-analysis" data-i18n="pauseAnalysis">Pause</button><button class="button subtle small-button" id="retry-analysis" data-i18n="retryAnalysis">Retry failures</button></div><p id="analysis-progress" class="small" role="status"></p><div id="analysis-failures" class="small"></div></article>
+            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">◎</span><div><h3 data-i18n="semanticTitle">Semantic search</h3><p data-i18n="semanticPrivacy">Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.</p></div></div><label class="field"><span data-i18n="embeddingModel">Embedding model</span><input id="embedding-model" autocomplete="off"></label><label class="field"><span data-i18n="semanticQuery">Semantic query</span><input id="semantic-query" autocomplete="off"></label><div class="button-row"><button class="button subtle small-button" id="build-index" data-i18n="buildIndex">Build or resume index</button><button class="button subtle small-button" id="pause-index" data-i18n="pauseIndex">Pause index</button><button class="button subtle small-button" id="semantic-search" data-i18n="semanticSearch">Search index</button><button class="button subtle small-button" id="clear-index" data-i18n="clearIndex">Delete index</button></div><p id="semantic-status" class="small"></p><div id="semantic-results"></div></article>
+            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">↥</span><div><h3 data-i18n="dataTitle">Your data & permissions</h3><p data-i18n="dataText">AI summaries, tags, check results and move history are stored locally in this extension; removing it deletes them. Local storage is not a secure secret vault. Export Chrome's native bookmarks separately.</p></div></div><p id="permission-status" class="small"></p><div class="button-row"><button class="button subtle" id="export-data" data-i18n="exportData">Export extension data</button><button class="button subtle" id="clear-data" data-i18n="clearData">Delete extension data</button><button class="button subtle danger-text" id="revoke-bookmarks" data-i18n="revoke">Revoke bookmark access</button></div></article>
+          </div>
+        </section>
+      </section>
+      <footer class="main-footer"><span data-i18n="footerLeft">Made for the things worth saving.</span><span>✦</span></footer>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
