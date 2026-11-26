@@ -152,14 +152,18 @@ export function markForRecheck(history) {
   const latest = previous.checked.at(-1);
   if (!latest || !FAILURES.has(latest.status)) throw new Error('只能标记死链为待复查');
   if (previous.reviewFlaggedAt !== null) return previous;
-  return { ...previous, reviewFlaggedAt: Date.now() };
+  // previousHistory keeps the observation log but drops the top-level status
+  // the health view reads. Carry the latest observation forward so marking a
+  // link does not blank its result.
+  return { ...latest, ...previous, reviewFlaggedAt: Date.now() };
 }
 
 /** Remove the recheck flag, if any. Never touches the check observations. */
 export function clearRecheckFlag(history) {
   const previous = previousHistory(history);
   if (previous.reviewFlaggedAt === null) return previous;
-  return { ...previous, reviewFlaggedAt: null };
+  const latest = previous.checked.at(-1);
+  return { ...(latest || {}), ...previous, reviewFlaggedAt: null };
 }
 
 /** Whether this link is currently flagged for a human recheck. */
