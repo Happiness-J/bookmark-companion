@@ -307,3 +307,81 @@ test('empty bookmark tree renders an empty library without errors or network', {
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+// Phase 1 item 7: scope behavior regression (需真实浏览器).
+// (a) Default scope is global (all bookmarks).
+// (b) Switching to a folder only affects the current operation.
+// (c) Re-entering a keyword restores the global scope.
+test('scope behavior: default global, folder switch is per-operation, new keyword restores global', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Test A',parentId:'1',children:[{id:'a',title:'Docs',url:'https://example.com/docs',parentId:'2',index:0},{id:'b',title:'Guide',url:'https://example.com/guide',parentId:'2',index:1}]},
+      {id:'3',title:'Test B',parentId:'1',children:[{id:'c',title:'Tutorial',url:'https://example.com/tutorial',parentId:'3',index:0}]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror',error=>errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').waitFor();
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.getByText('Tutorial', {exact:true}).first().waitFor();
+    // (a) Default scope is global: the folder selector starts at "all" and a
+    // search reaches bookmarks in every folder.
+    assert.equal(await page.locator('#scope-select').inputValue(),'all');
+    await page.locator('#search-input').fill('Tutorial');
+    await page.getByText('Tutorial',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching all bookmarks and folders locally; no AI request.');
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
+    // (b) Switching folder with no query in progress, then typing a keyword,
+    // still searches globally: the switch alone does not pin later searches.
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('2');
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('2 bookmarks'));
+    assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
+    await page.locator('#search-input').fill('Tutorial');
+    await page.getByText('Tutorial',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching all bookmarks and folders locally; no AI request.');
+    // (b) Switching folder while a search is showing re-scopes only that
+    // current search: 'Guide' lives in folder A, so it vanishes from folder B.
+    await page.locator('#search-input').fill('Guide');
+    await page.getByText('Guide',{exact:true}).first().waitFor();
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('0 bookmarks'));
+    assert.equal(await page.getByText('Guide', {exact:true}).count(),0);
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching the selected folder and descendants.');
+    // (c) Re-entering a keyword restores the global scope even though the
+    // folder selector still points at folder B.
+    await page.locator('#search-input').fill('Guide');
+    await page.getByText('Guide',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('#scope-select').inputValue(),'3');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching all bookmarks and folders locally; no AI request.');
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
+    // Clearing the search returns to browsing the selected folder (1 item),
+    // which is the only lasting effect of the folder switch.
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
+    assert.equal(await page.getByText('Tutorial', {exact:true}).count(),1);
+    assert.deepEqual(errors,[]);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
