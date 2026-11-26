@@ -11,6 +11,7 @@ import { deriveSummaryEvidence } from './summary-evidence.js';
 import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck } from './link-health.js';
 import { readLiveEligibility } from './live-guard.js';
 import { buildExportPayload, clearExtensionData, EXPORT_KEYS, serializeExportPayload } from './data-export.js';
+import { createSelectionState, fuzzySearchBookmarks, isSelectionKey, mergeRankedResults } from './fuzzy-search.js';
 
 const $ = selector => document.querySelector(selector);
 const strings = {
@@ -27,6 +28,8 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, protectionRules = {}, profiles = [], semanticIndex = null;
 let batchSelection = new Set(), analysisController = null, operationActive = false, semanticActive = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
 let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, inboxLimit = 100, controller = null, toastTimer, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0;
+const selectionState = createSelectionState();
+let libraryRows = [];
 const selectedDestinations = new Map();
 let hasBookmarkPermission = false;
 Object.assign(strings.en, {navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'KEEP WHAT MATTERS',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Review exact and possible duplicates. Nothing is removed.',selectSuggestions:'Select displayed',applySuggestions:'Review selected moves',protectionTitle:'Folder protection',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Semantic search',semanticPrivacy:'Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build index for first 200 bookmarks',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data'});
@@ -166,6 +169,13 @@ function bookmarkRow(bookmark) {
   if (Array.isArray(extra?.tags)) for (const tag of extra.tags.slice(0,5)) main.append(el('span','tag',tag));
   row.append(icon,main); return { row, main };
 }
+function highlightLibrarySelection() {
+  libraryRows.forEach((row, index) => row.classList.toggle('selected', index === selectionState.index));
+}
+function openSelectedLibraryBookmark() {
+  const row = libraryRows[selectionState.index];
+  row?.querySelector('a.bookmark-title')?.click();
+}
 function renderLibrary() {
   if (!hasBookmarkPermission) {
     $('#library-count').textContent = ''; $('#search-scope-hint').textContent = '';
@@ -175,7 +185,12 @@ function renderLibrary() {
   const searchAll = Boolean(query && !searchScopeOverride);
   let list = searchAll ? allBookmarks : scopedBookmarks;
   if ($('#new-only').checked) { const ids = new Set(newBookmarkIds); list = list.filter(bookmark => ids.has(bookmark.id)); }
-  if (query) list = searchBookmarks(query, list, metadata, list.length);
+  if (query) {
+    const exactResults = searchBookmarks(query, list, metadata, list.length);
+    list = mergeRankedResults(exactResults, fuzzySearchBookmarks(query, list, metadata, list.length));
+  }
+  libraryRows = [];
+  selectionState.reset(Math.min(list.length, displayLimit));
   const matchedFolders = query ? searchFolders(query,searchAll ? allFolders : scopedFolders) : [];
   $('#search-scope-hint').textContent = query ? (searchAll ? ($('#new-only').checked ? (language === 'zh' ? '正在本地搜索全部目录和新增书签，不调用 AI。' : 'Searching all folders and recently added bookmarks locally; no AI request.') : (language === 'zh' ? '正在本地搜索全部书签与目录，不调用 AI。' : 'Searching all bookmarks and folders locally; no AI request.')) : (language === 'zh' ? '正在搜索所选目录及其子目录。' : 'Searching the selected folder and descendants.')) : '';
   $('#library-count').textContent = `${list.length} ${t('scopeResults')}${matchedFolders.length ? ` · ${matchedFolders.length} ${t('folders')}` : ''}${$('#new-only').checked ? ` · ${t('recentHint')}` : ''}`;
@@ -191,6 +206,7 @@ function renderLibrary() {
   if (matchedFolders.length > folderLimit) { const button = el('button','load-more',`${language === 'zh' ? '显示更多目录' : 'Show more folders'} (${folderLimit} / ${matchedFolders.length})`); button.addEventListener('click',()=>{ folderLimit += 50; renderLibrary(); }); container.append(button); }
   for (const bookmark of list.slice(0,displayLimit)) {
     const { row } = bookmarkRow(bookmark);
+    libraryRows.push(row);
     if (!bookmark.managed && normalizeUrl(bookmark.url)) {
       const actions = el('div','bookmark-actions'); const button = el('button','button subtle small-button',language === 'zh' ? 'AI 分析此条' : 'Analyze with AI');
       button.addEventListener('click',()=>{ aiTargetId = bookmark.id; showView('settings'); $('#ai-status').textContent = `${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`; $('#ai-endpoint').focus(); });
@@ -753,6 +769,16 @@ $('#decline-bookmarks').addEventListener('click',()=>toast(t('canceled')));
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
 $('#scope-select').addEventListener('change',()=>{ aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); updateScope().catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;renderLibrary();});
+$('#search-input').addEventListener('keydown',event=>{
+  if (isSelectionKey(event.key)) {
+    event.preventDefault();
+    selectionState.move(event.key);
+    highlightLibrarySelection();
+  } else if (selectionState.shouldOpen(event.key)) {
+    event.preventDefault();
+    openSelectedLibraryBookmark();
+  }
+});
 $('#new-only').addEventListener('change',()=>{displayLimit=50;renderLibrary();});
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.view)));
 $('#language-toggle').addEventListener('click',()=>{language=language==='zh'?'en':'zh';chrome.storage.local.set({language});translate();});
