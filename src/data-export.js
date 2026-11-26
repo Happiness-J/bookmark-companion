@@ -9,6 +9,9 @@
 export const EXPORT_KEYS = ['metadata', 'checks', 'history', 'protectionRules', 'profiles', 'analysisJob'];
 
 // Exact storage patch applied by "Delete extension data".
+// semanticIndex is a legacy key: nothing ever writes it a value (the real semantic
+// index lives in the IndexedDB store), but clearing still resets it to null for old
+// installs; the data-export test asserts this reset, so the key stays here.
 export const CLEARED_STORAGE_STATE = { metadata: {}, checks: {}, history: [], analysisJob: null, semanticIndex: null };
 
 export function buildExportPayload(data = {}, exportedAt = new Date()) {
