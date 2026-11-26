@@ -78,10 +78,38 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     const errors = []; page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').waitFor();
-    assert.equal(await page.locator('#workspace').isHidden(), true);
+    // Phase 1 item 3 fixed defect (1): the workspace is no longer hidden
+    // wholesale before authorization. The onboarding card and the workspace
+    // render together, and declining keeps the workspace reachable (empty)
+    // with the grant button still available to re-request (product-spec req 1).
+    assert.equal(await page.locator('#workspace').isVisible(), true);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '0');
+    assert.equal(await page.locator('#scope-select option').count(), 1);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'all');
+    assert.equal(await page.locator('#library-list').textContent(), 'Please allow bookmark access first.');
     await page.locator('#decline-bookmarks').click();
-    assert.equal(await page.locator('#workspace').isHidden(), true);
+    assert.equal(await page.locator('#toast').textContent(), 'Nothing was changed.');
+    // Declined: the workspace stays visible, the onboarding card stays visible,
+    // and the core views stay reachable (empty), with the permission status
+    // rendered in Settings instead of left blank (defect (2) fix).
+    assert.equal(await page.locator('#workspace').isVisible(), true);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    assert.equal(await page.locator('#grant-bookmarks').isVisible(), true);
+    assert.equal(await page.locator('#scope-select option').count(), 1);
+    assert.equal(await page.locator('#library-list').textContent(), 'Please allow bookmark access first.');
+    await page.locator('[data-view="organize"]').click();
+    assert.equal(await page.locator('[data-panel="organize"]').isVisible(), true);
+    assert.equal(await page.locator('#organize-count').textContent(), '0 shown');
+    assert.equal(await page.locator('#organize-list').textContent(), 'No folder suggestions in this scope yet.');
+    await page.locator('[data-view="health"]').click();
+    assert.equal(await page.locator('[data-panel="health"]').isVisible(), true);
+    assert.equal(await page.locator('#health-list').textContent(), 'No checks in this scope yet.');
+    await page.locator('[data-view="settings"]').click();
+    assert.equal(await page.locator('[data-panel="settings"]').isVisible(), true);
+    assert.equal(await page.locator('#permission-status').textContent(), 'Bookmark access not granted: —');
+    await page.locator('[data-view="library"]').click();
+    assert.equal(await page.locator('[data-panel="library"]').isVisible(), true);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
     await page.getByText('Tutorial', {exact:true}).first().waitFor();
