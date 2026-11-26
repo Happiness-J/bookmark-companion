@@ -1,9 +1,31 @@
 // Run with Node 22+: node --test tests/page-analysis.test.js
-// Optional real-Chrome interception test: set PLAYWRIGHT_CORE_PATH and CHROME_PATH.
+// Real-Chrome interception test: needs playwright-core (devDependency) and a
+// Chrome binary; CHROME_PATH / PLAYWRIGHT_CORE_PATH override the auto-detect.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+
+// Phase 1 item 2: prefer the playwright-core devDependency, then an explicit
+// PLAYWRIGHT_CORE_PATH; prefer CHROME_PATH, then a local Chrome install.
+const CHROME_CANDIDATES = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
+function findChromeBinary() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  return CHROME_CANDIDATES.find(path => existsSync(path)) || null;
+}
+function loadPlaywright() {
+  const require = createRequire(import.meta.url);
+  try { return require('playwright-core'); } catch { /* fall through to env path */ }
+  if (!process.env.PLAYWRIGHT_CORE_PATH) return null;
+  try { return require(process.env.PLAYWRIGHT_CORE_PATH); } catch { return null; }
+}
+const playwright = loadPlaywright();
+const chromePath = findChromeBinary();
 import { fetchPageEvidence, parsePageHtml } from '../src/page-analysis.js';
 
 const bookmark = { url: 'https://example.com/article?token=private#secret', title: 'Saved title' };
@@ -218,14 +240,13 @@ test('timeout interrupts fetch and body reads without exposing underlying error 
 });
 
 test('real Chrome manual redirects and HTML extraction do not request redirect target or embedded resources', {
-  skip: !process.env.PLAYWRIGHT_CORE_PATH || !process.env.CHROME_PATH, timeout: 30_000,
+  skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 30_000,
 }, async () => {
-  const require = createRequire(import.meta.url);
-  const { chromium } = require(process.env.PLAYWRIGHT_CORE_PATH);
+  const { chromium } = playwright;
   const moduleCode = await readFile(new URL('../src/page-analysis.js', import.meta.url), 'utf8');
   const coreCode = await readFile(new URL('../src/core.js', import.meta.url), 'utf8');
   const seen = [];
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true,
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true,
     args: ['--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run'] });
   try {
     const context = await browser.newContext({ serviceWorkers: 'block' });

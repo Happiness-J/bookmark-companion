@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -13,6 +15,25 @@ import { runSemanticIndex, listSemanticIndex, getSemanticIndexState, deleteSeman
 const baseUrl = 'https://api.example.com/v1';
 const model = 'embedding-v1';
 const apiKey = 'sensitive-test-key';
+
+// Real-browser helpers (phase 1 item 2): prefer explicit env paths, then fall
+// back to a local Chrome install and to the fake-indexeddb devDependency, so a
+// plain `npm test` runs the browser/IndexedDB cases after `npm install`.
+// Nothing here touches the network or a real Chrome profile.
+const CHROME_CANDIDATES = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
+function findChromeBinary() {
+  if (process.env.SEMANTIC_TEST_CHROME) return process.env.SEMANTIC_TEST_CHROME;
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  return CHROME_CANDIDATES.find(path => existsSync(path)) || null;
+}
+const chromeBinary = findChromeBinary();
+function loadFakeIndexedDB() {
+  try { return createRequire(import.meta.url)('fake-indexeddb').indexedDB; } catch { return null; }
+}
 const makeItems = count => Array.from({ length: count }, (_, i) => ({
   id: String(i + 1), title: `title ${i + 1}`, url: `https://bookmark.example/${i + 1}?private=1`, summary: `summary ${i + 1}`,
 }));
@@ -345,12 +366,12 @@ test('empty input completes without making a provider call', async () => {
   assert.deepEqual(await collect({ store, bookmarks: [] }), []);
 });
 
-// Optional real Chromium check. No external network or Chrome profile is used.
-// Run: set SEMANTIC_TEST_CHROME=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe
-//      node --test tests/semantic-index.test.js
+// Real Chromium check. No external network or Chrome profile is used.
+// The binary comes from SEMANTIC_TEST_CHROME / CHROME_PATH, or from a local
+// Chrome install detected above; without one the test records a skip reason.
 // The loopback-only temporary server hosts exactly the three source modules.
 test('Chromium IndexedDB commits and reopens real data in an isolated profile',
-  { skip: !process.env.SEMANTIC_TEST_CHROME && 'set SEMANTIC_TEST_CHROME to a local Chromium binary', timeout: 45000 }, async () => {
+  { skip: !chromeBinary && 'no local Chromium binary found (set SEMANTIC_TEST_CHROME or install Google Chrome)', timeout: 45000 }, async () => {
     const html = `<!doctype html><html><body><pre id="result">PENDING</pre><img src="/hold"><script type="module">
       import {createIndexedDBSemanticStore,runSemanticIndex,listSemanticIndex,deleteSemanticIndex,withSemanticIndexLock}
         from '/src/semantic-index.js';
@@ -409,7 +430,7 @@ test('Chromium IndexedDB commits and reopens real data in an isolated profile',
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const profile = await mkdtemp(join(tmpdir(), 'semantic-index-chrome-'));
     try {
-      const { stdout } = await promisify(execFile)(process.env.SEMANTIC_TEST_CHROME,
+      const { stdout } = await promisify(execFile)(chromeBinary,
         ['--headless=new', '--disable-gpu', '--disable-background-networking', '--no-first-run',
           '--no-default-browser-check', '--disable-sync', '--disable-component-update',
           '--disable-features=OptimizationHints,MediaRouter',
@@ -425,9 +446,11 @@ test('Chromium IndexedDB commits and reopens real data in an isolated profile',
   });
 
 test('native IndexedDB adapter, when available, persists and deletes namespaces atomically',
-  { skip: !globalThis.indexedDB && 'IndexedDB is not available in this Node runtime' }, async () => {
+  { skip: !globalThis.indexedDB && !loadFakeIndexedDB() && 'IndexedDB is not available: run on Node with indexedDB or install the fake-indexeddb devDependency' }, async () => {
+    const fakeIndexedDB = globalThis.indexedDB ? null : loadFakeIndexedDB();
+    const factory = fakeIndexedDB || globalThis.indexedDB;
     const name = `semantic-index-test-${crypto.randomUUID()}`;
-    const store = await createIndexedDBSemanticStore({ name });
+    const store = await createIndexedDBSemanticStore(fakeIndexedDB ? { indexedDB: fakeIndexedDB, name } : { name });
     try {
       const items = makeItems(35), withLock = makeLock();
       const state = await runSemanticIndex(buildOptions(store, items, { withLock }));
@@ -437,6 +460,119 @@ test('native IndexedDB adapter, when available, persists and deletes namespaces 
       assert.equal((await collect({ store, bookmarks: items })).length, 0);
     } finally {
       store.close();
-      await new Promise((resolve, reject) => { const req = indexedDB.deleteDatabase(name); req.onsuccess = resolve; req.onerror = reject; });
+      await new Promise((resolve, reject) => { const req = factory.deleteDatabase(name); req.onsuccess = resolve; req.onerror = reject; });
+    }
+  });
+
+test('namespaces are isolated: two models share one store without leaking records', async () => {
+  const store = memoryStore();
+  const itemsA = makeItems(5), itemsB = makeItems(3);
+  const stateA = await runSemanticIndex(buildOptions(store, itemsA, { model: 'embedding-v1' }));
+  const stateB = await runSemanticIndex(buildOptions(store, itemsB, { model: 'embedding-v2' }));
+  assert.notEqual(stateA.namespace, stateB.namespace);
+  assert.equal((await collect({ store, bookmarks: itemsA, model: 'embedding-v1' })).length, 5);
+  assert.equal((await collect({ store, bookmarks: itemsB, model: 'embedding-v2' })).length, 3);
+  await deleteSemanticIndex({ store, baseUrl, model: 'embedding-v1', confirmed: true, withLock: makeLock() });
+  assert.equal((await collect({ store, bookmarks: itemsA, model: 'embedding-v1' })).length, 0);
+  assert.equal((await collect({ store, bookmarks: itemsB, model: 'embedding-v2' })).length, 3);
+  assert.equal((await getSemanticIndexState({ store, baseUrl, model: 'embedding-v2' })).state.cursor, 3);
+  assert.equal((await getSemanticIndexState({ store, baseUrl, model: 'embedding-v1' })).state, null);
+});
+
+test('IndexedDB commit rejects a batch with an invalid record and keeps prior data',
+  { skip: !globalThis.indexedDB && !loadFakeIndexedDB() && 'IndexedDB is not available: run on Node with indexedDB or install the fake-indexeddb devDependency' }, async () => {
+    const fakeIndexedDB = globalThis.indexedDB ? null : loadFakeIndexedDB();
+    const factory = fakeIndexedDB || globalThis.indexedDB;
+    const name = `semantic-index-atomic-${crypto.randomUUID()}`;
+    const store = await createIndexedDBSemanticStore(fakeIndexedDB ? { indexedDB: fakeIndexedDB, name } : { name });
+    try {
+      const items = makeItems(5), withLock = makeLock();
+      const state = await runSemanticIndex(buildOptions(store, items, { withLock }));
+      assert.equal(state.status, 'completed');
+      await rejectsCode(store.commit(state.namespace, { state, dimension: 2, records: [
+        { namespace: state.namespace, id: 'rollback', fingerprint: '0'.repeat(64), vector: [1, 2] },
+        { namespace: state.namespace },
+      ] }), 'STORAGE_ERROR');
+      assert.equal((await store.readRecords(state.namespace, ['rollback']))[0], undefined);
+      assert.equal((await collect({ store, bookmarks: items })).length, 5);
+      assert.equal((await getSemanticIndexState({ store, baseUrl, model })).state.cursor, 5);
+    } finally {
+      store.close();
+      await new Promise((resolve, reject) => { const req = factory.deleteDatabase(name); req.onsuccess = resolve; req.onerror = reject; });
+    }
+  });
+
+// Real Chromium namespace isolation: two models share one database, delete
+// removes only its own namespace, and the other namespace survives a reopen.
+test('Chromium IndexedDB namespaces are isolated and delete independently',
+  { skip: !chromeBinary && 'no local Chromium binary found (set SEMANTIC_TEST_CHROME or install Google Chrome)', timeout: 45000 }, async () => {
+    const html = `<!doctype html><html><body><pre id="result">PENDING</pre><img src="/hold"><script type="module">
+      import {createIndexedDBSemanticStore,runSemanticIndex,listSemanticIndex,deleteSemanticIndex,withSemanticIndexLock}
+        from '/src/semantic-index.js';
+      const result = document.querySelector('#result');
+      async function count(store, opts) {
+        let n = 0;
+        for await (const page of listSemanticIndex({...opts,store})) n += page.length;
+        return n;
+      }
+      try {
+        const name = 'real-idb-ns-' + crypto.randomUUID();
+        const base = {baseUrl:'https://api.example.com/v1',apiKey:'secret',confirmed:true,
+          withLock: withSemanticIndexLock, checkBatch: async () => true,
+          embedBatch: async ({texts})=>texts.map(()=>[1,2])};
+        const optsA = {...base, model:'model-a',
+          bookmarks: Array.from({length:5},(_,i)=>({id:'a'+i,title:'a '+i,url:'https://example.com/a'+i,summary:''}))};
+        const optsB = {...base, model:'model-b',
+          bookmarks: Array.from({length:3},(_,i)=>({id:'b'+i,title:'b '+i,url:'https://example.com/b'+i,summary:''}))};
+        let store = await createIndexedDBSemanticStore({name});
+        const stateA = await runSemanticIndex({...optsA,store});
+        const stateB = await runSemanticIndex({...optsB,store});
+        if(stateA.namespace === stateB.namespace) throw Error('namespace-collision');
+        if(await count(store, optsA) !== 5) throw Error('list-a');
+        if(await count(store, optsB) !== 3) throw Error('list-b');
+        await deleteSemanticIndex({...optsA,store});
+        if(await count(store, optsA) !== 0) throw Error('delete-a');
+        if(await count(store, optsB) !== 3) throw Error('delete-leak');
+        store.close(); store = await createIndexedDBSemanticStore({name});
+        if(await count(store, optsB) !== 3) throw Error('reopen-b');
+        store.close();
+        result.textContent = 'PASS';
+        await fetch('/done?status=PASS');
+      } catch(error) {
+        result.textContent = 'FAIL:' + error.message;
+        await fetch('/done?status=' + encodeURIComponent('FAIL:' + error.message));
+      }
+    </script></body></html>`;
+    const modules = new Map(await Promise.all(['semantic-index.js', 'semantic.js', 'ai.js'].map(async file =>
+      [`/src/${file}`, await readFile(new URL(`../src/${file}`, import.meta.url))])));
+    let hold, status;
+    const server = createServer((req, res) => {
+      if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html); return; }
+      if (req.url === '/hold') { hold = res; return; }
+      if (req.url.startsWith('/done?')) {
+        status = new URL(req.url, 'http://127.0.0.1').searchParams.get('status');
+        res.writeHead(204); res.end();
+        if (hold) { hold.writeHead(204); hold.end(); }
+        return;
+      }
+      const source = modules.get(req.url);
+      if (source) { res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }); res.end(source); return; }
+      res.writeHead(404); res.end();
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    const profile = await mkdtemp(join(tmpdir(), 'semantic-index-ns-chrome-'));
+    try {
+      const { stdout } = await promisify(execFile)(chromeBinary,
+        ['--headless=new', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+          '--no-default-browser-check', '--disable-sync', '--disable-component-update',
+          '--disable-features=OptimizationHints,MediaRouter',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
+          `--user-data-dir=${profile}`, '--virtual-time-budget=15000',
+          '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { timeout: 35000, maxBuffer: 1024 * 1024 });
+      assert.equal(status, 'PASS');
+      assert.match(stdout, /<pre id="result">PASS<\/pre>/);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+      await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });

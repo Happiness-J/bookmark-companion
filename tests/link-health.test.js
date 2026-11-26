@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -236,4 +236,66 @@ test('bounds stored checks and cleans malformed history', async t => {
   assert.deepEqual(result.checked[0], { status: 'not-found', checkedAt: 16, httpStatus: 404 });
   assert.equal(result.checked.at(-1).status, 'online');
   assert.equal(result.consecutiveFailures, 0);
+});
+
+test('dead links can be marked for recheck and unmarked; other states cannot', async t => {
+  let status = 404;
+  extension(t, async () => reply(status));
+  const dead = await checkLink({ url: 'https://example.com/' });
+  assert.equal(isMarkedForRecheck(dead), false);
+  const flagged = markForRecheck(dead);
+  assert.equal(isMarkedForRecheck(flagged), true);
+  assert.equal(typeof flagged.reviewFlaggedAt, 'number');
+  assert.equal(flagged.checked.length, dead.checked.length);
+  assert.equal(flagged.consecutiveFailures, dead.consecutiveFailures);
+  // Marking again keeps the original flag time instead of moving it.
+  assert.equal(markForRecheck(flagged).reviewFlaggedAt, flagged.reviewFlaggedAt);
+  assert.equal(isMarkedForRecheck(clearRecheckFlag(flagged)), false);
+  assert.equal(clearRecheckFlag(flagged).reviewFlaggedAt, null);
+  // Clearing an unflagged history is a no-op, not an error.
+  assert.equal(clearRecheckFlag(dead).reviewFlaggedAt, null);
+
+  status = 200;
+  const online = await checkLink({ url: 'https://example.com/' });
+  assert.throws(() => markForRecheck(online), /只能标记死链为待复查/);
+  assert.throws(() => markForRecheck({ checked: [] }), /只能标记死链为待复查/);
+  assert.throws(() => markForRecheck(null), /只能标记死链为待复查/);
+  status = 401;
+  const auth = await checkLink({ url: 'https://example.com/' });
+  assert.throws(() => markForRecheck(auth), /只能标记死链为待复查/);
+});
+
+test('the recheck flag survives later failures and skipped checks but clears when the link answers', async t => {
+  let status = 410;
+  extension(t, async () => reply(status));
+  const dead = await checkLink({ url: 'https://example.com/' });
+  const flagged = markForRecheck(dead);
+  const stillDead = await checkLink({ url: 'https://example.com/' }, { history: flagged });
+  assert.equal(stillDead.status, 'gone');
+  assert.equal(isMarkedForRecheck(stillDead), true);
+  assert.equal(stillDead.reviewFlaggedAt, flagged.reviewFlaggedAt);
+  // A check that never runs (untrusted context) leaves the flag untouched.
+  setGlobal(t, 'location', { protocol: 'https:', hostname: 'example.com' });
+  const skipped = await checkLink({ url: 'https://example.com/' }, { history: stillDead });
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(isMarkedForRecheck(skipped), true);
+  setGlobal(t, 'location', extensionLocation);
+  status = 200;
+  const back = await checkLink({ url: 'https://example.com/' }, { history: skipped });
+  assert.equal(back.status, 'online');
+  assert.equal(isMarkedForRecheck(back), false);
+  assert.equal(back.reviewFlaggedAt, null);
+});
+
+test('malformed recheck flags are dropped instead of trusted', () => {
+  for (const history of [
+    { checked: [{ status: 'not-found', checkedAt: 1 }], reviewFlaggedAt: 'soon' },
+    { checked: [{ status: 'not-found', checkedAt: 1 }], reviewFlaggedAt: -5 },
+    { checked: [{ status: 'not-found', checkedAt: 1 }], reviewFlaggedAt: Infinity },
+  ]) {
+    assert.equal(isMarkedForRecheck(history), false);
+    const flagged = markForRecheck(history);
+    assert.ok(Number.isFinite(flagged.reviewFlaggedAt));
+    assert.ok(flagged.reviewFlaggedAt >= 0);
+  }
 });

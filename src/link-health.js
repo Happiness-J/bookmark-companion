@@ -29,7 +29,12 @@ function previousHistory(history) {
     ? previous.lastSuccessAt : validChecks.filter(item => item.status === 'online').at(-1)?.checkedAt ?? null;
   const consecutiveFailures = Number.isSafeInteger(previous.consecutiveFailures) && previous.consecutiveFailures >= 0
     ? previous.consecutiveFailures : 0;
-  return { checked: validChecks, lastSuccessAt, consecutiveFailures };
+  // A user-set "needs a human look" flag. It is not an observation: checks
+  // never set it, only preserve or clear it (see record). Invalid values are
+  // dropped rather than trusted.
+  const reviewFlaggedAt = typeof previous.reviewFlaggedAt === 'number' && Number.isFinite(previous.reviewFlaggedAt) && previous.reviewFlaggedAt >= 0
+    ? previous.reviewFlaggedAt : null;
+  return { checked: validChecks, lastSuccessAt, consecutiveFailures, reviewFlaggedAt };
 }
 
 function classify(response) {
@@ -59,6 +64,9 @@ function record(history, observation) {
     // Only these observed failures increment the streak; other HTTP outcomes
     // break it. A cancelled or skipped check never alters the history.
     consecutiveFailures: FAILURES.has(observation.status) ? Math.min(history.consecutiveFailures + 1, Number.MAX_SAFE_INTEGER) : 0,
+    // A link that answers again no longer needs a human look; any other
+    // outcome keeps the user's flag until they clear it.
+    reviewFlaggedAt: observation.status === 'online' ? null : (history.reviewFlaggedAt ?? null),
     checked
   };
 }
@@ -130,4 +138,31 @@ export function suggestReview(history) {
     if (Number.isFinite(date.getTime())) dates.add(date.toISOString().slice(0, 10));
   }
   return dates.size >= 3 ? 'review' : null;
+}
+
+/**
+ * Mark a dead link for a human recheck. Only the latest observation decides:
+ * the most recent check must have failed (not-found, gone or unreachable).
+ * The flag is only a marker — it never deletes, hides or rechecks anything
+ * by itself, and it is cleared automatically when the link answers again.
+ * Marking an already flagged link keeps the original flag time.
+ */
+export function markForRecheck(history) {
+  const previous = previousHistory(history);
+  const latest = previous.checked.at(-1);
+  if (!latest || !FAILURES.has(latest.status)) throw new Error('只能标记死链为待复查');
+  if (previous.reviewFlaggedAt !== null) return previous;
+  return { ...previous, reviewFlaggedAt: Date.now() };
+}
+
+/** Remove the recheck flag, if any. Never touches the check observations. */
+export function clearRecheckFlag(history) {
+  const previous = previousHistory(history);
+  if (previous.reviewFlaggedAt === null) return previous;
+  return { ...previous, reviewFlaggedAt: null };
+}
+
+/** Whether this link is currently flagged for a human recheck. */
+export function isMarkedForRecheck(history) {
+  return previousHistory(history).reviewFlaggedAt !== null;
 }

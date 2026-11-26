@@ -4,11 +4,28 @@ const { readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { resolve, extname, sep } = require('node:path');
 
-const playwrightPath = process.env.PLAYWRIGHT_CORE_PATH;
-const chromePath = process.env.CHROME_PATH;
+const { existsSync } = require('node:fs');
+// Phase 1 item 2: prefer the playwright-core devDependency, then an explicit
+// PLAYWRIGHT_CORE_PATH; prefer CHROME_PATH, then a local Chrome install.
+const CHROME_CANDIDATES = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
+function findChromeBinary() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  return CHROME_CANDIDATES.find(path => existsSync(path)) || null;
+}
+function loadPlaywright() {
+  try { return require('playwright-core'); } catch { /* fall through to env path */ }
+  if (!process.env.PLAYWRIGHT_CORE_PATH) return null;
+  try { return require(process.env.PLAYWRIGHT_CORE_PATH); } catch { return null; }
+}
+const playwright = loadPlaywright();
+const chromePath = findChromeBinary();
 
-test('real browser UI with simulated Chrome APIs', { skip: !playwrightPath || !chromePath, timeout: 90000 }, async () => {
-  const { chromium } = require(playwrightPath);
+test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
   const root = resolve(__dirname, '..');
   const server = createServer((req, res) => {
     const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
@@ -213,6 +230,76 @@ test('real browser UI with simulated Chrome APIs', { skip: !playwrightPath || !c
     await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'process-failed'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
     await page.locator('#refresh-button').click();
     await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
+    assert.deepEqual(errors,[]);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+// Phase 1 item 2: empty-tree browser case. Same simulated Chrome APIs as the
+// main UI test, but the bookmark tree is empty: the popup must render an empty
+// library without errors and without issuing any network request.
+function chromeMock(tree) {
+  let granted = false;
+  const data = {};
+  function locate(id, node = tree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
+  const bookmarkListeners = new Map();
+  window.testTree = tree; window.testData = data; window.testRequests = [];
+  window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
+  const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
+  window.fetch = async (url, options) => {
+    window.testRequests.push({url,body:options?.body});
+    if (url === 'https://ai.example/v1/chat/completions') {
+      const input=JSON.parse(JSON.parse(options.body).messages[1].content);
+      return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(input.bookmarks.map(item=>({id:item.id,summary:'Synthetic result',tags:['test'],suggestedFolderId:null})))}}]}),{status:200,headers:{'content-type':'application/json'}});
+    }
+    if (url === 'https://ai.example/v1/embeddings') {
+      const input=JSON.parse(options.body).input;
+      return new Response(JSON.stringify({data:input.map((_,index)=>({index,embedding:[1,0.5]}))}),{status:200,headers:{'content-type':'application/json'}});
+    }
+    if (String(url).startsWith('https://example.com/')) return new Response('<html><head><title>Test page</title><meta name="description" content="Test page description"></head><body><p>Example article text</p></body></html>',{status:200,headers:{'content-type':'text/html; charset=utf-8'}});
+    throw new Error('unexpected request');
+  };
+  window.chrome = {
+    permissions:{contains:async()=>granted,request:async()=>{granted=true;return true;},remove:async()=>{granted=false;return true;}},
+    storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
+  };
+}
+
+test('empty bookmark tree renders an empty library without errors or network', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const emptyTree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[]}]}];
+    await context.addInitScript(chromeMock, emptyTree);
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror',error=>errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').waitFor();
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '0');
+    assert.equal(await page.evaluate(()=>window.testRequests.length),0);
+    await page.locator('#search-input').fill('nothing here');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(),0);
     assert.deepEqual(errors,[]);
     await context.close();
   } finally {
