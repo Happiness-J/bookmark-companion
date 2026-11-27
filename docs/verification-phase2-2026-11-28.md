@@ -87,3 +87,53 @@ GitHub Pages、更新清单、`manifest.json` 的 `update_url`、GitHub Release 
 | 真实书签 URL / 标题 | 0 | `updates.xml` 只有 appid、版本号和 Release 下载地址 |
 
 `git log -p`：私钥块 0；`/home/kam` 2 处与 `ghp_` / `github_pat_` 2 处都在既有扫描文档的补丁里。`manifest.json` 的 `key` 是扩展 id 用的公钥，不是私钥。
+
+## 第 3 轮：GitHub Release v0.1.0 与端到端验证
+
+### 发布说明
+
+Bookmark Companion 0.1.0
+
+手动安装：
+
+1. 下载本页的 bookmark-companion-0.1.0.zip。
+2. 解压 zip。
+3. 打开 chrome://extensions，打开开发者模式。
+4. 选择「加载已解压的扩展程序」，指向解压后的目录。
+
+用户指南：仓库 docs/user-guide.md。
+
+更新方式：自托管更新清单。
+
+
+### 开工核对
+
+- HEAD `2febe09bffc4a590dc951bc9dc275e170b4b5453`，与 `origin/main` 一致。
+- 仓库外 zip sha256 仍是 `e7f1193110aaed5785b535cd1f5ebeea36b705e685f42278a0390bb62057aed5`。
+- zip 内 manifest 与仓库 manifest 逐字段一致：版本 `0.1.0`，含 `key` 与 `update_url`。三项一致后才建 Release。
+
+### Release
+
+- 地址：https://github.com/Happiness-J/bookmark-companion/releases/tag/v0.1.0
+- tag：`v0.1.0`，目标 `main`，正式版（非草稿、非预发布）。
+- 唯一附件：`bookmark-companion-0.1.0.zip`，83955 字节。
+- 发布说明即上一节，只含版本、手动安装步骤、用户指南位置和自托管更新方式。
+
+### 下载验证
+
+- curl 跟随跳转下载 Release 附件：最终 HTTP 200，83955 字节。
+- 下载件 sha256：`e7f1193110aaed5785b535cd1f5ebeea36b705e685f42278a0390bb62057aed5`，与仓库外产物一致。
+- Pages `updates.xml`：HTTP 200，`content-type: application/xml`，331 字节，与仓库文件逐字节一致。
+
+### 隔离加载验证
+
+- 用上面下载的 zip 解压到 `/home/kam/chrome-plugin-test/unpacked-0.1.0-release/`。
+- Chrome 157.0.8103.38 headless，调试端口 9343，档案 `/home/kam/chrome-plugin-test/profile-release-load`。
+- `Extensions.loadUnpacked` 返回 id `iidfnbnjjepjkgibooodknhgmomljlmg`。扩展已启用，版本 `0.1.0`，路径指向该解压目录。
+- service worker `src/background.js` 已注册。选项页标题 Bookmark Companion，页脚 `v0.1.0 · Prototype`。Runtime 异常 0，console 记录 0。
+- 验证后测试 Chrome 已退出。真实书签档案未打开。
+
+### 收工熔断核对
+
+- 真实书签与当晚备份 `/home/kam/chrome-plugin-backups/20261128-0024/Bookmarks` 逐字节一致。
+- sha256 `06dd35efc89e750d1e4435ed9f5fae0e8bb9f4a13df7d8b20b14733aea06b804`，计数 441 = 441。一致，无需恢复。
