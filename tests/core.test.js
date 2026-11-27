@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookmarkUrl, flattenBookmarks, normalizeUrl, getCheckUrl, findDuplicates, recommendFolder, searchBookmarks, searchFolders } from '../src/core.js';
+import { bookmarkUrl, flattenBookmarks, normalizeUrl, getCheckUrl, findDuplicates, buildFolderIndex, recommendFolder, searchBookmarks, searchFolders } from '../src/core.js';
 
 const tree = [{ id:'0', children:[{id:'1',title:'Bookmarks bar',children:[
   {id:'2',title:'Research',parentId:'1',children:[
@@ -87,4 +87,87 @@ test('folder and bookmark searches use characters beyond 200 without truncation'
   items[0].title += ' required';
   assert.equal(searchFolders(query,dirs).length,1);
   assert.equal(searchBookmarks(query,items).length,1);
+});
+
+test('webOnly search only returns web links; scope switching never leaks non-web entries', () => {
+  const items = [
+    { id: 'web', title: 'Settings guide', url: 'https://example.com/settings', path: '' },
+    { id: 'chrome', title: 'Settings page', url: 'chrome://extensions', path: '' },
+    { id: 'script', title: 'Settings helper', url: 'javascript:void(0)', path: '' }
+  ];
+  assert.deepEqual(searchBookmarks('settings', items, {}, 10, false).map(item => item.id), ['web', 'script', 'chrome']);
+  assert.deepEqual(searchBookmarks('settings', items, {}, 10, true).map(item => item.id), ['web']);
+});
+
+test('search defaults to five results and ranks title matches above URL-only matches', () => {
+  const items = Array.from({ length: 7 }, (_, i) => ({ id: `item${i}`, title: `Guide ${i}`, url: 'https://example.com/guide', path: '' }));
+  assert.equal(searchBookmarks('guide', items).length, 5);
+  const ranked = searchBookmarks('github', [
+    { id: 'url-only', title: 'Project notes', url: 'https://example.com/github-notes', path: '' },
+    { id: 'title-hit', title: 'GitHub docs', url: 'https://example.com/docs', path: '' }
+  ], {}, 10);
+  assert.deepEqual(ranked.map(item => item.id), ['title-hit', 'url-only']);
+  assert.ok(ranked[0].score > ranked[1].score);
+});
+
+test('search breaks equal scores by title and counts stored tags as metadata', () => {
+  const items = [
+    { id: 'beta', title: 'Beta', url: 'https://example.com/x', path: '' },
+    { id: 'alpha', title: 'Alpha', url: 'https://example.com/x', path: '' }
+  ];
+  assert.deepEqual(searchBookmarks('example', items, {}, 10).map(item => item.id), ['alpha', 'beta']);
+  const tagged = [{ id: 'tagged', title: 'Untitled', url: 'https://example.com/', path: '' }];
+  assert.deepEqual(searchBookmarks('cooking', tagged, { tagged: { tags: ['cooking', 'recipes'] } }, 10).map(item => item.id), ['tagged']);
+});
+
+test('check URL keeps the port, lowercases the host and keeps a trailing-dot host usable', () => {
+  assert.equal(getCheckUrl('https://EXAMPLE.COM./Path?x=1#f'), 'https://example.com./Path');
+  assert.equal(getCheckUrl('http://example.com:8080/a?x=1'), 'http://example.com:8080/a');
+  assert.equal(getCheckUrl('https://example.com./'), 'https://example.com./');
+});
+
+test('flattening an empty tree yields nothing and a titleless bookmark falls back to its URL', () => {
+  assert.deepEqual(flattenBookmarks([]), { bookmarks: [], folders: [] });
+  assert.deepEqual(flattenBookmarks([{ id: '0', children: [] }]), { bookmarks: [], folders: [] });
+  const flat = flattenBookmarks([{ id: '0', children: [{ id: '1', title: 'Bar', children: [
+    { id: 'u', url: 'https://example.com/', parentId: '1' },
+    { id: 'f', title: 'Empty', parentId: '1', children: [] }
+  ] } ] }]);
+  assert.equal(flat.bookmarks[0].title, 'https://example.com/');
+  assert.equal(flat.folders.find(item => item.id === 'f').path, 'Bar / Empty');
+});
+
+test('duplicates ignore fragments, keep meaningful queries apart and skip invalid URLs', () => {
+  const items = [
+    { id: 'a', url: 'https://example.com/page?x=1' },
+    { id: 'b', url: 'https://example.com/page?x=1#section' },
+    { id: 'c', url: 'https://example.com/page?x=2' },
+    { id: 'd', url: 'not a url' },
+    { id: 'e', url: 'not a url' }
+  ];
+  const groups = findDuplicates(items);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].map(item => item.id), ['a', 'b']);
+});
+
+test('folder index ignores managed folders and bookmarks with invalid URLs', () => {
+  const index = buildFolderIndex(
+    [{ id: 'a', url: 'https://example.com/a', parentId: 'm' }, { id: 'b', url: 'bad url', parentId: 'ok' }],
+    [{ id: 'm', managed: true }, { id: 'ok' }]
+  );
+  assert.equal(index.domains.size, 0);
+  assert.equal(index.folderMap.has('m'), false);
+  assert.equal(index.folderMap.has('ok'), true);
+  assert.equal(recommendFolder({ url: 'https://unknown.example/a', parentId: 'ok' }, [], []), null);
+  assert.equal(recommendFolder({ url: 'not a url', parentId: 'ok' }, [], []), null);
+});
+
+test('folder search respects the limit', () => {
+  const dirs = [
+    { id: '1', title: 'Research', path: 'Research' },
+    { id: '2', title: 'Research notes', path: 'Research notes' },
+    { id: '3', title: 'Research archive', path: 'Research archive' }
+  ];
+  assert.equal(searchFolders('research', dirs, 2).length, 2);
+  assert.equal(searchFolders('research', dirs).length, 3);
 });

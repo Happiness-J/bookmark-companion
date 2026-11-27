@@ -150,3 +150,59 @@ test('selection state resets on new results and tracks moves', () => {
   state.reset(0);
   assert.equal(state.move('ArrowDown'), -1);
 });
+
+test('field scores reward word boundaries and consecutive runs', () => {
+  assert.ok(fuzzyFieldScore('docs', 'GitHub docs') > fuzzyFieldScore('ocs', 'GitHub docs'));
+  assert.ok(fuzzyFieldScore('git', 'github') > fuzzyFieldScore('gub', 'github'));
+  assert.equal(fuzzyFieldScore('github', 'GitHub docs'), 10000 + 6 + 100);
+  assert.equal(fuzzyFieldScore('docs', 'GitHub docs'), 10000 + 4 + 50);
+});
+
+test('fuzzy search tolerates bad inputs and skips empty entries', () => {
+  assert.throws(() => fuzzySearchBookmarks('github', null), TypeError);
+  assert.deepEqual(fuzzySearchBookmarks('github', 'not an array'), []);
+  assert.deepEqual(fuzzySearchBookmarks('github', [null, undefined, 42, bookmarks[0]]).map(item => item.id), ['a']);
+  assert.deepEqual(fuzzySearchBookmarks('github', bookmarks, metadata, -1), []);
+  assert.deepEqual(fuzzySearchBookmarks('github', bookmarks).map(item => item.id), ['a', 'd']);
+});
+
+test('merge tolerates missing inputs and dedupes repeated fuzzy hits', () => {
+  assert.deepEqual(mergeRankedResults(null, null), []);
+  assert.deepEqual(mergeRankedResults(undefined, undefined), []);
+  assert.deepEqual(
+    mergeRankedResults(undefined, [{ id: 'a' }, { id: 'a' }, { id: 'b' }]).map(item => item.id),
+    ['a', 'b']);
+  assert.deepEqual(mergeRankedResults(null, [{ id: 'c' }]).map(item => item.id), ['c']);
+});
+
+test('keyboard selection handles single results, out-of-range input and every navigation key', () => {
+  assert.equal(moveSelectionIndex('ArrowDown', 0, 1), 0);
+  assert.equal(moveSelectionIndex('ArrowUp', 0, 1), 0);
+  assert.equal(moveSelectionIndex('Home', -1, 3), 0);
+  assert.equal(moveSelectionIndex('End', -1, 3), 2);
+  assert.equal(moveSelectionIndex('ArrowDown', 5, 3), 0);
+  assert.equal(moveSelectionIndex('ArrowDown', 0, NaN), -1);
+  assert.equal(moveSelectionIndex('ArrowDown', 0, -2), -1);
+  assert.equal(isSelectionKey('Home'), true);
+  assert.equal(isSelectionKey('End'), true);
+  assert.equal(isSelectionKey(' '), false);
+  assert.equal(shouldOpenSelection('Enter', 1.5), false);
+  assert.equal(shouldOpenSelection(' ', 0), false);
+});
+
+test('selection state survives empty resets and Home/End moves', () => {
+  const state = createSelectionState();
+  state.reset(-3);
+  assert.equal(state.count, 0);
+  assert.equal(state.move('ArrowDown'), -1);
+  state.reset(3);
+  assert.equal(state.move('End'), 2);
+  assert.equal(state.move('Home'), 0);
+  assert.equal(state.shouldOpen(' '), false);
+  assert.equal(state.shouldOpen('Enter'), true);
+});
+
+test('field weights are frozen with title above URL above path and notes', () => {
+  assert.equal(Object.isFrozen(FIELD_WEIGHTS), true);
+  assert.deepEqual({ ...FIELD_WEIGHTS }, { title: 3, url: 2, path: 1, notes: 1 });
+});

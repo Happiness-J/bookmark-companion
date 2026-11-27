@@ -299,3 +299,82 @@ test('malformed recheck flags are dropped instead of trusted', () => {
     assert.ok(flagged.reviewFlaggedAt >= 0);
   }
 });
+
+test('non-failure outcomes reset the failure streak instead of extending it', async t => {
+  let status = 404;
+  extension(t, async () => reply(status));
+  const dead = await checkLink({ url: 'https://example.com/' });
+  assert.equal(dead.consecutiveFailures, 1);
+  for (const [code, expected] of [[403, 'blocked'], [301, 'redirect'], [500, 'uncertain']]) {
+    status = code;
+    const result = await checkLink({ url: 'https://example.com/' }, { history: dead });
+    assert.equal(result.status, expected, `HTTP ${code}`);
+    assert.equal(result.consecutiveFailures, 0, `HTTP ${code} must reset the streak`);
+  }
+  status = 404;
+  const deadAgain = await checkLink({ url: 'https://example.com/' }, { history: dead });
+  assert.equal(deadAgain.consecutiveFailures, 2);
+});
+
+test('classifies the remaining visible HTTP bands without guessing', async t => {
+  let response;
+  extension(t, async () => response);
+  const cases = [
+    [201, 'online'], [300, 'redirect'], [303, 'redirect'], [307, 'redirect'], [308, 'redirect'],
+    [100, 'uncertain'], [101, 'uncertain'], [418, 'uncertain'], [502, 'uncertain']
+  ];
+  for (const [code, expected] of cases) {
+    response = reply(code);
+    const result = await checkLink({ url: 'https://example.com/' });
+    assert.equal(result.status, expected, `HTTP ${code}`);
+    assert.equal(result.httpStatus, code);
+  }
+});
+
+test('unreachable links can be marked for recheck and the flag keeps the latest observation', () => {
+  const flagged = markForRecheck({ checked: [{ status: 'gone', checkedAt: 1, httpStatus: 410 }], consecutiveFailures: 2 });
+  assert.equal(flagged.status, 'gone');
+  assert.equal(flagged.httpStatus, 410);
+  assert.equal(flagged.consecutiveFailures, 2);
+  assert.equal(isMarkedForRecheck(flagged), true);
+  const timeoutFlagged = markForRecheck({ checked: [{ status: 'unreachable', checkedAt: 1 }] });
+  assert.equal(timeoutFlagged.status, 'unreachable');
+  assert.equal(isMarkedForRecheck(timeoutFlagged), true);
+});
+
+test('last success is recovered from the latest online check when the stored value is missing', async t => {
+  extension(t, async () => reply(404));
+  const history = { checked: [
+    { status: 'online', checkedAt: 50, httpStatus: 200 },
+    { status: 'not-found', checkedAt: 60, httpStatus: 404 }
+  ] };
+  const result = await checkLink({ url: 'https://example.com/' }, { history });
+  assert.equal(result.lastSuccessAt, 50);
+  assert.equal(result.consecutiveFailures, 1);
+  const invalid = await checkLink({ url: 'https://example.com/' }, {
+    history: { ...history, lastSuccessAt: -1, consecutiveFailures: 'three' }
+  });
+  assert.equal(invalid.lastSuccessAt, 50);
+  assert.equal(invalid.consecutiveFailures, 1);
+});
+
+test('clearing the recheck flag keeps the observations and the failure streak', () => {
+  const history = { lastSuccessAt: null, consecutiveFailures: 2,
+    checked: [{ status: 'not-found', checkedAt: 1, httpStatus: 404 }] };
+  const flagged = markForRecheck(history);
+  const cleared = clearRecheckFlag(flagged);
+  assert.equal(cleared.reviewFlaggedAt, null);
+  assert.deepEqual(cleared.checked, history.checked);
+  assert.equal(cleared.consecutiveFailures, 2);
+  assert.equal(isMarkedForRecheck(cleared), false);
+});
+
+test('review counts only failures after the last success, even across many dates', () => {
+  const start = Date.UTC(2026, 0, 1);
+  const observation = days => ({ checkedAt: start + days * DAY, status: 'not-found' });
+  const checks = [observation(0), observation(1), observation(2), observation(3), observation(4)];
+  assert.equal(suggestReview({ lastSuccessAt: start + 4 * DAY, checked: checks }), null);
+  assert.equal(suggestReview({ lastSuccessAt: start + 2 * DAY, checked: checks }), null);
+  assert.equal(suggestReview({ lastSuccessAt: start + DAY, checked: checks }), 'review');
+  assert.equal(suggestReview({ lastSuccessAt: start + DAY, checked: [observation(0), observation(1), observation(2)] }), null);
+});

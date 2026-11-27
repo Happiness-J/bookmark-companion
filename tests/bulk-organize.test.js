@@ -342,3 +342,59 @@ test('progress errors cannot corrupt journal or produce an unreported in-flight 
   const result = await run(f, [f.plan()], { onProgress: () => { throw new Error('UI failed'); } });
   assert.equal(result.applied, 1); assert.equal(f.history[0].state, 'applied');
 });
+
+test('an empty plan list finishes with zero counts and touches no callback', async () => {
+  const f = fixture();
+  const result = await run(f, []);
+  assert.deepEqual([result.applied, result.skipped, result.uncertain, result.stopped], [0, 0, 0, false]);
+  assert.deepEqual(result.details, []);
+  assert.equal(f.events.length, 0);
+});
+
+test('protected IDs can be given as a plain array', async () => {
+  const f = fixture();
+  const result = await run(f, [f.plan()], { protectedIds: ['3'] });
+  assert.equal(result.skipped, 1);
+  assert.equal(result.details[0].reason, 'protected');
+  assert.equal(f.calls.move, 0);
+  assert.equal(f.nodes.get('a').parentId, '2');
+});
+
+test('missing or mistyped callbacks fail before any bookmark or history call', async () => {
+  const f = fixture();
+  await assert.rejects(applyBulkMoves({ ...f.api, moves: [f.plan()], moveBookmark: undefined }), TypeError);
+  await assert.rejects(applyBulkMoves({ ...f.api, moves: [f.plan()], getChildren: null }), TypeError);
+  await assert.rejects(run(f, [f.plan()], { onProgress: 'not a function' }), TypeError);
+  assert.equal(f.events.length, 0);
+  assert.equal(f.history.length, 0);
+});
+
+test('a failed move stops the batch and reports the rest as not started', async () => {
+  const f = fixture();
+  f.hooks.move = () => { throw new Error('browser rejected the move'); };
+  const result = await run(f, [f.plan('a'), f.plan('b')]);
+  assert.equal(result.stopped, true);
+  assert.deepEqual(result.details.map(d => d.status), ['uncertain', 'not-started']);
+  assert.equal(result.details[0].reason, 'move-failed');
+  assert.equal(result.details[0].moveAttempted, true);
+  assert.equal(result.details[1].reason, 'stopped');
+  assert.equal(f.nodes.get('b').parentId, '2');
+});
+
+test('a stale source index in the plan is corrected from the verified sibling position', async () => {
+  const f = fixture();
+  const stale = { ...f.plan('a'), fromIndex: 9 };
+  const result = await run(f, [stale]);
+  assert.equal(result.applied, 1);
+  assert.equal(f.history[0].fromIndex, 0);
+  assert.equal(f.nodes.get('a').parentId, '3');
+});
+
+test('progress reports skipped plans with running counts', async () => {
+  const f = fixture();
+  const progress = [];
+  const result = await run(f, [null, f.plan('a')], { onProgress: event => progress.push(event) });
+  assert.deepEqual([result.applied, result.skipped], [1, 1]);
+  assert.deepEqual(progress.map(p => [p.processed, p.total, p.applied, p.skipped]),
+    [[1, 2, 0, 1], [2, 2, 1, 1]]);
+});
