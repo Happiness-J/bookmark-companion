@@ -2,11 +2,20 @@
   "manifest_version": 3,
   "name": "Bookmark Companion",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt5NBSHhAq4VxrjCKoA4sj+xR6Fo2VanOa1u24wLZFicZmj6SyZvBTofCPJ9YMKzSdZoVKJv8uSeanGk+4DPVeyis7DJA9AT4iAnUmsWvvGA/Z61uS8IWHPQssCe5+tD282lvQJMNrs8CK1Ge9GVmDq7+JVWowGgzySbmJ7iSNVLffJo0kxXXWuCXnyt1EvFJp7ED/dlNFnbzXIVHUPeJ3JlPAGxYpS8AM1uhqNbP9s4yQWEMSapPcxMCRyFVRgemiPC+IOdCmyTYaDpoNAhUllwJ/nMeVWdbgx5D76VmVP+c0GPfS2k0jQyhA9q6VxIV8+7PnFbEeqHZlApYnO8C2QIDAQAB",
   "description": "Understand and safely organize your Chrome bookmarks, and rediscover them while searching.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage"],
-  "optional_permissions": ["bookmarks", "scripting"],
-  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "permissions": [
+    "storage"
+  ],
+  "optional_permissions": [
+    "bookmarks",
+    "scripting"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
@@ -14,10 +23,20 @@
   "action": {
     "default_title": "Bookmark Companion"
   },
-  "omnibox": { "keyword": "bm" },
-  "commands": { "_execute_action": { "suggested_key": { "default": "Alt+Shift+B" }, "description": "Open Bookmark Companion" } },
+  "omnibox": {
+    "keyword": "bm"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
+      "description": "Open Bookmark Companion"
+    }
+  },
   "options_page": "index.html",
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
-  }
+  },
+  "update_url": "https://happiness-j.github.io/bookmark-companion/updates.xml"
 }
