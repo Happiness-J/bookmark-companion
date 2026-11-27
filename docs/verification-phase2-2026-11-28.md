@@ -49,7 +49,8 @@ GitHub Pages、更新清单、`manifest.json` 的 `update_url`、GitHub Release 
 
 - `gh api` 创建 Pages：`main` 分支、路径 `/docs`、legacy。创建后查询状态为 `building`，`html_url` 为 `https://happiness-j.github.io/bookmark-companion/`。
 - `docs/.nojekyll` 已加入，避免 Jekyll 改写静态文件。
-- 本记录写完时尚待 push；push 后再 curl 核对线上 `updates.xml`。
+- push `b5a5877` 后 Pages 重新构建为 `built`。
+- curl `https://happiness-j.github.io/bookmark-companion/updates.xml`：HTTP 200，`content-type: application/xml`。正文与仓库 `docs/updates.xml` 逐字节一致（6 行）。内容只有 appid、版本 `0.1.0` 和 Release 下载地址。
 
 ### 更新清单
 
