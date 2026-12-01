@@ -114,3 +114,36 @@ export function searchBookmarks(query, bookmarks, metadata = {}, limit = 5, webO
     return { ...bookmark, score };
   }).filter(Boolean).sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, limit);
 }
+
+const CHROME_ROOT_IDS = new Set(['0', '1', '2', '3']);
+
+/**
+ * Empty-folder suggestions. A folder is empty when it contains no bookmarks
+ * and no non-empty descendant folder. A folder that only contains empty
+ * folders is itself empty. Chrome roots and managed folders are never
+ * suggested. This function never mutates the tree.
+ */
+export function findEmptyFolders(tree) {
+  const suggestions = [];
+  function visit(node, path, managed) {
+    const isManaged = managed || node.unmodifiable === 'managed';
+    const nextPath = node.id === '0' ? path : [...path, node.title || ''];
+    if (node.url || node.id === '0') {
+      for (const child of node.children || []) visit(child, nextPath, isManaged);
+      return { empty: false };
+    }
+    let hasBookmark = false;
+    let hasNonEmptyChild = false;
+    for (const child of node.children || []) {
+      if (child.url) hasBookmark = true;
+      else if (!visit(child, nextPath, isManaged).empty) hasNonEmptyChild = true;
+    }
+    const empty = !hasBookmark && !hasNonEmptyChild;
+    if (empty && !isManaged && !CHROME_ROOT_IDS.has(String(node.id))) {
+      suggestions.push({ id: node.id, parentId: node.parentId, title: node.title || '', path: nextPath.join(' / ') });
+    }
+    return { empty };
+  }
+  for (const root of tree || []) visit(root, [], false);
+  return suggestions;
+}

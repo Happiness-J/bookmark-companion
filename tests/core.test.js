@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookmarkUrl, flattenBookmarks, normalizeUrl, getCheckUrl, findDuplicates, buildFolderIndex, recommendFolder, searchBookmarks, searchFolders } from '../src/core.js';
+import { bookmarkUrl, flattenBookmarks, normalizeUrl, getCheckUrl, findDuplicates, findEmptyFolders, buildFolderIndex, recommendFolder, searchBookmarks, searchFolders } from '../src/core.js';
 
 const tree = [{ id:'0', children:[{id:'1',title:'Bookmarks bar',children:[
   {id:'2',title:'Research',parentId:'1',children:[
@@ -170,4 +170,28 @@ test('folder search respects the limit', () => {
   ];
   assert.equal(searchFolders('research', dirs, 2).length, 2);
   assert.equal(searchFolders('research', dirs).length, 3);
+});
+
+test('findEmptyFolders suggests folders with no bookmarks and no non-empty descendants', () => {
+  const tree = [{ id: '0', title: '', children: [{
+    id: '1', title: 'Bookmarks bar', children: [
+      { id: 'kept', title: 'Reading', children: [
+        { id: 'b1', title: 'Docs', url: 'https://example.com/docs' }
+      ]},
+      { id: 'empty', title: 'Old', children: [] },
+      { id: 'nested-parent', title: 'Archive', children: [
+        { id: 'nested-empty', title: '2020', children: [] }
+      ]},
+      { id: 'managed-empty', title: 'Managed', unmodifiable: 'managed', children: [] },
+      { id: 'has-empty-child-only', title: 'Shell', children: [
+        { id: 'inner', title: 'Inner', children: [] }
+      ]}
+    ]
+  }]}];
+  const found = findEmptyFolders(tree).map(item => item.id).sort();
+  assert.deepEqual(found, ['empty', 'has-empty-child-only', 'inner', 'nested-empty', 'nested-parent']);
+  assert.equal(findEmptyFolders(tree).some(item => item.id === 'kept' || item.id === '1'), false);
+  const snapshot = JSON.stringify(tree);
+  findEmptyFolders(tree);
+  assert.equal(JSON.stringify(tree), snapshot);
 });

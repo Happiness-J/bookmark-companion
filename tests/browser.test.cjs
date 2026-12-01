@@ -51,7 +51,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
       ]}]}];
       function locate(id, node = tree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
       const bookmarkListeners = new Map();
-      window.testTree = tree; window.testData = data; window.testRequests = [];
+      window.testTree = tree; window.testData = data; window.testStorage = data; window.testRequests = [];
       window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
       const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
       window.fetch = async (url, options) => {
@@ -101,10 +101,14 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('[data-view="organize"]').click();
     assert.equal(await page.locator('[data-panel="organize"]').isVisible(), true);
     assert.equal(await page.locator('#organize-count').textContent(), '0 shown');
-    assert.equal(await page.locator('#organize-list').textContent(), 'No folder suggestions in this scope yet.');
+    assert.match(await page.locator('#organize-list').textContent(), /Empty folders/);
+    assert.match(await page.locator('#organize-list').textContent(), /No empty-folder suggestions in this scope/);
+    assert.match(await page.locator('#organize-list').textContent(), /No folder suggestions in this scope yet/);
     await page.locator('[data-view="health"]').click();
     assert.equal(await page.locator('[data-panel="health"]').isVisible(), true);
-    assert.equal(await page.locator('#health-list').textContent(), 'No checks in this scope yet.');
+    assert.match(await page.locator('#health-list').textContent(), /Empty folders/);
+    assert.match(await page.locator('#health-list').textContent(), /No empty-folder suggestions in this scope/);
+    assert.match(await page.locator('#health-list').textContent(), /No checks in this scope yet/);
     await page.locator('[data-view="settings"]').click();
     assert.equal(await page.locator('[data-panel="settings"]').isVisible(), true);
     assert.equal(await page.locator('#permission-status').textContent(), 'Bookmark access not granted: —');
@@ -407,6 +411,63 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),1);
     assert.deepEqual(errors,[]);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+
+
+test('empty folder suggestions list empty folders only and do not change bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'zh-CN' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'kept',title:'Reading',parentId:'1',children:[{id:'b1',title:'Docs',url:'https://example.com/docs',parentId:'kept',index:0}]},
+      {id:'empty',title:'Old notes',parentId:'1',children:[]},
+      {id:'shell',title:'Archive',parentId:'1',children:[{id:'inner',title:'2020',parentId:'shell',children:[]}]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.locator('[data-view="organize"]').click();
+    await page.getByText('Old notes', {exact:true}).waitFor();
+    const list = page.locator('#organize-list');
+    assert.match(await list.textContent(), /空目录建议/);
+    assert.equal(await list.getByText('Old notes', {exact:true}).count(), 1);
+    assert.equal(await list.getByText('2020', {exact:true}).count(), 1);
+    assert.equal(await list.getByText('Archive', {exact:true}).count(), 1);
+    assert.equal(await list.getByText('Reading', {exact:true}).count(), 0);
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await list.locator('.bookmark-row').filter({hasText:'Old notes'}).getByRole('button', {name:'忽略'}).click();
+    await page.getByText('已记录。书签没有任何改动。').waitFor();
+    assert.equal(await list.getByText('Old notes', {exact:true}).count(), 0);
+    const after = await page.evaluate(() => JSON.stringify(window.testTree));
+    assert.equal(after, before);
+    assert.equal(await page.evaluate(() => window.testData.emptyFolderActions.empty.action), 'ignored');
+    await page.locator('[data-view="health"]').click();
+    assert.equal(await page.locator('#health-list').getByText('2020', {exact:true}).count(), 1);
+    assert.equal(await page.locator('#health-list').getByText('Reading', {exact:true}).count(), 0);
+    assert.deepEqual(errors, []);
     await context.close();
   } finally {
     if (browser) await browser.close();
