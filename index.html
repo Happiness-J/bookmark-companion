@@ -43,7 +43,19 @@
           <div class="toolbar"><span id="organize-count"></span><div class="button-row"><button class="button subtle small-button" id="select-suggestions" data-i18n="selectSuggestions">Select displayed</button><button class="button primary small-button" id="apply-suggestions" data-i18n="applySuggestions">Review selected moves</button></div></div><div id="organize-result" class="callout" hidden></div><div id="organize-list" class="list card"></div>
         </section>
         <section class="view" data-panel="inbox" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="inboxEyebrow">A MOMENT TO REVIEW</span><h2 data-i18n="inboxTitle">Review inbox</h2><p data-i18n="inboxText">New bookmarks, checks and suggestions that may need your attention.</p></div></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="inboxEyebrow">A MOMENT TO REVIEW</span><h2 data-i18n="inboxTitle">Review inbox</h2><p data-i18n="inboxText">New bookmarks, checks and suggestions that may need your attention. Saved views only change this list.</p></div></div>
+          <div id="inbox-templates" class="toolbar">
+            <label class="field"><span data-i18n="inboxTemplates">Saved views</span><select id="inbox-template-select"></select></label>
+            <label class="check-label"><input id="inbox-filter-new" type="checkbox" checked><span data-i18n="inboxFilterNew">New bookmarks</span></label>
+            <label class="check-label"><input id="inbox-filter-suggestions" type="checkbox" checked><span data-i18n="inboxFilterSuggestions">Folder suggestions</span></label>
+            <label class="check-label"><input id="inbox-filter-links" type="checkbox" checked><span data-i18n="inboxFilterLinks">Links to review</span></label>
+            <label class="field"><span data-i18n="inboxTemplateName">View name</span><input id="inbox-template-name" maxlength="80" autocomplete="off"></label>
+            <div class="button-row">
+              <button class="button subtle small-button" id="save-inbox-template" type="button" data-i18n="saveInboxTemplate">Save current view</button>
+              <button class="button subtle small-button" id="rename-inbox-template" type="button" data-i18n="renameInboxTemplate">Rename</button>
+              <button class="button subtle small-button" id="delete-inbox-template" type="button" data-i18n="deleteInboxTemplate">Delete view</button>
+            </div>
+          </div>
           <div id="inbox-list" class="list card"></div>
         </section>
         <section class="view" data-panel="duplicates" hidden>

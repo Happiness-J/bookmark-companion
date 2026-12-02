@@ -12,6 +12,7 @@ import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedFor
 import { readLiveEligibility } from './live-guard.js';
 import { buildExportPayload, clearExtensionData, EXPORT_KEYS, serializeExportPayload } from './data-export.js';
 import { createSelectionState, fuzzySearchBookmarks, isSelectionKey, mergeRankedResults } from './fuzzy-search.js';
+import { BUILTIN_REVIEW_TEMPLATES, REVIEW_TEMPLATE_KEY, activeReviewTemplate, deleteReviewTemplate, filterInboxItems, listReviewTemplates, renameReviewTemplate, saveReviewTemplate } from './inbox-templates.js';
 
 const $ = selector => document.querySelector(selector);
 const strings = {
@@ -33,12 +34,13 @@ let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled
 let bookmarkTree = [];
 let batchSelection = new Set(), analysisController = null, operationActive = false, semanticActive = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
 let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, inboxLimit = 100, controller = null, toastTimer, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0;
+let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 const selectionState = createSelectionState();
 let libraryRows = [];
 const selectedDestinations = new Map();
 let hasBookmarkPermission = false;
-Object.assign(strings.en, {navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'KEEP WHAT MATTERS',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Review exact and possible duplicates. Nothing is removed.',selectSuggestions:'Select displayed',applySuggestions:'Review selected moves',protectionTitle:'Folder protection',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Semantic search',semanticPrivacy:'Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build index for first 200 bookmarks',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data'});
-Object.assign(strings.zh, {navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'保留有用的收藏',duplicatesTitle:'重复书签',duplicatesText:'查看完全重复和可能重复的书签；不会自动删除。',selectSuggestions:'选择当前显示',applySuggestions:'预览所选移动',protectionTitle:'目录保护',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'语义搜索',semanticPrivacy:'需要配置兼容的 embedding 模型。建立索引会将标题、URL 和摘要发送给该服务；每次语义查询也会发送搜索词。向量保存在本地，可随时删除。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'为前 200 条书签建立索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据'});
+Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'KEEP WHAT MATTERS',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Review exact and possible duplicates. Nothing is removed.',selectSuggestions:'Select displayed',applySuggestions:'Review selected moves',protectionTitle:'Folder protection',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Semantic search',semanticPrivacy:'Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build index for first 200 bookmarks',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data'});
+Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'保留有用的收藏',duplicatesTitle:'重复书签',duplicatesText:'查看完全重复和可能重复的书签；不会自动删除。',selectSuggestions:'选择当前显示',applySuggestions:'预览所选移动',protectionTitle:'目录保护',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'语义搜索',semanticPrivacy:'需要配置兼容的 embedding 模型。建立索引会将标题、URL 和摘要发送给该服务；每次语义查询也会发送搜索词。向量保存在本地，可随时删除。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'为前 200 条书签建立索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据'});
 strings.en.testProvider = 'Test connection'; strings.zh.testProvider = '测试连接';
 strings.en.librarySemantic = 'AI semantic search'; strings.zh.librarySemantic = 'AI 语义搜索';
 strings.en.buildIndex = 'Build or resume index'; strings.zh.buildIndex = '建立或继续索引';
@@ -117,8 +119,10 @@ async function refresh() {
   }
   // semanticIndex is a legacy key (see the declaration above): read only for
   // backward compatibility, never used afterwards.
-  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {} });
+  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, [REVIEW_TEMPLATE_KEY]: [] });
   metadata = data.metadata; checks = data.checks; history = data.history; searchEnabled = data.searchEnabled; protectionRules = data.protectionRules; profiles = data.profiles; semanticIndex = data.semanticIndex; emptyFolderActions = data.emptyFolderActions && typeof data.emptyFolderActions === 'object' ? data.emptyFolderActions : {};
+  reviewTemplates = listReviewTemplates(data[REVIEW_TEMPLATE_KEY]);
+  if (!reviewTemplates.some(item => item.id === activeReviewTemplateId)) activeReviewTemplateId = reviewTemplates[0].id;
   for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).checked = data.searchEngines.includes(id);
   bookmarkTree = await chrome.bookmarks.getTree();
   ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
@@ -315,9 +319,61 @@ function renderDuplicates() {
   }
   if (!container.children.length) empty(container,language === 'zh' ? '当前范围没有发现重复书签。' : 'No duplicates in this scope.');
 }
+function inboxTemplateLabel(template) {
+  if (template.id === 'builtin-all') return t('builtinAll');
+  if (template.id === 'builtin-dead-links') return t('builtinDead');
+  return template.name;
+}
+function currentInboxTemplate() {
+  return activeReviewTemplate(reviewTemplates, activeReviewTemplateId);
+}
+function inboxFiltersFromForm(template) {
+  const form = $('#inbox-filter-new');
+  if (!form) return template.filters;
+  return { new: $('#inbox-filter-new').checked, suggestions: $('#inbox-filter-suggestions').checked, linkReview: $('#inbox-filter-links').checked };
+}
+function ancestorIdsOf(bookmark) {
+  const ids = [];
+  let parent = folderMap.get(bookmark.parentId);
+  while (parent) { ids.push(parent.id); parent = folderMap.get(parent.parentId); }
+  return ids;
+}
 function renderInbox() {
-  const container = $('#inbox-list'); const recommended = new Set(suggestions().map(item=>item.bookmark.id));
-  const items = scopedBookmarks.filter(item => newBookmarkSet.has(item.id) || recommended.has(item.id) || (checks[item.id] && !['online','reachable'].includes(checks[item.id].status || checks[item.id].kind)));
+  const container = $('#inbox-list');
+  const storedTemplate = currentInboxTemplate();
+  const select = $('#inbox-template-select');
+  if (select && select.dataset.applied !== storedTemplate.id) {
+    $('#inbox-filter-new').checked = storedTemplate.filters.new === true;
+    $('#inbox-filter-suggestions').checked = storedTemplate.filters.suggestions === true;
+    $('#inbox-filter-links').checked = storedTemplate.filters.linkReview === true;
+    select.dataset.applied = storedTemplate.id;
+  }
+  const template = { ...storedTemplate, scope: storedTemplate.scope, filters: inboxFiltersFromForm(storedTemplate) };
+  const recommended = new Set(suggestions().map(item=>item.bookmark.id));
+  const items = filterInboxItems(scopedBookmarks, { template, newIds: newBookmarkSet, suggestionIds: recommended, checks, ancestorsOf: ancestorIdsOf });
+  const bar = $('#inbox-templates');
+  if (bar) {
+    const select = $('#inbox-template-select');
+    const chosen = storedTemplate.id;
+    if (select.dataset.filled !== '1' || [...select.options].map(option => option.value).join('|') !== reviewTemplates.map(item => item.id).join('|')) {
+      select.replaceChildren();
+      for (const item of reviewTemplates) {
+        const option = el('option', '', inboxTemplateLabel(item));
+        option.value = item.id;
+        select.append(option);
+      }
+      select.dataset.filled = '1';
+    } else {
+      for (const item of reviewTemplates) {
+        const option = [...select.options].find(option => option.value === item.id);
+        if (option) option.textContent = inboxTemplateLabel(item);
+      }
+    }
+    if (select.value !== chosen) select.value = chosen;
+    const builtin = storedTemplate.builtin === true;
+    $('#rename-inbox-template').disabled = builtin;
+    $('#delete-inbox-template').disabled = builtin;
+  }
   if (!items.length) return empty(container,language === 'zh' ? '当前没有待处理事项。' : 'Nothing needs review.');
   container.replaceChildren();
   for (const bookmark of items.slice(0,inboxLimit)) {
@@ -328,6 +384,14 @@ function renderInbox() {
     container.append(row);
   }
   if (items.length > inboxLimit) { const button=el('button','load-more',`${t('loadMore')} (${inboxLimit} / ${items.length})`); button.addEventListener('click',()=>{inboxLimit+=100;renderInbox();}); container.append(button); }
+}
+async function persistReviewTemplates(next, activeId) {
+  const stored = next.filter(item => !item.builtin);
+  await chrome.storage.local.set({ [REVIEW_TEMPLATE_KEY]: stored });
+  reviewTemplates = listReviewTemplates(stored);
+  activeReviewTemplateId = reviewTemplates.some(item => item.id === activeId) ? activeId : reviewTemplates[0].id;
+  inboxLimit = 100;
+  renderInbox();
 }
 function renderHealth() {
   const container = $('#health-list'); const items = scopedBookmarks.filter(item => checks[item.id]);
@@ -853,6 +917,42 @@ $('#search-input').addEventListener('keydown',event=>{
   }
 });
 $('#new-only').addEventListener('change',()=>{displayLimit=50;renderLibrary();});
+$('#inbox-template-select').addEventListener('change',()=>{ activeReviewTemplateId = $('#inbox-template-select').value; inboxLimit = 100; renderInbox(); });
+$('#inbox-filter-new').addEventListener('change',()=>{ inboxLimit = 100; renderInbox(); });
+$('#inbox-filter-suggestions').addEventListener('change',()=>{ inboxLimit = 100; renderInbox(); });
+$('#inbox-filter-links').addEventListener('change',()=>{ inboxLimit = 100; renderInbox(); });
+$('#save-inbox-template').addEventListener('click',async()=>{
+  const name = $('#inbox-template-name').value;
+  const scope = $('#scope-select').value || 'all';
+  const filters = inboxFiltersFromForm(currentInboxTemplate());
+  try {
+    const stored = saveReviewTemplate(reviewTemplates, { name, scope, filters });
+    const saved = stored[0];
+    await persistReviewTemplates(stored, saved.id);
+    $('#inbox-template-name').value = '';
+    toast(t('inboxTemplateSaved'));
+  } catch { toast(t('inboxTemplateNameInvalid')); }
+});
+$('#rename-inbox-template').addEventListener('click',async()=>{
+  const template = currentInboxTemplate();
+  if (template.builtin) return toast(t('inboxTemplateBuiltin'));
+  const name = $('#inbox-template-name').value.trim() || template.name;
+  try {
+    const stored = renameReviewTemplate(reviewTemplates, template.id, name);
+    await persistReviewTemplates(stored, template.id);
+    $('#inbox-template-name').value = '';
+    toast(t('inboxTemplateRenamed'));
+  } catch (error) { toast(error?.message === 'builtin' ? t('inboxTemplateBuiltin') : t('inboxTemplateNameInvalid')); }
+});
+$('#delete-inbox-template').addEventListener('click',async()=>{
+  const template = currentInboxTemplate();
+  if (template.builtin) return toast(t('inboxTemplateBuiltin'));
+  try {
+    const stored = deleteReviewTemplate(reviewTemplates, template.id);
+    await persistReviewTemplates(stored, reviewTemplates[0].id);
+    toast(t('inboxTemplateDeleted'));
+  } catch { toast(t('inboxTemplateBuiltin')); }
+});
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.view)));
 $('#language-toggle').addEventListener('click',()=>{language=language==='zh'?'en':'zh';chrome.storage.local.set({language});translate();});
 $('#toggle-search').addEventListener('click',()=>toggleSearch());

@@ -467,6 +467,93 @@ test('empty folder suggestions list empty folders only and do not change bookmar
     await page.locator('[data-view="health"]').click();
     assert.equal(await page.locator('#health-list').getByText('2020', {exact:true}).count(), 1);
     assert.equal(await page.locator('#health-list').getByText('Reading', {exact:true}).count(), 0);
+    
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+
+test('review inbox templates filter the list and do not change bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Test A',parentId:'1',children:[
+        {id:'dead',title:'Gone page',url:'https://example.com/gone',parentId:'2',index:0},
+        {id:'fine',title:'Fine page',url:'https://example.com/fine',parentId:'2',index:1}
+      ]},
+      {id:'3',title:'Test B',parentId:'1',children:[
+        {id:'fresh',title:'Fresh page',url:'https://example.com/fresh',parentId:'3',index:0,dateAdded:Date.now()+10000}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.checks = { dead: { status: 'not-found', kind: 'not-found', reviewFlaggedAt: 1 } };
+      window.testBookmarkOps = { move: 0, remove: 0, update: 0, create: 0 };
+      for (const name of ['move', 'remove', 'update', 'create']) {
+        const original = window.chrome.bookmarks[name];
+        window.chrome.bookmarks[name] = async (...args) => {
+          window.testBookmarkOps[name] += 1;
+          return original ? original(...args) : undefined;
+        };
+      }
+    });
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Gone page', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('Fresh page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list').getByText('Fine page', { exact: true }).count(), 0);
+    const beforeOps = await page.evaluate(() => ({ ...window.testBookmarkOps }));
+    await page.locator('#inbox-template-select').selectOption('builtin-dead-links');
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#inbox-list').textContent;
+      return text.includes('Gone page') && !text.includes('Fresh page');
+    });
+    await page.locator('#inbox-filter-new').check();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.locator('#inbox-template-name').fill('Only new');
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => [...document.querySelector('#inbox-template-select').options].some(option => option.textContent === 'Only new'));
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#inbox-list').textContent;
+      return text.includes('Fresh page') && !text.includes('Gone page');
+    });
+    await page.locator('#inbox-template-select').selectOption('builtin-all');
+    await page.waitForFunction(() => document.querySelector('#inbox-list').textContent.includes('Gone page') && document.querySelector('#inbox-list').textContent.includes('Fresh page'));
+    const customValue = await page.evaluate(() => [...document.querySelector('#inbox-template-select').options].find(option => option.textContent === 'Only new').value);
+    await page.locator('#inbox-template-select').selectOption(customValue);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#inbox-list').textContent;
+      return text.includes('Fresh page') && !text.includes('Gone page') && !text.includes('Fine page');
+    });
+    await page.locator('#delete-inbox-template').click();
+    await page.waitForFunction(() => ![...document.querySelector('#inbox-template-select').options].some(option => option.textContent === 'Only new'));
+    const afterOps = await page.evaluate(() => ({ ...window.testBookmarkOps }));
+    assert.deepEqual(beforeOps, { move: 0, remove: 0, update: 0, create: 0 });
+    assert.deepEqual(afterOps, beforeOps);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
