@@ -561,3 +561,82 @@ test('review inbox templates filter the list and do not change bookmarks', { ski
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('local model presets fill the form and do not request or change bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Test A',parentId:'1',children:[
+        {id:'a',title:'Docs',url:'https://example.com/docs',parentId:'2',index:0}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testBookmarkOps = { move: 0, remove: 0, update: 0, create: 0 };
+      window.testRequests = [];
+      for (const name of ['move', 'remove', 'update', 'create']) {
+        const original = window.chrome.bookmarks[name];
+        window.chrome.bookmarks[name] = async (...args) => {
+          window.testBookmarkOps[name] += 1;
+          return original ? original(...args) : undefined;
+        };
+      }
+    });
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('kept-model');
+    await page.locator('#ai-key').fill('session-key');
+    await page.locator('#local-preset-select').selectOption('builtin-ollama-qwen');
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://localhost:11434/v1' && document.querySelector('#ai-model').value === 'qwen2.5' && document.querySelector('#ai-key').value === '');
+    assert.equal(await page.locator('#rename-local-preset').isDisabled(), true);
+    assert.equal(await page.locator('#delete-local-preset').isDisabled(), true);
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:11434/v1');
+    await page.locator('#ai-model').fill('qwen2.5');
+    await page.locator('#local-preset-name').fill('Desk');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => [...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk'));
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('other');
+    const customValue = await page.evaluate(() => [...document.querySelector('#local-preset-select').options].find(option => option.textContent === 'Desk').value);
+    await page.locator('#local-preset-select').selectOption(customValue);
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://127.0.0.1:11434/v1' && document.querySelector('#ai-model').value === 'qwen2.5');
+    await page.locator('#local-preset-name').fill('Desk renamed');
+    await page.locator('#rename-local-preset').click();
+    await page.waitForFunction(() => [...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed'));
+    await page.locator('#delete-local-preset').click();
+    await page.waitForFunction(() => ![...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed' || option.textContent === 'Desk'));
+    const builtinCount = await page.locator('#local-preset-select option').count();
+    assert.equal(builtinCount, 7);
+    const ops = await page.evaluate(() => ({ ops: window.testBookmarkOps, requests: window.testRequests.length, stored: (window.testData.localModelPresets || []).length }));
+    assert.deepEqual(ops.ops, { move: 0, remove: 0, update: 0, create: 0 });
+    assert.equal(ops.requests, 0);
+    assert.equal(ops.stored, 0);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

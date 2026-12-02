@@ -13,6 +13,7 @@ import { readLiveEligibility } from './live-guard.js';
 import { buildExportPayload, clearExtensionData, EXPORT_KEYS, serializeExportPayload } from './data-export.js';
 import { createSelectionState, fuzzySearchBookmarks, isSelectionKey, mergeRankedResults } from './fuzzy-search.js';
 import { BUILTIN_REVIEW_TEMPLATES, REVIEW_TEMPLATE_KEY, activeReviewTemplate, deleteReviewTemplate, filterInboxItems, listReviewTemplates, renameReviewTemplate, saveReviewTemplate } from './inbox-templates.js';
+import { LOCAL_PRESET_KEY, applyLocalModelPreset, deleteLocalModelPreset, listLocalModelPresets, renameLocalModelPreset, saveLocalModelPreset } from './local-model-presets.js';
 
 const $ = selector => document.querySelector(selector);
 const strings = {
@@ -35,12 +36,13 @@ let bookmarkTree = [];
 let batchSelection = new Set(), analysisController = null, operationActive = false, semanticActive = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
 let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, inboxLimit = 100, controller = null, toastTimer, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
+let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
 let libraryRows = [];
 const selectedDestinations = new Map();
 let hasBookmarkPermission = false;
-Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'KEEP WHAT MATTERS',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Review exact and possible duplicates. Nothing is removed.',selectSuggestions:'Select displayed',applySuggestions:'Review selected moves',protectionTitle:'Folder protection',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Semantic search',semanticPrivacy:'Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build index for first 200 bookmarks',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data'});
-Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'保留有用的收藏',duplicatesTitle:'重复书签',duplicatesText:'查看完全重复和可能重复的书签；不会自动删除。',selectSuggestions:'选择当前显示',applySuggestions:'预览所选移动',protectionTitle:'目录保护',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'语义搜索',semanticPrivacy:'需要配置兼容的 embedding 模型。建立索引会将标题、URL 和摘要发送给该服务；每次语义查询也会发送搜索词。向量保存在本地，可随时删除。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'为前 200 条书签建立索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据'});
+Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'KEEP WHAT MATTERS',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Review exact and possible duplicates. Nothing is removed.',selectSuggestions:'Select displayed',applySuggestions:'Review selected moves',protectionTitle:'Folder protection',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',localPresetTitle:'Local model presets',localPresetText:'Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted and nothing is saved until you save settings or a custom preset.',localPresetSelect:'Preset',localPresetName:'Custom preset name',applyLocalPreset:'Use this preset',saveLocalPreset:'Save current as preset',renameLocalPreset:'Rename',deleteLocalPreset:'Delete preset',localPresetApplied:'Endpoint and model filled. The API key was cleared. Save settings yourself if you want to keep them. No request was sent.',localPresetSaved:'Preset saved locally. Bookmarks were not changed and no request was sent.',localPresetRenamed:'Preset renamed.',localPresetDeleted:'Preset deleted.',localPresetBuiltin:'Built-in presets cannot be renamed or deleted.',localPresetNameInvalid:'Enter a preset name (80 characters or fewer).',localPresetInvalid:'Enter an http(s) endpoint and a model name before saving a preset.',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Semantic search',semanticPrivacy:'Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build index for first 200 bookmarks',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data'});
+Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'保留有用的收藏',duplicatesTitle:'重复书签',duplicatesText:'查看完全重复和可能重复的书签；不会自动删除。',selectSuggestions:'选择当前显示',applySuggestions:'预览所选移动',protectionTitle:'目录保护',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',localPresetTitle:'本地模型预设',localPresetText:'把本机 OpenAI 兼容服务的地址和模型名填进下面的输入框。不会连接模型，也不会自动保存；需要保留时再点保存。',localPresetSelect:'预设',localPresetName:'自定义预设名称',applyLocalPreset:'使用此预设',saveLocalPreset:'把当前设置存为预设',renameLocalPreset:'改名',deleteLocalPreset:'删除预设',localPresetApplied:'已填入地址和模型，并清空密钥。若要保留，请再点保存。没有发送任何请求。',localPresetSaved:'预设已保存在本机。没有改动书签，也没有发送请求。',localPresetRenamed:'已改名。',localPresetDeleted:'已删除预设。',localPresetBuiltin:'内置预设不能改名或删除。',localPresetNameInvalid:'请填写不超过 80 字的预设名称。',localPresetInvalid:'保存预设前请填写 http(s) 地址和模型名。',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'语义搜索',semanticPrivacy:'需要配置兼容的 embedding 模型。建立索引会将标题、URL 和摘要发送给该服务；每次语义查询也会发送搜索词。向量保存在本地，可随时删除。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'为前 200 条书签建立索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据'});
 strings.en.testProvider = 'Test connection'; strings.zh.testProvider = '测试连接';
 strings.en.librarySemantic = 'AI semantic search'; strings.zh.librarySemantic = 'AI 语义搜索';
 strings.en.buildIndex = 'Build or resume index'; strings.zh.buildIndex = '建立或继续索引';
@@ -57,7 +59,7 @@ function translate() {
   document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
   $('#toggle-search').textContent = t(searchEnabled ? 'enabled' : 'disabled');
   if (aiTargetId) $('#run-ai').textContent = language === 'zh' ? '分析已选择的书签' : 'Analyze selected bookmark';
-  updateScopeOptions(); render(); renderPermissionStatus();
+  updateScopeOptions(); render(); renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
 }
 function showView(name) {
   view = name;
@@ -119,9 +121,10 @@ async function refresh() {
   }
   // semanticIndex is a legacy key (see the declaration above): read only for
   // backward compatibility, never used afterwards.
-  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, [REVIEW_TEMPLATE_KEY]: [] });
+  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
   metadata = data.metadata; checks = data.checks; history = data.history; searchEnabled = data.searchEnabled; protectionRules = data.protectionRules; profiles = data.profiles; semanticIndex = data.semanticIndex; emptyFolderActions = data.emptyFolderActions && typeof data.emptyFolderActions === 'object' ? data.emptyFolderActions : {};
   reviewTemplates = listReviewTemplates(data[REVIEW_TEMPLATE_KEY]);
+  localModelPresets = listLocalModelPresets(data[LOCAL_PRESET_KEY]);
   if (!reviewTemplates.some(item => item.id === activeReviewTemplateId)) activeReviewTemplateId = reviewTemplates[0].id;
   for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).checked = data.searchEngines.includes(id);
   bookmarkTree = await chrome.bookmarks.getTree();
@@ -129,7 +132,7 @@ async function refresh() {
   newBookmarkIds = allBookmarks.filter(item => data.newBookmarksSince && item.dateAdded >= data.newBookmarksSince).map(item => item.id);
   newBookmarkSet = new Set(newBookmarkIds);
   folderIndex = buildFolderIndex(allBookmarks, allFolders); folderMap = new Map(allFolders.map(folder => [folder.id,folder]));
-  updateScopeOptions(); renderProfiles(); await updateScope({reset:false}); $('#toggle-search').textContent = t(searchEnabled ? 'enabled' : 'disabled');
+  updateScopeOptions(); renderProfiles(); renderLocalModelPresets(); await updateScope({reset:false}); $('#toggle-search').textContent = t(searchEnabled ? 'enabled' : 'disabled');
   for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).disabled = searchEnabled;
   const {analysisJob} = await chrome.storage.local.get({analysisJob:null});
   renderAnalysisProgress(analysisJob);
@@ -159,6 +162,37 @@ function renderProfiles() {
   select.replaceChildren(); const blank = el('option','',language === 'zh' ? '选择配置' : 'Choose profile'); blank.value = ''; select.append(blank);
   for (const profile of profiles) { const option = el('option','',profile.name); option.value = profile.id; select.append(option); }
   if (profiles.some(profile => profile.id === current)) select.value = current;
+}
+function localPresetLabel(preset) {
+  if (!preset.builtin) return preset.name;
+  return t({
+    'builtin-ollama-llama':'builtinOllamaLlama',
+    'builtin-ollama-qwen':'builtinOllamaQwen',
+    'builtin-ollama-mistral':'builtinOllamaMistral',
+    'builtin-lmstudio-llama':'builtinLmLlama',
+    'builtin-lmstudio-qwen':'builtinLmQwen',
+    'builtin-lmstudio-mistral':'builtinLmMistral',
+  }[preset.id]);
+}
+function renderLocalModelPresets() {
+  const select = $('#local-preset-select'); if (!select) return;
+  const current = activeLocalPresetId;
+  select.replaceChildren();
+  const blank = el('option','', language === 'zh' ? '选择预设' : 'Choose a preset'); blank.value = ''; select.append(blank);
+  for (const preset of localModelPresets) {
+    const option = el('option','', localPresetLabel(preset)); option.value = preset.id; select.append(option);
+  }
+  if (localModelPresets.some(item => item.id === current)) select.value = current;
+  else { select.value = ''; activeLocalPresetId = ''; }
+  const builtin = !select.value || localModelPresets.find(item => item.id === select.value)?.builtin !== false;
+  $('#rename-local-preset').disabled = builtin;
+  $('#delete-local-preset').disabled = builtin;
+}
+function fillLocalPreset(preset) {
+  const fields = applyLocalModelPreset(preset);
+  $('#ai-endpoint').value = fields.endpoint;
+  $('#ai-model').value = fields.model;
+  $('#ai-key').value = '';
 }
 function addStat(label, value, icon) { const box = el('div','stat card'); box.append(el('div','stat-label',label)); const bottom = el('div','stat-bottom'); bottom.append(el('span','stat-number',String(value)),el('span','stat-icon',icon)); box.append(bottom); return box; }
 function empty(container, message) { container.replaceChildren(el('div','empty',message)); }
@@ -900,6 +934,67 @@ $('#profile-select').addEventListener('change',()=>{
 $('#delete-profile').addEventListener('click',async()=>{
   const id = $('#profile-select').value; if (!id) return;
   profiles = profiles.filter(item=>item.id!==id); await chrome.storage.local.set({profiles}); renderProfiles();
+});
+$('#local-preset-select').addEventListener('change', () => {
+  activeLocalPresetId = $('#local-preset-select').value;
+  renderLocalModelPresets();
+});
+$('#apply-local-preset').addEventListener('click', () => {
+  const preset = localModelPresets.find(item => item.id === $('#local-preset-select').value);
+  if (!preset) return;
+  fillLocalPreset(preset);
+  toast(t('localPresetApplied'));
+});
+$('#save-local-preset').addEventListener('click', async () => {
+  const name = $('#local-preset-name').value.trim();
+  const endpoint = $('#ai-endpoint').value.trim();
+  const model = $('#ai-model').value.trim();
+  try {
+    const stored = await chrome.storage.local.get({ [LOCAL_PRESET_KEY]: [] });
+    const next = saveLocalModelPreset(stored[LOCAL_PRESET_KEY], { name, endpoint, model });
+    await chrome.storage.local.set({ [LOCAL_PRESET_KEY]: next });
+    localModelPresets = listLocalModelPresets(next);
+    activeLocalPresetId = next[0].id;
+    $('#local-preset-name').value = '';
+    renderLocalModelPresets();
+    toast(t('localPresetSaved'));
+  } catch (error) {
+    toast(error?.message === 'invalid name' ? t('localPresetNameInvalid') : t('localPresetInvalid'));
+  }
+});
+$('#rename-local-preset').addEventListener('click', async () => {
+  const id = $('#local-preset-select').value;
+  const preset = localModelPresets.find(item => item.id === id);
+  if (!preset || preset.builtin) return toast(t('localPresetBuiltin'));
+  const name = $('#local-preset-name').value.trim();
+  try {
+    const stored = await chrome.storage.local.get({ [LOCAL_PRESET_KEY]: [] });
+    const next = renameLocalModelPreset(stored[LOCAL_PRESET_KEY], id, name);
+    await chrome.storage.local.set({ [LOCAL_PRESET_KEY]: next });
+    localModelPresets = listLocalModelPresets(next);
+    activeLocalPresetId = id;
+    $('#local-preset-name').value = '';
+    renderLocalModelPresets();
+    toast(t('localPresetRenamed'));
+  } catch (error) {
+    toast(error?.message === 'builtin' ? t('localPresetBuiltin') : t('localPresetNameInvalid'));
+  }
+});
+$('#delete-local-preset').addEventListener('click', async () => {
+  const id = $('#local-preset-select').value;
+  const preset = localModelPresets.find(item => item.id === id);
+  if (!preset || preset.builtin) return toast(t('localPresetBuiltin'));
+  try {
+    const stored = await chrome.storage.local.get({ [LOCAL_PRESET_KEY]: [] });
+    const next = deleteLocalModelPreset(stored[LOCAL_PRESET_KEY], id);
+    await chrome.storage.local.set({ [LOCAL_PRESET_KEY]: next });
+    localModelPresets = listLocalModelPresets(next);
+    activeLocalPresetId = '';
+    renderLocalModelPresets();
+    toast(t('localPresetDeleted'));
+  } catch {
+    toast(t('localPresetBuiltin'));
+  }
 });
 $('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); if (!newBookmarksSince) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); await refresh(); } else toast(t('permissionDenied')); } catch { toast(t('grantError')); } });
 $('#decline-bookmarks').addEventListener('click',()=>toast(t('canceled')));
