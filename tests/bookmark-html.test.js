@@ -57,3 +57,53 @@ test('empty scope exports a valid empty file', () => {
 test('export filename uses the local date', () => {
   assert.equal(bookmarkExportFilename(new Date(2026, 11, 3)), 'bookmarks-2026-12-03.html');
 });
+
+test('folder headings keep ADD_DATE and sibling folders follow bookmark-bar index', () => {
+  const ordered = [
+    { id: 'bar', parentId: '0', title: 'Bookmarks bar', index: 0, dateAdded: 1700000010000 },
+    { id: 'zebra', parentId: 'bar', title: 'Zebra', index: 0, dateAdded: 1700000011000 },
+    { id: 'alpha', parentId: 'bar', title: 'Alpha', index: 1, dateAdded: 1700000012000 },
+    { id: 'missing', parentId: 'bar', title: 'Middle' },
+    { id: 'blank', parentId: 'bar', title: 'Blank' },
+  ];
+  const html = buildBookmarkHtml({ bookmarks: [], folders: ordered, scopeId: 'all' });
+  const zebra = html.indexOf(`<DT><H3 ADD_DATE="${chromeTimestamp(1700000011000)}">Zebra</H3>`);
+  const alpha = html.indexOf(`<DT><H3 ADD_DATE="${chromeTimestamp(1700000012000)}">Alpha</H3>`);
+  const blank = html.indexOf('<DT><H3>Blank</H3>');
+  const middle = html.indexOf('<DT><H3>Middle</H3>');
+  assert.ok(zebra >= 0 && alpha > zebra, 'indexed folders stay in bar order, not title order');
+  assert.ok(blank > alpha && middle > blank, 'folders without index fall back to title order after indexed siblings');
+  assert.equal(html.includes('ADD_DATE=""'), false);
+});
+
+test('a folder without dateAdded omits ADD_DATE and does not throw', () => {
+  const html = buildBookmarkHtml({
+    bookmarks: [],
+    folders: [{ id: 'bare', parentId: '0', title: 'Bare folder' }],
+    scopeId: 'all',
+  });
+  assert.equal(html.includes('<DT><H3>Bare folder</H3>'), true);
+  assert.equal(html.includes('ADD_DATE'), false);
+});
+
+test('flattening keeps folder dateAdded and index for export order', async () => {
+  const { flattenBookmarks } = await import('../src/core.js');
+  const flat = flattenBookmarks([{ id: '0', children: [{
+    id: 'bar', title: 'Bookmarks bar', parentId: '0', index: 0, dateAdded: 1700000020000, children: [
+      { id: 'later', title: 'Later', parentId: 'bar', index: 1, dateAdded: 1700000022000, children: [] },
+      { id: 'sooner', title: 'Sooner', parentId: 'bar', index: 0, dateAdded: 1700000021000, children: [] },
+      { id: 'undated', title: 'Undated', parentId: 'bar', children: [] },
+    ],
+  }] }]);
+  const byId = new Map(flat.folders.map(folder => [folder.id, folder]));
+  assert.equal(byId.get('later').index, 1);
+  assert.equal(byId.get('later').dateAdded, 1700000022000);
+  assert.equal(byId.get('sooner').dateAdded, 1700000021000);
+  assert.equal(byId.get('undated').index, undefined);
+  assert.equal(byId.get('undated').dateAdded, undefined);
+  const html = buildBookmarkHtml({ bookmarks: [], folders: flat.folders, scopeId: 'bar' });
+  const sooner = html.indexOf(`ADD_DATE="${chromeTimestamp(1700000021000)}"`);
+  const later = html.indexOf(`ADD_DATE="${chromeTimestamp(1700000022000)}"`);
+  assert.ok(sooner >= 0 && sooner < later);
+  assert.equal(html.includes('<DT><H3>Undated</H3>'), true);
+});

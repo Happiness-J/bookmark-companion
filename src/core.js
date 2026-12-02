@@ -13,7 +13,10 @@ export function flattenBookmarks(tree) {
     }
     const nextPath = node.id === '0' ? path : [...path, node.title || ''];
     if (node.id !== '0') {
-      folders.push({ id: node.id, parentId: node.parentId, path: nextPath.join(' / '), title: node.title, managed: isManaged });
+      folders.push({
+        id: node.id, parentId: node.parentId, path: nextPath.join(' / '), title: node.title,
+        managed: isManaged, index: node.index, dateAdded: node.dateAdded
+      });
     }
     for (const child of node.children || []) visit(child, nextPath, isManaged);
   }
