@@ -640,3 +640,90 @@ test('local model presets fill the form and do not request or change bookmarks',
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('bookmark html export downloads netscape html for the selected scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Test A',parentId:'1',index:0,children:[
+        {id:'a',title:'Docs',url:'https://example.com/docs',parentId:'2',index:0},
+        {id:'4',title:'Nested',parentId:'2',index:1,children:[
+          {id:'b',title:'Guide',url:'https://example.com/guide',parentId:'4',index:0}
+        ]}
+      ]},
+      {id:'3',title:'Test B',parentId:'1',index:1,children:[
+        {id:'c',title:'Tutorial',url:'https://example.com/tutorial',parentId:'3',index:0}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testBookmarkOps = { move: 0, remove: 0, update: 0, create: 0 };
+      window.testRequests = [];
+      for (const name of ['move', 'remove', 'update', 'create']) {
+        const original = window.chrome.bookmarks[name];
+        window.chrome.bookmarks[name] = async (...args) => {
+          window.testBookmarkOps[name] += 1;
+          return original ? original(...args) : undefined;
+        };
+      }
+    });
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.locator('[data-view="settings"]').click();
+    const download = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    assert.match(download.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}\.html$/);
+    const exported = require('node:fs').readFileSync(await download.path(), 'utf8');
+    assert.equal(exported.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
+    assert.equal(exported.includes('<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">'), true);
+    assert.equal(exported.includes('<TITLE>Bookmarks</TITLE>'), true);
+    assert.equal(exported.includes('<H1>Bookmarks</H1>'), true);
+    const folder = exported.indexOf('>Test A</H3>');
+    const nestedFolder = exported.indexOf('>Nested</H3>');
+    const guide = exported.indexOf('https://example.com/guide');
+    const docs = exported.indexOf('https://example.com/docs');
+    assert.ok(folder >= 0 && folder < nestedFolder && nestedFolder < guide);
+    assert.ok(folder < docs && docs < nestedFolder);
+    assert.equal(exported.includes('https://example.com/tutorial'), true);
+    assert.equal(exported.includes('>Test B</H3>'), true);
+    await page.locator('#scope-select').selectOption('2');
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '2');
+    const scopedDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const scoped = require('node:fs').readFileSync(await scopedDownload.path(), 'utf8');
+    assert.equal(scoped.includes('https://example.com/docs'), true);
+    assert.equal(scoped.includes('https://example.com/guide'), true);
+    assert.equal(scoped.includes('https://example.com/tutorial'), false);
+    assert.equal(scoped.includes('Test B'), false);
+    const exportOps = await page.evaluate(() => ({ ops: window.testBookmarkOps, requests: window.testRequests.length }));
+    assert.deepEqual(exportOps.ops, { move: 0, remove: 0, update: 0, create: 0 });
+    assert.equal(exportOps.requests, 0);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
