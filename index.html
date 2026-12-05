@@ -9,7 +9,7 @@
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><div class="brand-icon">✦</div><div><strong>Bookmark<br>Companion</strong><span>YOUR LIBRARY, REDISCOVERED</span></div></div>
+      <div class="brand"><div class="brand-icon">✦</div><div><strong>Bookmark<br>Companion</strong><span data-i18n="brandTag">BOOKMARKS, KEPT SIMPLE</span></div></div>
       <nav aria-label="Navigation">
         <button class="nav-item active" data-view="library"><span>◫</span><span data-i18n="navLibrary">Library</span></button>
         <button class="nav-item" data-view="organize"><span>✧</span><span data-i18n="navOrganize">Organize</span><span class="nav-count" id="suggestion-count">0</span></button>
@@ -21,7 +21,7 @@
         <button class="nav-item" data-view="settings"><span>⚙</span><span data-i18n="navSettings">Settings & privacy</span></button>
       </nav>
       <div class="sidebar-note"><span class="note-icon">⌁</span><div><strong data-i18n="privateByDefault">Private by default</strong><p data-i18n="sidebarPrivacy">Your bookmarks stay yours. Nothing is moved without your approval.</p></div></div>
-      <div class="sidebar-footer"><span>v0.1.0 · Prototype</span><button class="text-button" id="language-toggle">中文 / EN</button></div>
+      <div class="sidebar-footer"><span>v0.1.0</span><button class="text-button" id="language-toggle">中文 / EN</button></div>
     </aside>
     <main class="main">
       <header class="topbar"><div><span class="eyebrow" data-i18n="eyebrow">A LITTLE MORE CLARITY</span><h1 data-i18n="appTitle">Your bookmarks, rediscovered.</h1><p data-i18n="appSubtitle">Make sense of what you saved, one thoughtful step at a time.</p></div><button class="button subtle" id="refresh-button" data-i18n="refresh">↻ Refresh</button></header>
@@ -40,7 +40,12 @@
         <section class="view" data-panel="organize" hidden>
           <div class="content-head"><div><span class="eyebrow" data-i18n="organizeEyebrow">A GENTLE TIDY-UP</span><h2 data-i18n="organizeTitle">Suggestions, not surprises.</h2><p data-i18n="organizeSubtitle">Review a suggestion, choose a destination, and confirm before anything moves.</p></div></div>
           <div class="callout"><strong data-i18n="organizeRuleTitle">How local suggestions work</strong><p data-i18n="organizeRuleText">We suggest a folder when other bookmarks from the same domain are mostly kept there. This is a simple rule, not an understanding of the website. Suggestions are not automatically applied.</p></div>
-          <div class="toolbar"><span id="organize-count"></span><div class="button-row"><button class="button subtle small-button" id="select-suggestions" data-i18n="selectSuggestions">Select displayed</button><button class="button primary small-button" id="apply-suggestions" data-i18n="applySuggestions">Review selected moves</button></div></div><div id="organize-result" class="callout" hidden></div><div id="organize-list" class="list card"></div>
+          <div class="toolbar"><span id="organize-count"></span><div class="button-row"><button class="button subtle small-button" id="select-suggestions" data-i18n="selectSuggestions">Select displayed</button><button class="button primary small-button" id="apply-suggestions" data-i18n="applySuggestions">Review selected moves</button></div></div><div id="organize-result" class="callout" hidden></div>
+          <h3 class="group-title" data-i18n="moveGroupTitle">Move suggestions</h3>
+          <div id="organize-list" class="list card"></div>
+          <h3 class="group-title" data-i18n="emptyFolderTitle">Empty folders</h3>
+          <p class="group-note" data-i18n="emptyFolderText">These folders contain no bookmarks and no non-empty subfolders. Confirming or ignoring only records your choice in this extension. Bookmarks are not deleted or moved.</p>
+          <div id="empty-folder-list" class="list card"></div>
         </section>
         <section class="view" data-panel="inbox" hidden>
           <div class="content-head"><div><span class="eyebrow" data-i18n="inboxEyebrow">A MOMENT TO REVIEW</span><h2 data-i18n="inboxTitle">Review inbox</h2><p data-i18n="inboxText">New bookmarks, checks and suggestions that may need your attention. Saved views only change this list.</p></div></div>
@@ -49,13 +54,18 @@
             <label class="check-label"><input id="inbox-filter-new" type="checkbox" checked><span data-i18n="inboxFilterNew">New bookmarks</span></label>
             <label class="check-label"><input id="inbox-filter-suggestions" type="checkbox" checked><span data-i18n="inboxFilterSuggestions">Folder suggestions</span></label>
             <label class="check-label"><input id="inbox-filter-links" type="checkbox" checked><span data-i18n="inboxFilterLinks">Links to review</span></label>
-            <label class="field"><span data-i18n="inboxTemplateName">View name</span><input id="inbox-template-name" maxlength="80" autocomplete="off"></label>
-            <div class="button-row">
-              <button class="button subtle small-button" id="save-inbox-template" type="button" data-i18n="saveInboxTemplate">Save current view</button>
-              <button class="button subtle small-button" id="rename-inbox-template" type="button" data-i18n="renameInboxTemplate">Rename</button>
-              <button class="button subtle small-button" id="delete-inbox-template" type="button" data-i18n="deleteInboxTemplate">Delete view</button>
-            </div>
           </div>
+          <details class="fold">
+            <summary data-i18n="inboxManage">Save or rename a view</summary>
+            <div class="fold-body">
+              <label class="field"><span data-i18n="inboxTemplateName">View name</span><input id="inbox-template-name" maxlength="80" autocomplete="off"></label>
+              <div class="button-row">
+                <button class="button subtle small-button" id="save-inbox-template" type="button" data-i18n="saveInboxTemplate">Save current view</button>
+                <button class="button subtle small-button" id="rename-inbox-template" type="button" data-i18n="renameInboxTemplate">Rename</button>
+                <button class="button subtle small-button" id="delete-inbox-template" type="button" data-i18n="deleteInboxTemplate">Delete view</button>
+              </div>
+            </div>
+          </details>
           <div id="inbox-list" class="list card"></div>
         </section>
         <section class="view" data-panel="duplicates" hidden>
@@ -74,13 +84,104 @@
           <div id="activity-list" class="list card"></div>
         </section>
         <section class="view" data-panel="settings" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="settingsEyebrow">YOUR CHOICES</span><h2 data-i18n="settingsTitle">Settings & privacy.</h2><p data-i18n="settingsSubtitle">Choose what runs and what leaves your browser.</p></div></div>
-          <div class="settings-grid">
-            <article class="setting-card card" id="protection-card"><div class="setting-heading"><span class="setting-icon">⊡</span><div><h3 data-i18n="protectionTitle">Folder protection</h3><p data-i18n="protectionText">Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.</p></div></div><label class="field"><span data-i18n="protectedFolder">Folder</span><select id="protected-folder"></select></label><label class="check-label"><input type="checkbox" id="rule-protect"><span data-i18n="ruleProtect">Do not move</span></label><label class="check-label"><input type="checkbox" id="rule-noCloud"><span data-i18n="ruleNoCloud">Do not send to AI</span></label><label class="check-label"><input type="checkbox" id="rule-noCheck"><span data-i18n="ruleNoCheck">Do not contact websites</span></label><label class="check-label"><input type="checkbox" id="rule-noSearch"><span data-i18n="ruleNoSearch">Do not show on search pages</span></label><button class="button subtle" id="save-protection" data-i18n="saveProtection">Save folder rules</button><p id="protection-status" class="small"></p></article>
-            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">⌕</span><div><h3 data-i18n="searchSettingTitle">Search-page reminders</h3><p data-i18n="searchSettingText">Show matching saved links and mark exact matches on Google and Bing search pages.</p></div></div><p class="small" data-i18n="searchPrivacy">Search terms and results are matched locally. The page can read displayed bookmark information. Enable only the engines you trust.</p><label class="check-label"><input type="checkbox" id="engine-google" checked>Google</label><label class="check-label"><input type="checkbox" id="engine-bing" checked>Bing</label><label class="check-label"><input type="checkbox" id="engine-ddg">DuckDuckGo</label><label class="check-label"><input type="checkbox" id="engine-baidu">百度</label><button class="button subtle" id="toggle-search"></button></article>
-            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">✧</span><div><h3 data-i18n="aiTitle">AI suggestions</h3><p data-i18n="aiText">Optional, user-provided OpenAI-compatible endpoint. No AI requests are made automatically.</p></div></div><label class="field"><span data-i18n="profileName">Profile name</span><input id="profile-name" autocomplete="off"></label><label class="field"><span data-i18n="savedProfiles">Saved profiles (no key)</span><select id="profile-select"></select></label><div class="button-row"><button class="button subtle small-button" id="save-profile" data-i18n="saveProfile">Save profile</button><button class="button subtle small-button" id="delete-profile" data-i18n="deleteProfile">Delete profile</button></div><div class="local-presets"><h4 data-i18n="localPresetTitle">Local model presets</h4><p class="small" data-i18n="localPresetText">Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted and nothing is saved until you save settings or a custom preset.</p><label class="field"><span data-i18n="localPresetSelect">Preset</span><select id="local-preset-select"></select></label><label class="field"><span data-i18n="localPresetName">Custom preset name</span><input id="local-preset-name" autocomplete="off" maxlength="80"></label><div class="button-row"><button class="button subtle small-button" id="apply-local-preset" type="button" data-i18n="applyLocalPreset">Use this preset</button><button class="button subtle small-button" id="save-local-preset" type="button" data-i18n="saveLocalPreset">Save current as preset</button><button class="button subtle small-button" id="rename-local-preset" type="button" data-i18n="renameLocalPreset">Rename</button><button class="button subtle small-button" id="delete-local-preset" type="button" data-i18n="deleteLocalPreset">Delete preset</button></div></div><label class="field"><span data-i18n="aiEndpoint">API base URL</span><input id="ai-endpoint" placeholder="https://api.example.com/v1" autocomplete="off"></label><label class="field"><span data-i18n="aiModel">Model</span><input id="ai-model" placeholder="model-name" autocomplete="off"></label><label class="field"><span data-i18n="aiKey">API key (this session only)</span><input id="ai-key" type="password" autocomplete="off"></label><p class="small" data-i18n="aiPrivacy">Only explicit single or batch analysis sends data. Single analysis sends titles, full URLs and folders; batch analysis can optionally send page content. URLs and content may be private. Results may be inaccurate. Credentials are not saved.</p><div class="button-row"><button class="button subtle" id="run-ai" data-i18n="runAi">Analyze up to 20 in scope</button><button class="button subtle" id="test-provider" data-i18n="testProvider">Test connection</button></div><p id="ai-status" class="small" role="status"></p><label class="check-label"><input id="analysis-page-content" type="checkbox"><span data-i18n="analysisPageContent">Fetch page content for AI analysis</span></label><p class="small" data-i18n="analysisPagePrivacy">The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.</p><div class="button-row"><button class="button primary small-button" id="start-analysis" data-i18n="startAnalysis">Start batch analysis</button><button class="button subtle small-button" id="resume-analysis" data-i18n="resumeAnalysis">Resume</button><button class="button subtle small-button" id="pause-analysis" data-i18n="pauseAnalysis">Pause</button><button class="button subtle small-button" id="retry-analysis" data-i18n="retryAnalysis">Retry failures</button></div><p id="analysis-progress" class="small" role="status"></p><div id="analysis-failures" class="small"></div></article>
-            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">◎</span><div><h3 data-i18n="semanticTitle">Semantic search</h3><p data-i18n="semanticPrivacy">Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.</p></div></div><label class="field"><span data-i18n="embeddingModel">Embedding model</span><input id="embedding-model" autocomplete="off"></label><label class="field"><span data-i18n="semanticQuery">Semantic query</span><input id="semantic-query" autocomplete="off"></label><div class="button-row"><button class="button subtle small-button" id="build-index" data-i18n="buildIndex">Build or resume index</button><button class="button subtle small-button" id="pause-index" data-i18n="pauseIndex">Pause index</button><button class="button subtle small-button" id="semantic-search" data-i18n="semanticSearch">Search index</button><button class="button subtle small-button" id="clear-index" data-i18n="clearIndex">Delete index</button></div><p id="semantic-status" class="small"></p><div id="semantic-results"></div></article>
-            <article class="setting-card card"><div class="setting-heading"><span class="setting-icon">↥</span><div><h3 data-i18n="dataTitle">Your data & permissions</h3><p data-i18n="dataText">AI summaries, tags, check results and move history are stored locally in this extension; removing it deletes them. Service profiles, folder protection rules and batch task snapshots (including full bookmark URLs) are also stored locally. Local storage is not a secure secret vault. Export Chrome's native bookmarks separately.</p></div></div><p id="permission-status" class="small"></p><div class="button-row"><button class="button subtle" id="export-data" data-i18n="exportData">Export extension data</button><button class="button subtle" id="export-bookmarks" data-i18n="exportBookmarks">Export bookmarks (HTML)</button><button class="button subtle" id="clear-data" data-i18n="clearData">Delete extension data</button><button class="button subtle danger-text" id="revoke-bookmarks" data-i18n="revoke">Revoke bookmark access</button></div></article>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="settingsEyebrow">YOUR CHOICES</span><h2 data-i18n="settingsTitle">Settings & privacy.</h2><p data-i18n="settingsSubtitle">Choose what stays local and what you send, in plain language.</p></div></div>
+          <div class="settings-stack">
+            <article class="setting-card card">
+              <div class="setting-heading"><span class="setting-icon">✧</span><div><h3 data-i18n="aiTitle">AI suggestions</h3><p data-i18n="aiText">Optional. Fill in the address, model and key, then test. Nothing is sent until you ask.</p></div></div>
+              <label class="field"><span data-i18n="aiEndpoint">API base URL</span><input id="ai-endpoint" placeholder="https://api.example.com/v1" autocomplete="off"></label>
+              <label class="field"><span data-i18n="aiModel">Model</span><input id="ai-model" placeholder="model-name" autocomplete="off"></label>
+              <label class="field"><span data-i18n="aiKey">API key (this session only)</span><input id="ai-key" type="password" autocomplete="off"></label>
+              <p class="small" data-i18n="aiKeyNote">The key stays in this open page only. It is not saved.</p>
+              <div class="button-row"><button class="button primary" id="test-provider" data-i18n="testProvider">Test connection</button></div>
+              <p id="ai-status" class="small" role="status"></p>
+              <details class="fold">
+                <summary data-i18n="aiPresets">Saved setups</summary>
+                <div class="fold-body">
+                  <p class="small" data-i18n="localPresetText">A setup only fills the address and model above. It does not connect, send anything, or save the key.</p>
+                  <label class="field"><span data-i18n="localPresetSelect">Choose a setup</span><select id="local-preset-select"></select></label>
+                  <div class="button-row"><button class="button subtle small-button" id="apply-local-preset" type="button" data-i18n="applyLocalPreset">Use this setup</button></div>
+                  <label class="field"><span data-i18n="profileSelect">Saved address and model</span><select id="profile-select"></select></label>
+                  <div class="button-row"><button class="button subtle small-button" id="delete-profile" data-i18n="deleteProfile">Delete setup</button></div>
+                  <label class="field"><span data-i18n="profileName">Name this setup</span><input id="profile-name" maxlength="80" autocomplete="off"></label>
+                  <label class="field"><span data-i18n="localPresetName">Name a local setup</span><input id="local-preset-name" maxlength="80" autocomplete="off"></label>
+                  <div class="button-row">
+                    <button class="button subtle small-button" id="save-profile" data-i18n="saveProfile">Save address and model</button>
+                    <button class="button subtle small-button" id="save-local-preset" type="button" data-i18n="saveLocalPreset">Save current as preset</button>
+                    <button class="button subtle small-button" id="rename-local-preset" type="button" data-i18n="renameLocalPreset">Rename</button>
+                    <button class="button subtle small-button" id="delete-local-preset" type="button" data-i18n="deleteLocalPreset">Delete preset</button>
+                  </div>
+                </div>
+              </details>
+            </article>
+            <article class="setting-card card">
+              <div class="setting-heading"><span class="setting-icon">↥</span><div><h3 data-i18n="dataTitle">Your data & permissions</h3><p data-i18n="dataText">Notes, check results and move history stay in this extension. Removing the extension deletes them. The key is never stored.</p></div></div>
+              <p id="permission-status" class="small"></p>
+              <div class="button-row">
+                <button class="button subtle" id="export-bookmarks" data-i18n="exportBookmarks">Export bookmarks (HTML)</button>
+                <button class="button subtle" id="export-data" data-i18n="exportData">Export extension data</button>
+                <button class="button subtle" id="clear-data" data-i18n="clearData">Delete extension data</button>
+                <button class="button subtle danger-text" id="revoke-bookmarks" data-i18n="revoke">Revoke bookmark access</button>
+              </div>
+            </article>
+            <details class="fold card advanced-fold" id="advanced-settings">
+              <summary data-i18n="advancedTitle">Advanced</summary>
+              <div class="fold-body settings-stack">
+                <p class="small" data-i18n="advancedText">You can ignore this. Search, tidy-up and link check work without it.</p>
+                <div>
+                  <h3 data-i18n="aiAnalyzeTitle">Ask AI about bookmarks</h3>
+                  <p class="small" data-i18n="aiAnalyzeText">Sends titles and full addresses to the service above. You confirm before anything is sent.</p>
+                  <div class="button-row"><button class="button subtle" id="run-ai" data-i18n="runAi">Analyze up to 20 in scope</button></div>
+                  <label class="check-label"><input id="analysis-page-content" type="checkbox"><span data-i18n="analysisPageContent">Also read the page text</span></label>
+                  <p class="small" data-i18n="analysisPagePrivacy">The site sees your IP and the page address. Page text goes to your AI service. Skip this for private bookmarks.</p>
+                  <div class="button-row">
+                    <button class="button primary small-button" id="start-analysis" data-i18n="startAnalysis">Start batch analysis</button>
+                    <button class="button subtle small-button" id="resume-analysis" data-i18n="resumeAnalysis">Resume</button>
+                    <button class="button subtle small-button" id="pause-analysis" data-i18n="pauseAnalysis">Pause</button>
+                    <button class="button subtle small-button" id="retry-analysis" data-i18n="retryAnalysis">Retry failures</button>
+                  </div>
+                  <p id="analysis-progress" class="small" role="status"></p>
+                  <div id="analysis-failures" class="small"></div>
+                </div>
+                <div>
+                  <h3 data-i18n="semanticTitle">Search by meaning</h3>
+                  <p class="small" data-i18n="semanticPrivacy">Building this sends titles, addresses and notes to your AI service. Each search also sends what you type. The index stays on this device until you delete it.</p>
+                  <label class="field"><span data-i18n="embeddingModel">Embedding model</span><input id="embedding-model" autocomplete="off"></label>
+                  <label class="field"><span data-i18n="semanticQuery">Semantic query</span><input id="semantic-query" autocomplete="off"></label>
+                  <div class="button-row">
+                    <button class="button subtle small-button" id="build-index" data-i18n="buildIndex">Build or resume index</button>
+                    <button class="button subtle small-button" id="pause-index" data-i18n="pauseIndex">Pause index</button>
+                    <button class="button subtle small-button" id="semantic-search" data-i18n="semanticSearch">Search index</button>
+                    <button class="button subtle small-button" id="clear-index" data-i18n="clearIndex">Delete index</button>
+                  </div>
+                  <p id="semantic-status" class="small"></p>
+                  <div id="semantic-results"></div>
+                </div>
+                <div id="protection-card">
+                  <h3 data-i18n="protectionTitle">Keep a folder alone</h3>
+                  <p class="small" data-i18n="protectionText">Stop this extension from moving bookmarks in a folder, sending them to AI, opening them, or showing them on search pages.</p>
+                  <label class="field"><span data-i18n="folder">Folder</span><select id="protected-folder"></select></label>
+                  <div class="rule-list">
+                    <label class="check-label"><input id="rule-protect" type="checkbox"><span data-i18n="ruleProtect">Don't move</span></label>
+                    <label class="check-label"><input id="rule-noCloud" type="checkbox"><span data-i18n="ruleNoCloud">Don't send to AI</span></label>
+                    <label class="check-label"><input id="rule-noCheck" type="checkbox"><span data-i18n="ruleNoCheck">Don't open the site</span></label>
+                    <label class="check-label"><input id="rule-noSearch" type="checkbox"><span data-i18n="ruleNoSearch">Hide on search pages</span></label>
+                  </div>
+                  <div class="button-row"><button class="button subtle small-button" id="save-protection" data-i18n="saveRule">Save rule</button></div>
+                  <p id="protection-status" class="small"></p>
+                </div>
+                <div>
+                  <h3 data-i18n="searchSettingTitle">Search-page reminders</h3>
+                  <p class="small" data-i18n="searchSettingText">On a search page, mark links you already saved. Off unless you turn it on.</p>
+                  <div class="engine-row">
+                    <label class="check-label"><input id="engine-google" type="checkbox" checked><span>Google</span></label>
+                    <label class="check-label"><input id="engine-bing" type="checkbox" checked><span>Bing</span></label>
+                    <label class="check-label"><input id="engine-ddg" type="checkbox"><span>DuckDuckGo</span></label>
+                    <label class="check-label"><input id="engine-baidu" type="checkbox"><span>Baidu</span></label>
+                  </div>
+                  <div class="button-row"><button class="button subtle" id="toggle-search" data-i18n="disabled">Enable search reminders</button></div>
+                </div>
+              </div>
+            </details>
           </div>
         </section>
       </section>
