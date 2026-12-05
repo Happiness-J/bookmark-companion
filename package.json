@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/bookmark-html.test.js tests/inbox-templates.test.js tests/local-model-presets.test.js tests/core.test.js tests/ai.test.js tests/background.test.js tests/search-content.test.cjs tests/analysis-queue.test.js tests/semantic.test.js tests/page-analysis.test.js tests/bulk-organize.test.js tests/link-health.test.js tests/duplicates.test.js tests/protection.test.js tests/live-guard.test.js tests/semantic-index.test.js tests/data-export.test.js tests/summary-evidence.test.js tests/fuzzy-search.test.js",
+    "test": "node --test tests/bookmark-html.test.js tests/inbox-templates.test.js tests/local-model-presets.test.js tests/core.test.js tests/ai.test.js tests/background.test.js tests/search-content.test.cjs tests/analysis-queue.test.js tests/semantic.test.js tests/page-analysis.test.js tests/bulk-organize.test.js tests/link-health.test.js tests/duplicates.test.js tests/protection.test.js tests/live-guard.test.js tests/semantic-index.test.js tests/data-export.test.js tests/summary-evidence.test.js tests/fuzzy-search.test.js tests/i18n-copy.test.js",
     "test:browser": "node --test tests/browser.test.cjs"
   },
   "engines": {
