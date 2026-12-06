@@ -332,6 +332,7 @@ test('empty bookmark tree renders an empty library without errors or network', {
     assert.equal(await page.evaluate(()=>window.testRequests.length),0);
     await page.locator('#search-input').fill('nothing here');
     assert.equal(await page.locator('#library-list .bookmark-row').count(),0);
+    assert.match(await page.locator('#library-list').textContent(), /No bookmarks match that search/);
     assert.deepEqual(errors,[]);
     await context.close();
   } finally {
@@ -377,9 +378,17 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     // (a) Default scope is global: the folder selector starts at "all" and a
     // search reaches bookmarks in every folder.
     assert.equal(await page.locator('#scope-select').inputValue(),'all');
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Showing “All bookmarks”/);
+    assert.equal(await page.locator('#library-list .list-label').first().textContent(), 'Recently added');
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => document.querySelector('#library-list .list-label').textContent === 'By title');
+    await page.locator('#library-sort').selectOption('recent');
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching all bookmarks and folders locally; no AI request.');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
+    assert.match(await page.locator('#library-list .bookmark-why').first().textContent(), /Matched title/);
+    await page.locator('#search-input').press('ArrowDown');
+    assert.equal(await page.locator('#library-list .bookmark-row.selected').count(), 1);
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
     // (b) Switching folder with no query in progress, then typing a keyword,
     // still searches globally: the switch alone does not pin later searches.
@@ -389,7 +398,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching all bookmarks and folders locally; no AI request.');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
     // (b) Switching folder while a search is showing re-scopes only that
     // current search: 'Guide' lives in folder A, so it vanishes from folder B.
     await page.locator('#search-input').fill('Guide');
@@ -397,13 +406,13 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#scope-select').selectOption('3');
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('0 bookmarks'));
     assert.equal(await page.getByText('Guide', {exact:true}).count(),0);
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching the selected folder and descendants.');
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Only “Test B” and the folders inside it/);
     // (c) Re-entering a keyword restores the global scope even though the
     // folder selector still points at folder B.
     await page.locator('#search-input').fill('Guide');
     await page.getByText('Guide',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#scope-select').inputValue(),'3');
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching all bookmarks and folders locally; no AI request.');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
     // Clearing the search returns to browsing the selected folder (1 item),
     // which is the only lasting effect of the folder switch.

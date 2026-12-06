@@ -99,6 +99,26 @@ export function scoreTokenForBookmark(token, bookmark, metadataEntry = {}) {
   return best;
 }
 
+const MATCH_LABELS = Object.freeze({
+  en: { title: 'title', url: 'address', path: 'folder', notes: 'note' },
+  zh: { title: '标题', url: '网址', path: '目录', notes: '摘要' }
+});
+
+// Which fields a query actually hit, in reading order (title, address,
+// folder, note). Used only to explain a result; ranking stays in
+// fuzzySearchBookmarks. Language picks the words, not the fields.
+export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en') {
+  const tokens = normalizeText(query).split(/\s+/).filter(Boolean);
+  if (!tokens.length || !bookmark) return [];
+  const fields = bookmarkFields(bookmark, metadataEntry);
+  const labels = MATCH_LABELS[language] || MATCH_LABELS.en;
+  const hits = [];
+  for (const field of Object.keys(FIELD_WEIGHTS)) {
+    if (tokens.some(token => fuzzyFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
+  }
+  return hits;
+}
+
 // Fuzzy library search. Every token must match; results are ranked by total
 // score (descending), then by title. Returned items keep the bookmark shape
 // with an added numeric `score`, matching searchBookmarks() in core.js.

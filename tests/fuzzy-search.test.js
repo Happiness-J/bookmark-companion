@@ -7,6 +7,7 @@ import {
   scoreTokenForBookmark,
   fuzzySearchBookmarks,
   mergeRankedResults,
+  matchReasons,
   moveSelectionIndex,
   isSelectionKey,
   shouldOpenSelection,
@@ -205,4 +206,15 @@ test('selection state survives empty resets and Home/End moves', () => {
 test('field weights are frozen with title above URL above path and notes', () => {
   assert.equal(Object.isFrozen(FIELD_WEIGHTS), true);
   assert.deepEqual({ ...FIELD_WEIGHTS }, { title: 3, url: 2, path: 1, notes: 1 });
+});
+
+test('match reasons name the fields a query hit, in title-address-folder-note order', () => {
+  const item = bookmarks[0];
+  assert.deepEqual(matchReasons('github', item, metadata.a, 'en'), ['title', 'address']);
+  assert.deepEqual(matchReasons('github', item, metadata.a, 'zh'), ['标题', '网址']);
+  assert.deepEqual(matchReasons('Research', item, {}, 'en'), ['folder']);
+  assert.deepEqual(matchReasons('代码', item, metadata.a, 'zh'), ['摘要']);
+  assert.deepEqual(matchReasons('github 代码', item, metadata.a, 'en'), ['title', 'address', 'note']);
+  assert.deepEqual(matchReasons('', item, metadata.a), []);
+  assert.deepEqual(matchReasons('github', null), []);
 });
