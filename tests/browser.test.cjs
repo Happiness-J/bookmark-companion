@@ -105,7 +105,6 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(await page.locator('#empty-folder-list').textContent(), /No empty folders here/);
     await page.locator('[data-view="health"]').click();
     assert.equal(await page.locator('[data-panel="health"]').isVisible(), true);
-    assert.match(await page.locator('#health-list').textContent(), /No empty folders here/);
     assert.match(await page.locator('#health-list').textContent(), /No checks in this scope yet/);
     await page.locator('[data-view="settings"]').click();
     assert.equal(await page.locator('[data-panel="settings"]').isVisible(), true);
@@ -341,6 +340,65 @@ test('empty bookmark tree renders an empty library without errors or network', {
   }
 });
 
+test('duplicates explain why they match and activity says if undo is possible', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Notes',parentId:'1',children:[
+        {id:'a',title:'Docs',url:'https://example.com/docs',parentId:'2',index:0},
+        {id:'b',title:'Docs again',url:'https://example.com/docs?utm_source=test',parentId:'2',index:1}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.locator('[data-view="duplicates"]').click();
+    await page.getByText('Possible duplicate', {exact:false}).first().waitFor();
+    const dup = await page.locator('#duplicates-list').textContent();
+    assert.match(dup, /Possible duplicate · 2/);
+    assert.match(dup, /tracking tags/);
+    assert.match(dup, /Nothing is merged or removed/);
+    await page.locator('[data-view="health"]').click();
+    await page.evaluate(() => {
+      window.testData.checks = { a: { status:'online', httpStatus:200, checkedAt:1, checked:[{status:'online', httpStatus:200, checkedAt:1}], lastSuccessAt:1, consecutiveFailures:0, reviewFlaggedAt:null } };
+      window.testData.history = [{ id:'h1', bookmarkId:'a', title:'Docs', url:'https://example.com/docs', fromId:'2', fromIndex:0, fromPath:'Notes', toId:'2', toPath:'Notes', at:Date.parse('2026-12-01T00:00:00Z'), undone:false, state:'applied' }];
+    });
+    await page.locator('#refresh-button').click();
+    const health = await page.locator('#health-list').textContent();
+    assert.match(health, /Reachable/);
+    assert.match(health, /only a hint/);
+    assert.match(health, /bookmark stays/);
+    assert.equal(health.includes('Old notes'), false);
+    await page.locator('[data-view="activity"]').click();
+    const log = await page.locator('#activity-list').textContent();
+    assert.match(log, /Moved “Docs”/);
+    assert.match(log, /From Notes to Notes/);
+    assert.match(log, /You can undo this/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 // Phase 1 item 7: scope behavior regression (需真实浏览器).
 // (a) Default scope is global (all bookmarks).
 // (b) Switching to a folder only affects the current operation.
@@ -474,8 +532,10 @@ test('empty folder suggestions list empty folders only and do not change bookmar
     assert.equal(after, before);
     assert.equal(await page.evaluate(() => window.testData.emptyFolderActions.empty.action), 'ignored');
     await page.locator('[data-view="health"]').click();
-    assert.equal(await page.locator('#health-list').getByText('2020', {exact:true}).count(), 1);
-    assert.equal(await page.locator('#health-list').getByText('Reading', {exact:true}).count(), 0);
+    const healthCopy = await page.locator('[data-panel="health"]').textContent();
+    assert.match(healthCopy, /never deletes|不会删除书签/);
+    assert.equal(await page.locator('#health-list').getByText('2020', {exact:true}).count(), 0);
+    assert.match(await page.locator('#health-list').textContent(), /No checks in this scope yet|当前范围还没有检查结果/);
     
     assert.deepEqual(errors, []);
     await context.close();

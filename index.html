@@ -69,17 +69,17 @@
           <div id="inbox-list" class="list card"></div>
         </section>
         <section class="view" data-panel="duplicates" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="duplicatesEyebrow">KEEP WHAT MATTERS</span><h2 data-i18n="duplicatesTitle">Duplicate bookmarks</h2><p data-i18n="duplicatesText">Review exact and possible duplicates. Nothing is removed.</p></div></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="duplicatesEyebrow">DUPLICATES</span><h2 data-i18n="duplicatesTitle">Duplicate bookmarks</h2><p data-i18n="duplicatesText">Same address, or the same address once tracking tags are ignored. You decide what stays. Nothing is removed or merged for you.</p></div></div>
           <div id="duplicates-list" class="list card"></div>
         </section>
         <section class="view" data-panel="health" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="healthEyebrow">A FRESH LOOK</span><h2 data-i18n="healthTitle">Check your links.</h2><p data-i18n="healthSubtitle">A failed request is a signal, not proof that a website is gone.</p></div></div>
-          <div class="callout warning"><strong data-i18n="healthPrivacyTitle">Before you check</strong><p data-i18n="healthPrivacyText">Checking contacts each selected website, which can see your IP address. URL query strings and fragments are removed; cookies are not sent. Login-protected pages, redirects, blocking and changed networks can lead to uncertain results. No bookmarks are deleted.</p></div>
-          <div class="button-row health-actions"><button class="button primary" id="check-links" data-i18n="checkLinks">Check displayed scope</button><button class="button subtle" id="stop-check" data-i18n="stop" disabled>Stop</button><span id="check-progress" class="small"></span></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="healthEyebrow">LINK CHECK</span><h2 data-i18n="healthTitle">Check your links</h2><p data-i18n="healthSubtitle">A result is only a hint. It does not prove a site is gone, and this check never deletes a bookmark.</p></div></div>
+          <div class="callout warning"><strong data-i18n="healthPrivacyTitle">Before you check</strong><p data-i18n="healthPrivacyText">Each check opens the site once, without cookies. The site can see your IP address. Query strings are left off. A login page, a block, or a redirect can look uncertain. Nothing is deleted.</p></div>
+          <div class="button-row health-actions"><button class="button primary" id="check-links" data-i18n="checkLinks">Check this folder</button><button class="button subtle" id="stop-check" data-i18n="stop" disabled>Stop</button><span id="check-progress" class="small"></span></div>
           <div id="health-list" class="list card"></div>
         </section>
         <section class="view" data-panel="activity" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="activityEyebrow">YOUR CHANGE LOG</span><h2 data-i18n="activityTitle">A little peace of mind.</h2><p data-i18n="activitySubtitle">Review moves made here and undo when the bookmark has not changed since.</p></div></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="activityEyebrow">ACTIVITY</span><h2 data-i18n="activityTitle">What you confirmed</h2><p data-i18n="activitySubtitle">Each row is something you confirmed: what happened, when, and whether it can be undone. This list only records. It never changes a bookmark by itself.</p></div></div>
           <div class="callout warning"><strong data-i18n="backupTitle">Export a Chrome bookmark backup before organizing</strong><p data-i18n="backupText">Chrome menu → Bookmarks and lists → Bookmark manager → ⋮ → Export bookmarks. Undo is best-effort, not a full backup. Chrome import adds bookmarks rather than replacing your existing collection.</p></div>
           <div id="activity-list" class="list card"></div>
         </section>

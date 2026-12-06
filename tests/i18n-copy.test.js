@@ -76,3 +76,20 @@ test('the bulk move button means preview in both languages', () => {
   assert.equal(html.includes('data-i18n="applySuggestions">Preview selected moves'), true);
   assert.equal(strings.en.applySuggestions.includes('Move selected'), false);
 });
+
+test('link check, duplicates and activity say the same thing in HTML and both languages', () => {
+  assert.equal(strings.en.healthPrivacyText.includes('Checking contacts'), false);
+  assert.equal(strings.zh.healthPrivacyText.includes('不会删除书签'), true);
+  assert.equal(strings.en.healthSubtitle.includes('never deletes'), true);
+  assert.equal(html.includes('Checking contacts'), false);
+  assert.equal(html.includes('data-i18n="healthPrivacyText">' + strings.en.healthPrivacyText), true);
+  assert.equal(html.includes('data-i18n="healthSubtitle">' + strings.en.healthSubtitle), true);
+  assert.equal(html.includes('data-i18n="duplicatesText">' + strings.en.duplicatesText), true);
+  assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
+  assert.equal(strings.zh.duplicatesText.includes('不会自动删除'), true);
+  assert.equal(strings.en.activitySubtitle.includes('whether it can be undone'), true);
+  assert.equal(strings.zh.noActivity.includes('还没有确认过的操作'), true);
+  assert.equal(strings.en.noActivity.includes('Nothing confirmed yet'), true);
+  assert.equal(strings.zh.confirmHealth.includes('不会删除书签'), true);
+  assert.equal(strings.en.confirmHealth.includes('Nothing is deleted'), true);
+});
