@@ -8,7 +8,7 @@ import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexStat
 import { createAnalysisJob, runAnalysisJob, resetFailed } from './analysis-queue.js';
 import { fetchPageEvidence } from './page-analysis.js';
 import { deriveSummaryEvidence } from './summary-evidence.js';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck } from './link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome } from './link-health.js';
 import { readLiveEligibility } from './live-guard.js';
 import { buildExportPayload, clearExtensionData, EXPORT_KEYS, serializeExportPayload } from './data-export.js';
 import { bookmarkExportFilename, buildBookmarkHtml } from './bookmark-html.js';
@@ -917,18 +917,31 @@ async function checkLinks() {
   const items = live.bookmarks.filter(item => selectedIds.has(item.id) && !hasRule(item,'noCheck')).slice(0,500); controller = new AbortController();
   $('#check-links').disabled = true; $('#stop-check').disabled = false;
   if (scopedBookmarks.length > 500) toast(t('warningLarge'));
-  let done = 0, skipped = 0, failed = 0;
+  let counts = emptyHealthCounts();
+  const progressLine = (counts, stopped) => {
+    const { looked, skipped, failed } = counts;
+    const handled = looked + skipped + failed;
+    if (stopped === true) return language === 'zh' ? `检查已停下。看过 ${looked} 条，跳过 ${skipped} 条，没能检查 ${failed} 条。没有删除书签。` : `Check stopped. Looked at ${looked}, skipped ${skipped}, could not check ${failed}. No bookmarks were deleted.`;
+    if (stopped === false) return language === 'zh' ? `检查结束。看过 ${looked} 条，跳过 ${skipped} 条，没能检查 ${failed} 条。没有删除书签。` : `Check finished. Looked at ${looked}, skipped ${skipped}, could not check ${failed}. No bookmarks were deleted.`;
+    return language === 'zh' ? `正在检查 ${handled} / ${items.length}。看过 ${looked} 条，跳过 ${skipped} 条，没能检查 ${failed} 条。` : `Checking ${handled} / ${items.length}. Looked at ${looked}, skipped ${skipped}, could not check ${failed}.`;
+  };
   for (const bookmark of items) {
     if (controller.signal.aborted) break;
     try { await verifyLiveBookmarks([bookmark],{noCheck:true,noCloud:false}); }
-    catch (error) { if (error.code === 'LIVE_NO_CHECK') skipped++; else failed++; $('#check-progress').textContent = `${t('checking')} ${done + skipped + failed} / ${items.length}`; continue; }
+    catch (error) {
+      counts = tallyHealthCheck(counts, error.code === 'LIVE_NO_CHECK' ? 'skipped' : 'failed');
+      $('#check-progress').textContent = progressLine(counts);
+      continue;
+    }
     const result = await checkLink(bookmark,{signal:controller.signal,history:checks[bookmark.id]});
     if (result.reason === 'aborted') break;
-    checks[bookmark.id] = result; done++; $('#check-progress').textContent = `${t('checking')} ${done} / ${items.length}`;
-    if (done % 10 === 0) { await chrome.storage.local.set({ checks }); renderHealth(); }
+    counts = tallyHealthCheck(counts, healthCheckOutcome(result));
+    checks[bookmark.id] = result; $('#check-progress').textContent = progressLine(counts);
+    const handled = counts.looked + counts.skipped + counts.failed;
+    if (handled % 10 === 0) { await chrome.storage.local.set({ checks }); renderHealth(); }
   }
   await chrome.storage.local.set({ checks }); const stopped = controller.signal.aborted; controller = null;
-  $('#check-links').disabled = false; $('#stop-check').disabled = true; $('#check-progress').textContent = language === 'zh' ? `${stopped ? '检查已停下' : '检查结束'}。看过 ${done} 条，跳过 ${skipped} 条，没能检查 ${failed} 条。没有删除书签。` : `${stopped ? 'Check stopped' : 'Check finished'}. Looked at ${done}, skipped ${skipped}, could not check ${failed}. No bookmarks were deleted.`; renderHealth();
+  $('#check-links').disabled = false; $('#stop-check').disabled = true; $('#check-progress').textContent = progressLine(counts, stopped); renderHealth();
 }
 async function runAi() {
   if (analysisController || semanticActive) return;

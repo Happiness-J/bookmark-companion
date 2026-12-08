@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -377,4 +377,37 @@ test('review counts only failures after the last success, even across many dates
   assert.equal(suggestReview({ lastSuccessAt: start + 2 * DAY, checked: checks }), null);
   assert.equal(suggestReview({ lastSuccessAt: start + DAY, checked: checks }), 'review');
   assert.equal(suggestReview({ lastSuccessAt: start + DAY, checked: [observation(0), observation(1), observation(2)] }), null);
+});
+
+test('finish line counts a skipped bookmark once, and not as looked', () => {
+  const bookmarks = [
+    { id: 'http', url: 'https://example.com/a', result: { status: 'online', httpStatus: 200 } },
+    { id: 'missing', url: 'https://example.com/missing', result: { status: 'not-found', httpStatus: 404 } },
+    { id: 'local', url: 'http://127.0.0.1/', result: { status: 'skipped', reason: 'unsupported-or-local' } },
+    { id: 'chrome', url: 'chrome://bookmarks/', result: { status: 'skipped', reason: 'unsupported-or-local' } },
+    { id: 'ruled', url: 'https://example.com/ruled', guard: 'LIVE_NO_CHECK' },
+    { id: 'changed', url: 'https://example.com/changed', guard: 'LIVE_BOOKMARK_CHANGED' },
+    { id: 'unsure', url: 'https://example.com/login', result: { status: 'auth', httpStatus: 401 } }
+  ];
+  let counts = emptyHealthCounts();
+  const lookedIds = [];
+  for (const bookmark of bookmarks) {
+    if (bookmark.guard) {
+      counts = tallyHealthCheck(counts, bookmark.guard === 'LIVE_NO_CHECK' ? 'skipped' : 'failed');
+      continue;
+    }
+    const outcome = healthCheckOutcome(bookmark.result);
+    counts = tallyHealthCheck(counts, outcome);
+    if (outcome === 'looked') lookedIds.push(bookmark.id);
+  }
+  assert.deepEqual(counts, { looked: 3, skipped: 3, failed: 1 });
+  assert.equal(counts.looked + counts.skipped + counts.failed, bookmarks.length);
+  assert.deepEqual(lookedIds, ['http', 'missing', 'unsure']);
+  assert.equal(healthCheckOutcome({ status: 'skipped', reason: 'unsupported-or-local' }), 'skipped');
+  assert.equal(healthCheckOutcome({ status: 'unreachable', reason: 'timeout' }), 'looked');
+  assert.equal(healthCheckOutcome({ status: 'uncertain', reason: 'network-or-visibility' }), 'looked');
+  assert.equal(healthCheckOutcome({ status: 'skipped', reason: 'aborted' }), 'skipped');
+  const stopped = tallyHealthCheck(tallyHealthCheck(emptyHealthCounts(), 'looked'), 'skipped');
+  assert.deepEqual(stopped, { looked: 1, skipped: 1, failed: 0 });
+  assert.notEqual(stopped.looked, 2);
 });
