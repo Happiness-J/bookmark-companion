@@ -42,4 +42,4 @@
 ## 提交
 
 - 分支：`fix/ux-gap2-health-finish-count`（从 `main` `4b00984` 拉出）。只提交到本地，不推送、不合并。
-- 提交 hash：待提交后补上。
+- 提交 hash：`c5cdf62a7a7258ce3c7ce61f246f4a62383e5a74`（本记录补上 hash 的后续提交在同一分支，不推送）。
