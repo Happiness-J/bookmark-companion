@@ -121,6 +121,35 @@ export async function checkLink(bookmark, { signal, history } = {}) {
   }
 }
 
+
+/**
+ * Tally one link-check run so the three numbers never overlap.
+ * looked: a check was sent and a result came back (any HTTP or network outcome).
+ * skipped: nothing was sent — unsupported or local address, or a no-check rule.
+ * failed: the run could not even decide (the bookmark changed, or the live
+ * read itself failed) so there is no result to show.
+ * A stopped run leaves the rest uncounted; looked + skipped + failed is only
+ * the bookmarks this run actually handled.
+ */
+export function emptyHealthCounts() {
+  return { looked: 0, skipped: 0, failed: 0 };
+}
+
+export function tallyHealthCheck(counts, outcome) {
+  const next = {
+    looked: counts?.looked || 0,
+    skipped: counts?.skipped || 0,
+    failed: counts?.failed || 0
+  };
+  if (outcome === 'looked' || outcome === 'skipped' || outcome === 'failed') next[outcome] += 1;
+  return next;
+}
+
+export function healthCheckOutcome(result) {
+  if (!result || result.status === 'skipped' || result.reason === 'aborted') return 'skipped';
+  return 'looked';
+}
+
 /**
  * Suggest human review only after consecutive missing/gone responses on three
  * distinct UTC dates since the last success. Auth, blocking and uncertain
