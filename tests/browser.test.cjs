@@ -294,7 +294,7 @@ function chromeMock(tree) {
     throw new Error('unexpected request');
   };
   window.chrome = {
-    permissions:{contains:async()=>granted,request:async()=>{granted=true;return true;},remove:async()=>{granted=false;return true;}},
+    permissions:{contains:async()=>granted,request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
@@ -792,6 +792,99 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
     assert.deepEqual(exportOps.ops, { move: 0, remove: 0, update: 0, create: 0 });
     assert.equal(exportOps.requests, 0);
     assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('link check asks on the confirm click and stays put when site access is declined', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Example folder',parentId:'1',children:[
+        {id:'a',title:'Example page',url:'https://example.com/',parentId:'2',index:0}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    const logs = []; page.on('console', message => { if (message.type() === 'error') logs.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.evaluate(() => { window.permissionRequests = []; window.permissionDecision = false; });
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    const copy = await dialog.innerText();
+    assert.match(copy, /Check links in this folder/);
+    assert.match(copy, /Nothing is deleted/);
+    assert.equal(await page.evaluate(() => window.permissionRequests.length), 0);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.permissionRequests.length), 0);
+    assert.equal(await page.locator('#check-links').isDisabled(), false);
+    assert.equal(await page.locator('#check-progress').textContent(), '');
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Site access was not allowed'));
+    const denied = await page.evaluate(() => ({
+      requests: window.permissionRequests,
+      progress: document.querySelector('#check-progress').textContent,
+      disabled: document.querySelector('#check-links').disabled,
+      fetches: window.testRequests.length
+    }));
+    assert.equal(denied.requests.length, 1);
+    assert.deepEqual(denied.requests[0].origins, ['http://*/*', 'https://*/*']);
+    assert.equal(denied.progress, '');
+    assert.equal(denied.disabled, false);
+    assert.equal(denied.fetches, 0);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.permissionRequests = [];
+      window.chrome.permissions.request = async request => {
+        window.permissionRequests.push(request);
+        const error = new Error('This function must be called during a user gesture');
+        throw error;
+      };
+    });
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('user gesture'));
+    const failed = await page.evaluate(() => ({
+      toast: document.querySelector('#toast').textContent,
+      progress: document.querySelector('#check-progress').textContent,
+      disabled: document.querySelector('#check-links').disabled,
+      fetches: window.testRequests.length
+    }));
+    assert.match(failed.toast, /Could not request permission/);
+    assert.match(failed.toast, /user gesture/);
+    assert.equal(failed.progress, '');
+    assert.equal(failed.disabled, false);
+    assert.equal(failed.fetches, 0);
+    assert.deepEqual(errors, []);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /Could not request link-check permission/);
+    assert.match(logs[0], /user gesture/);
     await context.close();
   } finally {
     if (browser) await browser.close();
