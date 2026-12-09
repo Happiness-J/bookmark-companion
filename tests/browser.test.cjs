@@ -68,7 +68,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
         throw new Error('unexpected request');
       };
       window.chrome = {
-        permissions:{contains:async()=>granted,request:async()=>{granted=true;return true;},remove:async()=>{granted=false;return true;}},
+        permissions:{contains:async()=>granted,request:async()=>{ if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
         bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
         scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
@@ -78,39 +78,29 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     const errors = []; page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').waitFor();
-    // Phase 1 item 3 fixed defect (1): the workspace is no longer hidden
-    // wholesale before authorization. The onboarding card and the workspace
-    // render together, and declining keeps the workspace reachable (empty)
-    // with the grant button still available to re-request (product-spec req 1).
-    assert.equal(await page.locator('#workspace').isVisible(), true);
+    // Before bookmark access, the welcome card stays and the stats and library
+    // stay hidden so a zero count is not mistaken for an empty collection.
+    // Declining keeps the grant button available. A denied request leaves a
+    // standing note in the library instead of only a toast.
+    assert.equal(await page.locator('#workspace').isVisible(), false);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
-    await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '0');
-    assert.equal(await page.locator('#scope-select option').count(), 1);
-    assert.equal(await page.locator('#scope-select').inputValue(), 'all');
-    assert.equal(await page.locator('#library-list').textContent(), 'Please allow bookmark access first.');
+    assert.equal(await page.locator('#workspace.workspace-pending').count(), 1);
     await page.locator('#decline-bookmarks').click();
     assert.equal(await page.locator('#toast').textContent(), 'Nothing was changed.');
-    // Declined: the workspace stays visible, the onboarding card stays visible,
-    // and the core views stay reachable (empty), with the permission status
-    // rendered in Settings instead of left blank (defect (2) fix).
-    assert.equal(await page.locator('#workspace').isVisible(), true);
+    // Declined: the workspace stays hidden and the grant button stays visible.
+    assert.equal(await page.locator('#workspace').isVisible(), false);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     assert.equal(await page.locator('#grant-bookmarks').isVisible(), true);
-    assert.equal(await page.locator('#scope-select option').count(), 1);
-    assert.equal(await page.locator('#library-list').textContent(), 'Please allow bookmark access first.');
-    await page.locator('[data-view="organize"]').click();
-    assert.equal(await page.locator('[data-panel="organize"]').isVisible(), true);
-    assert.equal(await page.locator('#organize-count').textContent(), '0 suggestions');
-    assert.match(await page.locator('#organize-list').textContent(), /Nothing to tidy in this view/);
-    assert.match(await page.locator('#empty-folder-list').textContent(), /No empty folders here/);
-    await page.locator('[data-view="health"]').click();
-    assert.equal(await page.locator('[data-panel="health"]').isVisible(), true);
-    assert.match(await page.locator('#health-list').textContent(), /No checks in this scope yet/);
-    await page.locator('[data-view="settings"]').click();
-    assert.equal(await page.locator('[data-panel="settings"]').isVisible(), true);
-    assert.equal(await page.locator('#permission-status').textContent(), 'Bookmark access not granted: —');
-    await page.locator('[data-view="library"]').click();
-    assert.equal(await page.locator('[data-panel="library"]').isVisible(), true);
+    assert.equal(await page.locator('#library-list').textContent(), '');
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    const deniedNote = await page.locator('#bookmark-permission-note').textContent();
+    assert.match(deniedNote, /stays empty/);
+    assert.match(deniedNote, /Allow bookmark access/);
+    assert.equal(await page.locator('#bookmark-permission-note').isVisible(), true);
+    assert.equal(await page.locator('#workspace').isVisible(), false);
+    await page.evaluate(() => { window.permissionDecision = true; });
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
     await page.getByText('Tutorial', {exact:true}).first().waitFor();
@@ -176,6 +166,10 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await suggestion.getByRole('button', { name: 'Move here' }).click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='c'));
     await page.locator('[data-view="activity"]').click();
+    const justMoved = page.locator('#activity-list .bookmark-row.just-confirmed');
+    await justMoved.waitFor();
+    assert.match(await justMoved.textContent(), /Just now/);
+    assert.match(await justMoved.textContent(), /Tutorial/);
     await page.locator('#activity-list button').first().click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[1].children.some(item=>item.id==='c'));
     await page.locator('[data-view="settings"]').click();
@@ -206,6 +200,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await reverse.locator('select').selectOption('2');
     await reverse.locator('input[type="checkbox"]').check();
     page.once('dialog',dialog=>dialog.accept());
+    assert.equal(await page.locator('#apply-suggestions').textContent(), 'Confirm and move selected');
     await page.locator('#apply-suggestions').click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a'));
     await page.waitForFunction(()=>window.testData.history?.some(item=>item.bookmarkId==='a' && item.state==='applied'));
@@ -375,6 +370,8 @@ test('duplicates explain why they match and activity says if undo is possible', 
     assert.match(dup, /Possible duplicate · 2/);
     assert.match(dup, /tracking tags/);
     assert.match(dup, /Nothing is merged or removed/);
+    assert.match(dup, /Bookmark manager/);
+    assert.match(dup, /Nothing is deleted for you/);
     await page.locator('[data-view="health"]').click();
     await page.evaluate(() => {
       window.testData.checks = { a: { status:'online', httpStatus:200, checkedAt:1, checked:[{status:'online', httpStatus:200, checkedAt:1}], lastSuccessAt:1, consecutiveFailures:0, reviewFlaggedAt:null } };
@@ -829,6 +826,10 @@ test('link check asks on the confirm click and stays put when site access is dec
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('[data-view="health"]').click();
+    assert.equal(await page.locator('#check-links').textContent(), 'Check “All bookmarks”');
+    await page.locator('#scope-select').selectOption('2');
+    await page.waitForFunction(() => document.querySelector('#check-links').textContent === 'Check “Example folder”');
+    await page.locator('#scope-select').selectOption('all');
     await page.evaluate(() => { window.permissionRequests = []; window.permissionDecision = false; });
     await page.locator('#check-links').click();
     const dialog = page.locator('#health-confirm');

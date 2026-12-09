@@ -12,7 +12,7 @@ const html = readFileSync(resolve(root, 'index.html'), 'utf8');
 function stringsFrom(source) {
   const marker = 'const strings = {';
   const start = source.indexOf(marker);
-  const stop = source.indexOf('const t = key');
+  const stop = source.indexOf('const t =');
   if (start < 0 || stop < 0) throw new Error('string table not found');
   const slice = source.slice(start, stop);
   const kept = [];
@@ -70,11 +70,28 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.equal(shown('en', 'folder'), 'Folder');
 });
 
-test('the bulk move button means preview in both languages', () => {
-  assert.equal(strings.zh.applySuggestions, '预览所选移动');
-  assert.equal(strings.en.applySuggestions, 'Preview selected moves');
-  assert.equal(html.includes('data-i18n="applySuggestions">Preview selected moves'), true);
-  assert.equal(strings.en.applySuggestions.includes('Move selected'), false);
+test('the bulk move button says it confirms and moves, in both languages', () => {
+  assert.equal(strings.zh.applySuggestions, '确认并移动所选');
+  assert.equal(strings.en.applySuggestions, 'Confirm and move selected');
+  assert.equal(html.includes('data-i18n="applySuggestions">Confirm and move selected'), true);
+  assert.equal(strings.en.applySuggestions.includes('Preview'), false);
+  assert.equal(strings.zh.applySuggestions.includes('预览'), false);
+});
+
+test('denied bookmark access, link scope, duplicates and just-now copy stay aligned', () => {
+  assert.equal(strings.en.permissionDeniedNote.includes('stays empty'), true);
+  assert.equal(strings.en.permissionDeniedNote.includes('Allow bookmark access'), true);
+  assert.equal(strings.zh.permissionDeniedNote.includes('看不到书签'), true);
+  assert.equal(strings.zh.permissionDeniedNote.includes('允许访问书签'), true);
+  assert.equal(strings.en.checkLinks, 'Check “{scope}”');
+  assert.equal(strings.zh.checkLinks, '检查「{scope}」');
+  assert.equal(html.includes('data-i18n="checkLinks"'), false);
+  assert.equal(strings.en.duplicatesHow.includes('Bookmark manager'), true);
+  assert.equal(strings.en.duplicatesHow.includes('Nothing is deleted'), true);
+  assert.equal(strings.zh.duplicatesHow.includes('书签管理器'), true);
+  assert.equal(strings.zh.duplicatesHow.includes('不会自动删除'), true);
+  assert.equal(strings.en.justNow, 'Just now');
+  assert.equal(strings.zh.justNow, '刚刚');
 });
 
 test('link check, duplicates and activity say the same thing in HTML and both languages', () => {

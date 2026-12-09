@@ -3,3 +3,4 @@
 .list-label{padding:8px 17px;font-size:10px;font-weight:750;letter-spacing:.08em;color:#8fa095;background:#f7faf6;border-bottom:1px solid #f0f3ee}.bookmark-why{font-size:11px;color:#4d6b56;margin-top:4px}.library-sort{display:flex;align-items:center;gap:6px;margin:0;font-size:11px}.library-sort select{border:1px solid #e2e9e0;background:#fff;border-radius:8px;padding:6px 8px;color:#34483a}.library-sort.is-disabled{opacity:.45}.confirm-dialog{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:24px;background:rgba(36,54,42,.28)}
 .confirm-card{width:min(460px,100%);background:#fff;border:1px solid #e2ebe3;border-radius:12px;box-shadow:0 16px 40px rgba(34,54,42,.12);padding:22px}
 .confirm-card p{margin:0 0 16px;white-space:pre-line;font-size:13px;line-height:1.6;color:#3d5144}
+.workspace-pending{opacity:.45;pointer-events:none}.bookmark-row.just-confirmed{background:#f4f8ef}.tag.just-now{margin-left:8px}.duplicates-how{padding:12px 17px 0}
