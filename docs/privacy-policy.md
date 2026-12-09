@@ -1,0 +1,79 @@
+# Bookmark Companion 隐私政策
+
+最后更新：2026-12-09。本政策描述 Bookmark Companion 0.1.0 的实际行为。扩展没有开发者运营的后台服务器。
+
+## 中文
+
+### 本地优先
+
+关键词搜索、同域名整理建议、重复项比对和空文件夹判断都在你的浏览器里完成，不会因此上传书签。扩展不自带账号，也不向扩展作者发送使用统计。
+
+### 书签数据留在本机
+
+书签标题、网址、目录和日期来自你授权后的 Chrome 书签。摘要、标签、检查结果、整理选择、目录保护规则、搜索页开关、清单模板、模型地址与模型名、操作记录和语义向量，都写在这个扩展自己的本地存储里。这些数据目前不加密。卸掉扩展后，Chrome 会删掉扩展存储；你的 Chrome 书签不会因此被删。
+
+导出是你主动点的。「导出插件数据」会下载一份包含上述扩展数据的 JSON，不含 API Key。「导出书签（HTML）」只下载当前范围内的书签标题、网址、目录和日期。两份文件都在你的电脑上，请自己保管。
+
+### 书签权限可选
+
+安装后不会自动读取书签。只有你在欢迎页或设置里允许之后，扩展才申请 `bookmarks`。Chrome 把读取和修改放在同一项权限里；扩展在你逐项确认之前不会移动、改名或删除书签。撤销这项权限不会删除书签，但会关掉搜索页提醒。
+
+### AI 可选，密钥不落盘
+
+不配置 AI 也可以搜索、整理和检查链接。填写的 API Key 只留在当前打开的页面里，不写入扩展存储，不放进导出文件，也不写进仓库。测试连接只发送一条固定的模拟书签。
+
+真正分析前会再问一次。确认后，扩展只向你填写的那个地址申请主机权限，并发送你选中范围内最多 20 条书签的标题、完整 URL 和目录，以及可选目录名称。若你另外勾选抓取网页正文，还会先向这些网站发请求，再把提取到的标题、描述和最多 6000 字正文发给该 AI 服务。服务商按其自己的政策处理和保存数据。语义搜索同样只在你配置并确认后，把书签文本发到你填写的 embedding 地址；向量存在本地。
+
+### 链接检查会让网站看到你的 IP
+
+链接检查默认不做。你确认之后，扩展才会申请 `http://*/*` 与 `https://*/*`，并对当前范围里最多 500 条公开的 HTTP(S) 地址各发一次不带 Cookie 的请求。目标网站因此能看到你的 IP 和被请求的地址。本地地址、内网地址和不支持的地址会跳过。检查不会删除书签。勾选网页正文抓取时也一样：被访问的网站能看到你的 IP。
+
+### 搜索页提醒
+
+默认关闭。你选择搜索引擎并确认后，扩展才申请 `scripting`、书签权限，以及所选站点的主机权限，用来在该搜索页上标出本地已收藏的结果。匹配在本地完成。搜索页上的脚本能读到展示出来的书签标题、目录和路径。
+
+### 卸载
+
+卸掉扩展会删除扩展本地存储，包括摘要、检查结果、规则、模板和向量。Chrome 书签仍由浏览器保存。已经申请的可选权限随扩展一起消失。已经下载到电脑上的导出文件不会被删除。
+
+### 本政策不承诺的事
+
+扩展不能阻止你选中的 AI 服务商或被检查的网站按它们自己的方式记录请求。扩展存储目前不加密。导出的文件需要你自己保管。
+
+## English
+
+### Local first
+
+Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. The extension has no account and sends no usage statistics to its author.
+
+### Bookmark data stays on this device
+
+Titles, addresses, folders, and dates come from Chrome bookmarks after you allow access. Summaries, tags, check results, tidy-up choices, folder rules, the search-page switch, list templates, model addresses and model names, activity history, and semantic vectors are stored in this extension’s local storage. That storage is not encrypted. Removing the extension deletes extension storage. It does not delete your Chrome bookmarks.
+
+Export happens only when you click it. “Export extension data” downloads a JSON file of the extension data above and does not include the API key. “Export bookmarks (HTML)” downloads titles, addresses, folders, and dates for the current scope only. Both files stay on your computer.
+
+### Bookmark access is optional
+
+Nothing reads your bookmarks until you allow it from the welcome screen or Settings. Chrome’s `bookmarks` permission covers both reading and changing. The extension does not move, rename, or delete a bookmark until you confirm that action. Revoking bookmark access does not delete bookmarks. It does turn search-page reminders off.
+
+### AI is optional, and the key is not saved
+
+Search, tidy-up, and link check work without AI. The API key stays in the open page. It is not written to extension storage, export files, or the repository. Test connection sends one fixed fake bookmark.
+
+A real analysis asks again before sending. After you confirm, the extension requests host access only for the address you entered, then sends titles, full URLs, and folders for up to 20 bookmarks in scope, plus available folder names. If you also choose to fetch page text, it first requests those sites and then sends the extracted title, description, and up to 6,000 characters to that AI service. The provider handles data under its own policy. Semantic search likewise sends bookmark text to the embedding address you entered, and only after you set it up and confirm. Vectors stay local.
+
+### Link check lets the site see your IP
+
+Link check does not run on its own. After you confirm, the extension requests `http://*/*` and `https://*/*`, then makes one cookieless request for each of up to 500 public HTTP(S) addresses in the current scope. Those sites can see your IP address and the requested URL. Local, private, and unsupported addresses are skipped. The check does not delete bookmarks. Fetching page text works the same way: the visited site can see your IP.
+
+### Search-page reminders
+
+These are off by default. After you pick search engines and confirm, the extension requests `scripting`, bookmark access, and host access for those sites so it can mark saved results on the search page. Matching stays local. The script on that page can read the bookmark titles, folders, and paths it displays.
+
+### Removal
+
+Removing the extension deletes its local storage, including summaries, check results, rules, templates, and vectors. Chrome keeps your bookmarks. Optional permissions go away with the extension. Export files already downloaded to your computer are not deleted.
+
+### What this policy does not promise
+
+The extension cannot stop an AI provider you chose, or a site you asked it to check, from logging the request under that party’s own policy. Extension storage is not encrypted. You are responsible for export files you download.

@@ -17,20 +17,20 @@
         <button class="nav-item" data-view="duplicates"><span>≋</span><span data-i18n="navDuplicates">Duplicates</span></button>
         <button class="nav-item" data-view="health"><span>◉</span><span data-i18n="navHealth">Link check</span></button>
         <button class="nav-item" data-view="activity"><span>↶</span><span data-i18n="navActivity">Activity</span></button>
-        <div class="nav-caption" data-i18n="navPreferences">PREFERENCES</div>
+        <div class="nav-caption" data-i18n="navPreferences">SETTINGS</div>
         <button class="nav-item" data-view="settings"><span>⚙</span><span data-i18n="navSettings">Settings & privacy</span></button>
       </nav>
-      <div class="sidebar-note"><span class="note-icon">⌁</span><div><strong data-i18n="privateByDefault">Private by default</strong><p data-i18n="sidebarPrivacy">Your bookmarks stay yours. Nothing is moved without your approval.</p></div></div>
+      <div class="sidebar-note"><span class="note-icon">⌁</span><div><strong data-i18n="privateByDefault">Stays on this device</strong><p data-i18n="sidebarPrivacy">Nothing moves or gets deleted unless you confirm it.</p></div></div>
       <div class="sidebar-footer"><span>v0.1.0</span><button class="text-button" id="language-toggle">中文 / EN</button></div>
     </aside>
     <main class="main">
-      <header class="topbar"><div><span class="eyebrow" data-i18n="eyebrow">A LITTLE MORE CLARITY</span><h1 data-i18n="appTitle">Your bookmarks, rediscovered.</h1><p data-i18n="appSubtitle">Make sense of what you saved, one thoughtful step at a time.</p></div><button class="button subtle" id="refresh-button" data-i18n="refresh">↻ Refresh</button></header>
+      <header class="topbar"><div><span class="eyebrow" data-i18n="eyebrow">A LITTLE MORE CLARITY</span><h1 data-i18n="appTitle">Your bookmarks, rediscovered.</h1><p data-i18n="appSubtitle">Find what you saved. Move it only when you say so.</p></div><button class="button subtle" id="refresh-button" data-i18n="refresh">↻ Refresh</button></header>
       <section id="onboarding" class="welcome card" hidden>
         <div class="welcome-art"><span>✦</span><span>◫</span><span>✧</span></div>
-        <div><span class="eyebrow" data-i18n="welcomeEyebrow">LET'S GET STARTED</span><h2 data-i18n="welcomeTitle">Start with your permission.</h2><p data-i18n="welcomeText">Allow access to see your existing Chrome bookmarks. Chrome grants read and change access together; this extension won't change anything without your confirmation. You can decline and decide later.</p><div class="button-row"><button class="button primary" id="grant-bookmarks" data-i18n="allowBookmarks">Allow bookmark access</button><button class="button subtle" id="decline-bookmarks" data-i18n="notNow">Not now</button></div><p class="small" data-i18n="welcomeNote">No analysis or upload starts automatically. You can revoke access in Settings.</p><p id="bookmark-permission-note" class="small" hidden></p></div>
+        <div><span class="eyebrow" data-i18n="welcomeEyebrow">LET'S GET STARTED</span><h2 data-i18n="welcomeTitle">Start by allowing bookmark access.</h2><p data-i18n="welcomeText">Chrome asks for read and change together. This extension still will not move or delete anything unless you confirm. You can say no and decide later.</p><div class="button-row"><button class="button primary" id="grant-bookmarks" data-i18n="allowBookmarks">Allow bookmark access</button><button class="button subtle" id="decline-bookmarks" data-i18n="notNow">Not now</button></div><p class="small" data-i18n="welcomeNote">No analysis or upload starts automatically. You can revoke access in Settings.</p></div>
       </section>
       <section id="workspace" hidden>
-        <div class="section-head"><div><span class="eyebrow" data-i18n="scopeLabel">YOUR SCOPE</span><div class="scope-row"><label for="scope-select" data-i18n="scope">Analyze</label><select id="scope-select"></select></div><p class="helper" data-i18n="scopeHint">Choose the whole library or a folder including its subfolders.</p></div><div class="scope-badge"><span class="status-dot"></span><span data-i18n="localOnly">Local by default</span></div></div>
+        <div class="section-head"><div><span class="eyebrow" data-i18n="scopeLabel">YOUR SCOPE</span><div class="scope-row"><label for="scope-select" data-i18n="scope">Look at</label><select id="scope-select"></select></div><p class="helper" data-i18n="scopeHint">The whole library, or one folder and everything inside it.</p></div><div class="scope-badge"><span class="status-dot"></span><span data-i18n="localOnly">Local by default</span></div></div>
         <div id="summary" class="stat-grid"></div>
         <section class="view" data-panel="library">
           <div class="content-head"><div><span class="eyebrow" data-i18n="libraryEyebrow">YOUR COLLECTION</span><h2 data-i18n="libraryTitle">The library</h2><p data-i18n="librarySubtitle">Browse the folder you picked. A search looks through everything you saved.</p><p id="search-scope-hint" class="small"></p></div><div class="searchbox"><span>⌕</span><input id="search-input" data-placeholder="searchPlaceholder" placeholder="Search titles, addresses, folders or notes" type="search"></div></div>
@@ -38,17 +38,17 @@
           <div id="library-list" class="list card"></div>
         </section>
         <section class="view" data-panel="organize" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="organizeEyebrow">A GENTLE TIDY-UP</span><h2 data-i18n="organizeTitle">Suggestions, not surprises.</h2><p data-i18n="organizeSubtitle">Review a suggestion, choose a destination, and confirm before anything moves.</p></div></div>
-          <div class="callout"><strong data-i18n="organizeRuleTitle">How local suggestions work</strong><p data-i18n="organizeRuleText">We suggest a folder when other bookmarks from the same domain are mostly kept there. This is a simple rule, not an understanding of the website. Suggestions are not automatically applied.</p></div>
-          <div class="toolbar"><span id="organize-count"></span><div class="button-row"><button class="button subtle small-button" id="select-suggestions" data-i18n="selectSuggestions">Select displayed</button><button class="button primary small-button" id="apply-suggestions" data-i18n="applySuggestions">Confirm and move selected</button></div></div><div id="organize-result" class="callout" hidden></div>
-          <h3 class="group-title" data-i18n="moveGroupTitle">Move suggestions</h3>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="organizeEyebrow">A GENTLE TIDY-UP</span><h2 data-i18n="organizeTitle">Where should this go?</h2><p data-i18n="organizeSubtitle">Each row says where we would put it. Move it, or skip it. Nothing moves until you say so.</p></div></div>
+          <div class="callout"><strong data-i18n="organizeRuleTitle">Why these suggestions</strong><p data-i18n="organizeRuleText">If most bookmarks from the same site already live in one folder, we suggest that folder. It is a simple guess, not an understanding of the page. Nothing moves on its own.</p></div>
+          <div class="toolbar"><span id="organize-count"></span><div class="button-row"><button class="button subtle small-button" id="select-suggestions" data-i18n="selectSuggestions">Select all shown</button><button class="button primary small-button" id="apply-suggestions" data-i18n="applySuggestions">Confirm and move selected</button></div></div><div id="organize-result" class="callout" hidden></div>
+          <h3 class="group-title" data-i18n="moveGroupTitle">Suggested moves</h3>
           <div id="organize-list" class="list card"></div>
           <h3 class="group-title" data-i18n="emptyFolderTitle">Empty folders</h3>
-          <p class="group-note" data-i18n="emptyFolderText">These folders contain no bookmarks and no non-empty subfolders. Confirming or ignoring only records your choice in this extension. Bookmarks are not deleted or moved.</p>
+          <p class="group-note" data-i18n="emptyFolderText">These folders have nothing in them. Hide this and Not empty only hide the suggestion. Nothing is deleted.</p>
           <div id="empty-folder-list" class="list card"></div>
         </section>
         <section class="view" data-panel="inbox" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="inboxEyebrow">A MOMENT TO REVIEW</span><h2 data-i18n="inboxTitle">Review inbox</h2><p data-i18n="inboxText">New bookmarks, checks and suggestions that may need your attention. Saved views only change this list.</p></div></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="inboxEyebrow">A MOMENT TO REVIEW</span><h2 data-i18n="inboxTitle">Review inbox</h2><p data-i18n="inboxText">New bookmarks, checks and suggestions that may need your attention.</p></div></div>
           <div id="inbox-templates" class="toolbar">
             <label class="field"><span data-i18n="inboxTemplates">Saved views</span><select id="inbox-template-select"></select></label>
             <label class="check-label"><input id="inbox-filter-new" type="checkbox" checked><span data-i18n="inboxFilterNew">New bookmarks</span></label>
@@ -84,28 +84,28 @@
           <div id="activity-list" class="list card"></div>
         </section>
         <section class="view" data-panel="settings" hidden>
-          <div class="content-head"><div><span class="eyebrow" data-i18n="settingsEyebrow">YOUR CHOICES</span><h2 data-i18n="settingsTitle">Settings & privacy.</h2><p data-i18n="settingsSubtitle">Choose what stays local and what you send, in plain language.</p></div></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="settingsEyebrow">YOUR CHOICES</span><h2 data-i18n="settingsTitle">Settings & privacy</h2><p data-i18n="settingsSubtitle">Add an AI service if you want one. Everything else can wait.</p></div></div>
           <div class="settings-stack">
             <article class="setting-card card">
-              <div class="setting-heading"><span class="setting-icon">✧</span><div><h3 data-i18n="aiTitle">AI suggestions</h3><p data-i18n="aiText">Optional. Fill in the address, model and key, then test. Nothing is sent until you ask.</p></div></div>
+              <div class="setting-heading"><span class="setting-icon">✧</span><div><h3 data-i18n="aiTitle">Connect an AI service</h3><p data-i18n="aiText">Optional. Fill in the address, model and key, then test. Nothing is sent until you ask.</p></div></div>
               <label class="field"><span data-i18n="aiEndpoint">API base URL</span><input id="ai-endpoint" placeholder="https://api.example.com/v1" autocomplete="off"></label>
               <label class="field"><span data-i18n="aiModel">Model</span><input id="ai-model" placeholder="model-name" autocomplete="off"></label>
-              <label class="field"><span data-i18n="aiKey">API key (this session only)</span><input id="ai-key" type="password" autocomplete="off"></label>
+              <label class="field"><span data-i18n="aiKey">Key (this page only)</span><input id="ai-key" type="password" autocomplete="off"></label>
               <p class="small" data-i18n="aiKeyNote">The key stays in this open page only. It is not saved.</p>
               <div class="button-row"><button class="button primary" id="test-provider" data-i18n="testProvider">Test connection</button></div>
               <p id="ai-status" class="small" role="status"></p>
               <details class="fold">
                 <summary data-i18n="aiPresets">Saved setups</summary>
                 <div class="fold-body">
-                  <p class="small" data-i18n="localPresetText">A setup only fills the address and model above. It does not connect, send anything, or save the key.</p>
-                  <label class="field"><span data-i18n="localPresetSelect">Choose a setup</span><select id="local-preset-select"></select></label>
-                  <div class="button-row"><button class="button subtle small-button" id="apply-local-preset" type="button" data-i18n="applyLocalPreset">Use this setup</button></div>
+                  <p class="small" data-i18n="localPresetText">Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted and nothing is saved until you save settings or a custom preset.</p>
+                  <label class="field"><span data-i18n="localPresetSelect">Preset</span><select id="local-preset-select"></select></label>
+                  <div class="button-row"><button class="button subtle small-button" id="apply-local-preset" type="button" data-i18n="applyLocalPreset">Use this preset</button></div>
                   <label class="field"><span data-i18n="profileSelect">Saved address and model</span><select id="profile-select"></select></label>
-                  <div class="button-row"><button class="button subtle small-button" id="delete-profile" data-i18n="deleteProfile">Delete setup</button></div>
-                  <label class="field"><span data-i18n="profileName">Name this setup</span><input id="profile-name" maxlength="80" autocomplete="off"></label>
-                  <label class="field"><span data-i18n="localPresetName">Name a local setup</span><input id="local-preset-name" maxlength="80" autocomplete="off"></label>
+                  <div class="button-row"><button class="button subtle small-button" id="delete-profile" data-i18n="deleteProfile">Delete profile</button></div>
+                  <label class="field"><span data-i18n="profileName">Profile name</span><input id="profile-name" maxlength="80" autocomplete="off"></label>
+                  <label class="field"><span data-i18n="localPresetName">Custom preset name</span><input id="local-preset-name" maxlength="80" autocomplete="off"></label>
                   <div class="button-row">
-                    <button class="button subtle small-button" id="save-profile" data-i18n="saveProfile">Save address and model</button>
+                    <button class="button subtle small-button" id="save-profile" data-i18n="saveProfile">Save profile</button>
                     <button class="button subtle small-button" id="save-local-preset" type="button" data-i18n="saveLocalPreset">Save current as preset</button>
                     <button class="button subtle small-button" id="rename-local-preset" type="button" data-i18n="renameLocalPreset">Rename</button>
                     <button class="button subtle small-button" id="delete-local-preset" type="button" data-i18n="deleteLocalPreset">Delete preset</button>
@@ -114,7 +114,7 @@
               </details>
             </article>
             <article class="setting-card card">
-              <div class="setting-heading"><span class="setting-icon">↥</span><div><h3 data-i18n="dataTitle">Your data & permissions</h3><p data-i18n="dataText">Notes, check results and move history stay in this extension. Removing the extension deletes them. The key is never stored.</p></div></div>
+              <div class="setting-heading"><span class="setting-icon">↥</span><div><h3 data-i18n="dataTitle">Your data</h3><p data-i18n="dataText">Notes, check results and move history stay in this extension. Removing the extension deletes them. Your key is never stored.</p></div></div>
               <p id="permission-status" class="small"></p>
               <div class="button-row">
                 <button class="button subtle" id="export-bookmarks" data-i18n="exportBookmarks">Export bookmarks (HTML)</button>
@@ -131,8 +131,8 @@
                   <h3 data-i18n="aiAnalyzeTitle">Ask AI about bookmarks</h3>
                   <p class="small" data-i18n="aiAnalyzeText">Sends titles and full addresses to the service above. You confirm before anything is sent.</p>
                   <div class="button-row"><button class="button subtle" id="run-ai" data-i18n="runAi">Analyze up to 20 in scope</button></div>
-                  <label class="check-label"><input id="analysis-page-content" type="checkbox"><span data-i18n="analysisPageContent">Also read the page text</span></label>
-                  <p class="small" data-i18n="analysisPagePrivacy">The site sees your IP and the page address. Page text goes to your AI service. Skip this for private bookmarks.</p>
+                  <label class="check-label"><input id="analysis-page-content" type="checkbox"><span data-i18n="analysisPageContent">Fetch page content for AI analysis</span></label>
+                  <p class="small" data-i18n="analysisPagePrivacy">The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.</p>
                   <div class="button-row">
                     <button class="button primary small-button" id="start-analysis" data-i18n="startAnalysis">Start batch analysis</button>
                     <button class="button subtle small-button" id="resume-analysis" data-i18n="resumeAnalysis">Resume</button>
@@ -144,7 +144,7 @@
                 </div>
                 <div>
                   <h3 data-i18n="semanticTitle">Search by meaning</h3>
-                  <p class="small" data-i18n="semanticPrivacy">Building this sends titles, addresses and notes to your AI service. Each search also sends what you type. The index stays on this device until you delete it.</p>
+                  <p class="small" data-i18n="semanticPrivacy">Embeddings require a configured compatible model. Building an index sends bookmark titles, URLs and summaries to that provider; every semantic query also sends your search text. Vectors stay locally and can be deleted.</p>
                   <label class="field"><span data-i18n="embeddingModel">Embedding model</span><input id="embedding-model" autocomplete="off"></label>
                   <label class="field"><span data-i18n="semanticQuery">Semantic query</span><input id="semantic-query" autocomplete="off"></label>
                   <div class="button-row">
@@ -158,20 +158,20 @@
                 </div>
                 <div id="protection-card">
                   <h3 data-i18n="protectionTitle">Keep a folder alone</h3>
-                  <p class="small" data-i18n="protectionText">Stop this extension from moving bookmarks in a folder, sending them to AI, opening them, or showing them on search pages.</p>
+                  <p class="small" data-i18n="protectionText">Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions.</p>
                   <label class="field"><span data-i18n="folder">Folder</span><select id="protected-folder"></select></label>
                   <div class="rule-list">
-                    <label class="check-label"><input id="rule-protect" type="checkbox"><span data-i18n="ruleProtect">Don't move</span></label>
-                    <label class="check-label"><input id="rule-noCloud" type="checkbox"><span data-i18n="ruleNoCloud">Don't send to AI</span></label>
-                    <label class="check-label"><input id="rule-noCheck" type="checkbox"><span data-i18n="ruleNoCheck">Don't open the site</span></label>
-                    <label class="check-label"><input id="rule-noSearch" type="checkbox"><span data-i18n="ruleNoSearch">Hide on search pages</span></label>
+                    <label class="check-label"><input id="rule-protect" type="checkbox"><span data-i18n="ruleProtect">Do not move</span></label>
+                    <label class="check-label"><input id="rule-noCloud" type="checkbox"><span data-i18n="ruleNoCloud">Do not send to AI</span></label>
+                    <label class="check-label"><input id="rule-noCheck" type="checkbox"><span data-i18n="ruleNoCheck">Do not contact websites</span></label>
+                    <label class="check-label"><input id="rule-noSearch" type="checkbox"><span data-i18n="ruleNoSearch">Hide on search pages and address bar</span></label>
                   </div>
                   <div class="button-row"><button class="button subtle small-button" id="save-protection" data-i18n="saveRule">Save rule</button></div>
                   <p id="protection-status" class="small"></p>
                 </div>
                 <div>
                   <h3 data-i18n="searchSettingTitle">Search-page reminders</h3>
-                  <p class="small" data-i18n="searchSettingText">On a search page, mark links you already saved. Off unless you turn it on.</p>
+                  <p class="small" data-i18n="searchSettingText">Show matching saved links and mark exact matches on selected search pages.</p>
                   <div class="engine-row">
                     <label class="check-label"><input id="engine-google" type="checkbox" checked><span>Google</span></label>
                     <label class="check-label"><input id="engine-bing" type="checkbox" checked><span>Bing</span></label>

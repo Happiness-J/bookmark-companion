@@ -21,10 +21,11 @@ trap 'rm -rf "$stage"' EXIT
 
 cp manifest.json index.html "$stage/"
 cp -R src "$stage/src"
+cp -R icons "$stage/icons"
 find "$stage" -name '.DS_Store' -delete
 
 rm -f "$out"
-( cd "$stage" && zip -r -X "$out" manifest.json index.html src )
+( cd "$stage" && zip -r -X "$out" manifest.json index.html src icons )
 
 bad=$(zipinfo -1 "$out" | grep -E '(^|/)(tests|docs|node_modules|\.git)(/|$)|^scripts/|package-release\.sh' || true)
 if [ -n "$bad" ]; then
