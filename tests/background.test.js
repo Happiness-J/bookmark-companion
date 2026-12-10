@@ -6,6 +6,8 @@ let enabled = true;
 let granted = true;
 let protectionRules = {};
 let searchEngines = ['google','bing'];
+let uiLanguage = 'en';
+const omnibox = {changed:null, entered:null, started:null, defaults:[]};
 const tree = [{ id:'0', children:[{ id:'1', title:'Library', children:[
   {id:'a',parentId:'1',title:'Open guide',url:'https://example.com/guide'},
   {id:'b',parentId:'1',title:'Private guide',url:'https://example.com/guide?token=secret'},
@@ -16,13 +18,20 @@ const tree = [{ id:'0', children:[{ id:'1', title:'Library', children:[
 globalThis.chrome = {
   runtime:{id:'extension-id',getURL:path=>path,onInstalled:{addListener(){}},onMessage:{addListener(callback){listener=callback;}}},
   action:{onClicked:{addListener(){}}},
-  omnibox:{onInputChanged:{addListener(){}},onInputEntered:{addListener(){}}},
+  omnibox:{
+    onInputChanged:{addListener(callback){omnibox.changed=callback;}},
+    onInputEntered:{addListener(callback){omnibox.entered=callback;}},
+    onInputStarted:{addListener(callback){omnibox.started=callback;}},
+    setDefaultSuggestion(suggestion){omnibox.defaults.push(suggestion);}
+  },
+  i18n:{getUILanguage:()=>uiLanguage},
   permissions:{contains:async()=>granted,onRemoved:{addListener(){}}},
   storage:{onChanged:{addListener(){}},local:{get:async defaults=>({...defaults,searchEnabled:enabled,metadata:{},protectionRules,searchEngines}),setAccessLevel:async()=>{}}},
   bookmarks:{getTree:async()=>tree},
   scripting:{unregisterContentScripts:async()=>{}},
-  tabs:{create:async()=>{}}
+  tabs:{create:async options=>{created.push(options);}}
 };
+const created = [];
 await import('../src/background.js');
 const sender = {id:'extension-id',url:'https://www.google.com/search?q=guide'};
 function request(message, from = sender) {
@@ -115,4 +124,82 @@ test('unapproved senders and disabled permission are rejected',async()=>{
   assert.equal((await request({type:'SEARCH_PAGE',query:'guide'})).error,'Disabled');
   granted=true;
   assert.equal(await request({type:'UNKNOWN'}),undefined);
+});
+
+function suggestFor(text) {
+  return new Promise(resolve => { omnibox.changed(text, resolve); });
+}
+
+test('omnibox default suggestion says what Enter will do', async () => {
+  omnibox.started();
+  assert.deepEqual(omnibox.defaults.at(-1), {description:'Type keywords to search bookmarks'});
+  uiLanguage = 'zh';
+  omnibox.started();
+  assert.deepEqual(omnibox.defaults.at(-1), {description:'输入关键词搜索书签'});
+  uiLanguage = 'en';
+
+  granted = false;
+  assert.deepEqual(await suggestFor('guide'), []);
+  assert.equal(omnibox.defaults.at(-1).description, 'Bookmark access is required. Press Enter to open Bookmark Companion and allow it');
+  uiLanguage = 'zh';
+  assert.deepEqual(await suggestFor('guide'), []);
+  assert.equal(omnibox.defaults.at(-1).description, '需要先允许访问书签。按回车打开 Bookmark Companion 去授权');
+  uiLanguage = 'en';
+  granted = true;
+
+  const matches = await suggestFor('guide');
+  assert.equal(matches[0].content, 'e');
+  assert.equal(matches[0].description, 'Fragment guide');
+  assert.equal(omnibox.defaults.at(-1).description, 'Press Enter to open the first match: Fragment guide');
+  uiLanguage = 'zh';
+  await suggestFor('guide & <notes>');
+  assert.equal(omnibox.defaults.at(-1).description, '没有匹配的书签。按回车打开 Bookmark Companion');
+  uiLanguage = 'en';
+  await suggestFor('a & b <c>');
+  assert.equal(omnibox.defaults.at(-1).description, 'No matching bookmarks. Press Enter to open Bookmark Companion');
+});
+
+test('omnibox escapes suggestion titles the same way as the default row', async () => {
+  const item = {id:'xml', parentId:'1', title:'A & B <C>', url:'https://example.com/xml-guide'};
+  const children = tree[0].children[0].children;
+  children.push(item);
+  try {
+    const matches = await suggestFor('xml');
+    assert.equal(matches[0].description, 'A &amp; B &lt;C&gt;');
+    assert.equal(omnibox.defaults.at(-1).description, 'Press Enter to open the first match: A &amp; B &lt;C&gt;');
+  } finally { children.pop(); }
+});
+
+test('accepting a bookmark id still opens that bookmark and keeps search protections', async () => {
+  created.length = 0;
+  await omnibox.entered('a');
+  assert.deepEqual(created, [{url:'https://example.com/guide'}]);
+  created.length = 0;
+  protectionRules = {'1':{noSearch:true}};
+  await omnibox.entered('a');
+  assert.deepEqual(created, []);
+  protectionRules = {};
+  created.length = 0;
+  await omnibox.entered('b');
+  assert.deepEqual(created, [{url:'https://example.com/guide?token=secret'}]);
+  created.length = 0;
+  await omnibox.entered('d');
+  assert.deepEqual(created, []);
+});
+
+test('accepting the typed query opens the first match or the extension page', async () => {
+  created.length = 0;
+  await omnibox.entered('Open guide');
+  assert.deepEqual(created, [{url:'https://example.com/guide'}]);
+  created.length = 0;
+  await omnibox.entered('guide');
+  assert.equal(created[0].url, 'https://example.com/guide#access_token=secret');
+  created.length = 0;
+  await omnibox.entered('zzzz-no-match');
+  assert.deepEqual(created, [{url:'index.html'}]);
+  created.length = 0;
+  granted = false;
+  await omnibox.entered('guide');
+  assert.deepEqual(created, [{url:'index.html'}]);
+  granted = true;
 });
