@@ -887,6 +887,12 @@ test('link check asks on the confirm click and stays put when site access is dec
     await page.locator('#check-links').click();
     const dialog = page.locator('#health-confirm');
     await dialog.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.permissionRequests.length), 0);
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
     const copy = await dialog.innerText();
     assert.match(copy, /Check links in this folder/);
     assert.match(copy, /Nothing is deleted/);

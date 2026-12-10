@@ -954,7 +954,7 @@ function confirmHealthCheck() {
   card.append(actions);
   dialog.append(card);
   document.body.append(dialog);
-  proceed.focus();
+  cancel.focus();
   return new Promise(resolve => {
     const finish = accepted => {
       dialog.remove();
