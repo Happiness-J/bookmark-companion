@@ -153,18 +153,18 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('[data-view="organize"]').click();
     const suggestion = page.locator('#organize-list .bookmark-row').filter({ hasText:'Tutorial' });
     await suggestion.waitFor();
-    page.once('dialog', dialog => dialog.dismiss());
     await suggestion.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
     assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[1].children[0].parentId),'3');
     const originalSet = await page.evaluate(() => {window.originalStorageSet=chrome.storage.local.set; chrome.storage.local.set=async()=>{throw new Error('storage full');}; return true;});
     assert.equal(originalSet,true);
-    page.once('dialog', dialog => dialog.accept());
     await suggestion.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Could not move'));
     assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[1].children.some(item=>item.id==='c')),true);
     await page.evaluate(()=>{chrome.storage.local.set=window.originalStorageSet;});
-    page.once('dialog', dialog => dialog.accept());
     await suggestion.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='c'));
     await page.locator('[data-view="activity"]').click();
     const justMoved = page.locator('#activity-list .bookmark-row.just-confirmed');
@@ -180,8 +180,8 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('[data-view="organize"]').click();
     const again = page.locator('#organize-list .bookmark-row').filter({hasText:'Tutorial'});
     await again.waitFor();
-    page.once('dialog', dialog=>dialog.accept());
     await again.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='c'));
     await page.locator('[data-view="activity"]').click();
     await page.evaluate(()=>{window.testTree[0].children[0].children[0].children.find(item=>item.id==='c').title='Edited elsewhere';});
@@ -200,9 +200,9 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await reverse.getByRole('button', { name: 'Change folder' }).click();
     await reverse.locator('select').selectOption('2');
     await reverse.locator('input[type="checkbox"]').check();
-    page.once('dialog',dialog=>dialog.accept());
     assert.equal(await page.locator('#apply-suggestions').textContent(), 'Confirm and move selected');
     await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a'));
     await page.waitForFunction(()=>window.testData.history?.some(item=>item.bookmarkId==='a' && item.state==='applied'));
     await page.locator('[data-view="activity"]').click();
@@ -883,6 +883,12 @@ test('link check asks on the confirm click and stays put when site access is dec
     await page.evaluate(() => { document.querySelector('#check-progress').textContent = 'Check stopped. Looked at 5, skipped 3, could not check 0. No bookmarks were deleted.'; });
     await page.locator('#scope-select').selectOption('all');
     await page.waitForFunction(() => document.querySelector('#check-progress').textContent === '');
+    await page.evaluate(() => { window.testData.checks = { a: { status: 'online', httpStatus: 200, kind: 'online' } }; });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="health"]').click();
+    await page.waitForFunction(() => document.querySelector('#health-list').innerText.includes('All bookmarks') && document.querySelector('#health-list').innerText.includes('Example page'));
+    await page.locator('#scope-select').selectOption('1');
+    await page.waitForFunction(() => document.querySelector('#check-progress').textContent === '' && document.querySelector('#health-list').innerText.includes('Bookmarks bar'));
     await page.evaluate(() => { window.permissionRequests = []; window.permissionDecision = false; });
     await page.locator('#check-links').click();
     const dialog = page.locator('#health-confirm');
@@ -945,6 +951,64 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.equal(logs.length, 1);
     assert.match(logs[0], /Could not request link-check permission/);
     assert.match(logs[0], /user gesture/);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('long titles stay readable in the in-page move confirm and Escape cancels', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const longTitle = '超长中文标题'.repeat(40) + ' ' + 'VeryLongEnglishTitle'.repeat(20);
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Example folder',parentId:'1',children:[
+      {id:'a',title:'Shared title',url:'https://example.com/a',parentId:'2',index:0},
+      {id:'b',title:'Shared title',url:'https://example.com/a',parentId:'2',index:1}
+    ]},
+    {id:'3',title:'Other folder',parentId:'1',children:[
+      {id:'c',title:longTitle,url:'https://example.com/long',parentId:'3',index:0}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    const row = page.locator('#organize-list .bookmark-row', { hasText: longTitle.slice(0, 24) });
+    await row.locator('button', { hasText: 'Move here' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const shown = await dialog.locator('dd').first().innerText();
+    assert.equal(shown, longTitle);
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    const box = await dialog.locator('.confirm-card').boundingBox();
+    assert.ok(box.height < 700);
+    const parentBefore = await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0]));
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);
+    await row.locator('button', { hasText: 'Move here' }).click();
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);
     await context.close();
   } finally {
     if (browser) await browser.close();
