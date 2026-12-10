@@ -216,6 +216,12 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Cannot undo'));
     assert.equal(await page.evaluate(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a')),true);
     await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#start-analysis').click();
+    const setupState = await page.evaluate(()=>document.querySelector('#ai-status').textContent);
+    assert.match(setupState, /AI is not set up yet/);
+    assert.match(setupState, /Nothing was sent/);
+    assert.equal(await page.evaluate(()=>window.testRequests.length),0);
     await page.locator('#protected-folder').selectOption('3');
     await page.locator('#rule-noCloud').check();
     await page.locator('#save-protection').click();
@@ -224,6 +230,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.waitForFunction(()=>document.querySelector('#summary .stat-number').textContent === '0');
     await page.locator('#ai-endpoint').fill('https://ai.example/v1');
     await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
     await page.locator('#start-analysis').click();
     await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('No eligible'));
     assert.equal(await page.evaluate(()=>window.testRequests.length),0);
@@ -245,7 +252,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#embedding-model').fill('embedding-model');
     page.once('dialog',dialog=>dialog.accept());
     await page.locator('#build-index').click();
-    await page.waitForFunction(()=>document.querySelector('#semantic-status').textContent.includes('3/3 · completed'));
+    await page.waitForFunction(()=>document.querySelector('#semantic-status').textContent.includes('Done 3/3'));
     await page.locator('#semantic-query').fill('example');
     page.once('dialog',dialog=>dialog.accept());
     await page.locator('#semantic-search').click();
@@ -256,7 +263,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 2);
     await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'process-failed'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
     await page.locator('#refresh-button').click();
-    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
+    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('did not finish') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
     assert.deepEqual(errors,[]);
     await context.close();
   } finally {

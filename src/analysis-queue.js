@@ -24,7 +24,7 @@ const MAX_BOOKMARKS = 5000;
 const MAX_STATE_BYTES = 5 * 1024 * 1024;
 const STATE_HEADROOM = 64 * 1024;
 const activeJobs = new Set();
-const FAILURE_CODES = new Set(['process-failed', 'invalid-results', 'results-save-failed', 'cancelled', 'interrupted']);
+const FAILURE_CODES = new Set(['process-failed', 'invalid-results', 'results-save-failed', 'cancelled', 'interrupted', 'timeout', 'unauthorized']);
 
 function fail(code) {
   const error = new Error(code);
@@ -243,8 +243,9 @@ export async function runAnalysisJob({ job, processBatch, persistResults, saveSt
         includePageContent: state.includePageContent, bookmarks: structuredClone(batch), signal };
       let results;
       try { results = await processBatch(context); }
-      catch {
-        await recordFailure(index, signal?.aborted ? 'cancelled' : 'process-failed');
+      catch (error) {
+        const coded = FAILURE_CODES.has(error?.code) ? error.code : null;
+        await recordFailure(index, signal?.aborted ? 'cancelled' : (coded || 'process-failed'));
         return snapshot(state);
       }
       let resultsValid = false;
