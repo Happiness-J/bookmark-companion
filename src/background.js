@@ -33,23 +33,83 @@ chrome.permissions.onRemoved.addListener(async permissions => {
 
 chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: chrome.runtime.getURL('index.html') }));
 
+function omniboxLanguage() {
+  let language = 'en';
+  try { language = chrome.i18n.getUILanguage(); }
+  catch { language = (typeof navigator !== 'undefined' && navigator.language) || 'en'; }
+  return /^zh\b/i.test(language) ? 'zh' : 'en';
+}
+function escapeOmniboxXml(value) {
+  return String(value ?? '').replace(/[<>&]/g, char => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[char]));
+}
+const OMNIBOX_COPY = {
+  en: {
+    start: 'Type keywords to search bookmarks',
+    needPermission: 'Bookmark access is required. Press Enter to open Bookmark Companion and allow it',
+    match: 'Press Enter to open the first match: {title}',
+    none: 'No matching bookmarks. Press Enter to open Bookmark Companion'
+  },
+  zh: {
+    start: '输入关键词搜索书签',
+    needPermission: '需要先允许访问书签。按回车打开 Bookmark Companion 去授权',
+    match: '按回车打开第一条匹配：{title}',
+    none: '没有匹配的书签。按回车打开 Bookmark Companion'
+  }
+};
+function omniboxText(key, values) {
+  let value = OMNIBOX_COPY[omniboxLanguage()][key];
+  if (values) for (const [name, replacement] of Object.entries(values)) value = value.replaceAll(`{${name}}`, replacement);
+  return escapeOmniboxXml(value);
+}
+function setOmniboxDefault(description) {
+  try { chrome.omnibox.setDefaultSuggestion({description}); } catch { /* Omnibox may be inactive. */ }
+}
+async function omniboxMatches(query) {
+  const {bookmarks,folders} = flattenBookmarks(await chrome.bookmarks.getTree());
+  const stored = await chrome.storage.local.get({metadata:{},protectionRules:{}});
+  const hidden = expandedRules(bookmarks,folders,stored.protectionRules,'noSearch');
+  return {
+    bookmarks, hidden,
+    matches: searchBookmarks(query, bookmarks.filter(item => !hidden.has(item.id)), stored.metadata, 5, true)
+  };
+}
+async function openExtensionPage() {
+  await chrome.tabs.create({url: chrome.runtime.getURL('index.html')});
+}
+chrome.omnibox.onInputStarted.addListener(() => {
+  setOmniboxDefault(omniboxText('start'));
+});
 chrome.omnibox.onInputChanged.addListener((text, suggest) => {
   (async () => {
-    if (!(await chrome.permissions.contains({permissions:['bookmarks']}))) return [];
-    const {bookmarks,folders} = flattenBookmarks(await chrome.bookmarks.getTree());
-    const stored = await chrome.storage.local.get({metadata:{},protectionRules:{}});
-    const hidden = expandedRules(bookmarks,folders,stored.protectionRules,'noSearch');
-    return searchBookmarks(text,bookmarks.filter(item=>!hidden.has(item.id)),stored.metadata,5,true).map(item=>({content:item.id,description:item.title.replace(/[<>&]/g, char=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[char]))}));
-  })().then(suggest).catch(()=>suggest([]));
+    if (!(await chrome.permissions.contains({permissions:['bookmarks']}))) {
+      setOmniboxDefault(omniboxText('needPermission'));
+      return [];
+    }
+    const {matches: results} = await omniboxMatches(text);
+    const first = results[0];
+    setOmniboxDefault(first ? omniboxText('match', {title: first.title}) : omniboxText('none'));
+    return results.map(item => ({content: item.id, description: escapeOmniboxXml(item.title)}));
+  })().then(suggest).catch(() => suggest([]));
 });
-chrome.omnibox.onInputEntered.addListener(async id => {
+chrome.omnibox.onInputEntered.addListener(async text => {
   try {
-    if (!(await chrome.permissions.contains({permissions:['bookmarks']}))) return;
-    const {bookmarks,folders} = flattenBookmarks(await chrome.bookmarks.getTree());
-    const {protectionRules} = await chrome.storage.local.get({protectionRules:{}});
-    if (expandedRules(bookmarks,folders,protectionRules,'noSearch').has(id)) return;
-    const bookmark = bookmarks.find(item=>item.id===id); const url = bookmarkUrl(bookmark?.url);
+    const granted = await chrome.permissions.contains({permissions:['bookmarks']});
+    if (!granted) {
+      await openExtensionPage();
+      return;
+    }
+    const {bookmarks, hidden, matches} = await omniboxMatches(text);
+    const selected = bookmarks.find(item => item.id === text);
+    if (selected) {
+      if (hidden.has(selected.id)) return;
+      const url = bookmarkUrl(selected.url);
+      if (url) await chrome.tabs.create({url});
+      return;
+    }
+    const first = matches[0];
+    const url = bookmarkUrl(first?.url);
     if (url) await chrome.tabs.create({url});
+    else await openExtensionPage();
   } catch { /* Bookmark may no longer exist. */ }
 });
 
