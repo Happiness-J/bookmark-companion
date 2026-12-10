@@ -68,6 +68,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
         throw new Error('unexpected request');
       };
       window.chrome = {
+        runtime:{getManifest:()=>({version:'9.9.9'})},
         permissions:{contains:async()=>granted,request:async()=>{ if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
         bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
@@ -289,12 +290,62 @@ function chromeMock(tree) {
     throw new Error('unexpected request');
   };
   window.chrome = {
+    runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async()=>granted,request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
   };
 }
+
+test('sidebar version comes from the extension manifest', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const emptyTree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[]}]}];
+    const open = async (setup) => {
+      const context = await browser.newContext({ locale:'en-US' });
+      if (setup) await context.addInitScript(setup);
+      await context.addInitScript(chromeMock, emptyTree);
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+      await page.waitForFunction(() => document.querySelector('#app-version'));
+      return { context, page, errors };
+    };
+    const shown = await open(() => { window.manifestVersion = '9.9.9'; });
+    try {
+      await shown.page.waitForFunction(() => document.querySelector('#app-version').textContent === 'v9.9.9' && document.querySelector('#app-version').hidden === false);
+      assert.deepEqual(shown.errors, []);
+    } finally {
+      await shown.context.close();
+    }
+    const hidden = await open(() => { window.manifestThrows = true; });
+    try {
+      await hidden.page.waitForFunction(() => document.querySelector('#app-version').textContent === '' && document.querySelector('#app-version').hidden === true);
+      assert.deepEqual(hidden.errors, []);
+    } finally {
+      await hidden.context.close();
+    }
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 
 test('empty bookmark tree renders an empty library without errors or network', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
   const { chromium } = playwright;

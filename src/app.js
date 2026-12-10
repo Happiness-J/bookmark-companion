@@ -1240,6 +1240,24 @@ $('#delete-inbox-template').addEventListener('click',async()=>{
   } catch { toast(t('inboxTemplateBuiltin')); }
 });
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.view)));
+function renderAppVersion() {
+  const node = $('#app-version');
+  if (!node) return;
+  let version = '';
+  try {
+    version = chrome.runtime?.getManifest?.()?.version || '';
+  } catch {
+    version = '';
+  }
+  if (!version) {
+    node.textContent = '';
+    node.hidden = true;
+    return;
+  }
+  node.textContent = `v${version}`;
+  node.hidden = false;
+}
+renderAppVersion();
 $('#language-toggle').addEventListener('click',()=>{language=language==='zh'?'en':'zh';chrome.storage.local.set({language});translate();});
 $('#toggle-search').addEventListener('click',()=>toggleSearch());
 $('#check-links').addEventListener('click',()=>checkLinks().catch(()=>{ $('#check-links').disabled=false; $('#stop-check').disabled=true; controller=null; toast(t('checkError')); }));
