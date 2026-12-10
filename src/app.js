@@ -118,6 +118,10 @@ async function updateScope({reset = true} = {}) {
   if (reset) { displayLimit = 50; folderLimit = 50; organizeLimit = 100; inboxLimit = 100; batchSelection.clear(); selectedDestinations.clear(); }
   const checkButton = $('#check-links');
   if (checkButton) checkButton.textContent = t('checkLinks', { scope: libraryScopeName() });
+  // A finish line belongs to the run that produced it. Leaving it up after
+  // the folder changes makes "looked at 5" sit next to an empty folder.
+  const progress = $('#check-progress');
+  if (progress && !controller) progress.textContent = '';
   render();
 }
 async function renderPermissionStatus() {

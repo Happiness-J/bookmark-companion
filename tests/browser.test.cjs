@@ -880,7 +880,9 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.equal(await page.locator('#check-links').textContent(), 'Check “All bookmarks”');
     await page.locator('#scope-select').selectOption('2');
     await page.waitForFunction(() => document.querySelector('#check-links').textContent === 'Check “Example folder”');
+    await page.evaluate(() => { document.querySelector('#check-progress').textContent = 'Check stopped. Looked at 5, skipped 3, could not check 0. No bookmarks were deleted.'; });
     await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => document.querySelector('#check-progress').textContent === '');
     await page.evaluate(() => { window.permissionRequests = []; window.permissionDecision = false; });
     await page.locator('#check-links').click();
     const dialog = page.locator('#health-confirm');
