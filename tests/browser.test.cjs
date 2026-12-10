@@ -69,7 +69,29 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
       };
       window.chrome = {
         runtime:{getManifest:()=>({version:'9.9.9'})},
-        permissions:{contains:async()=>granted,request:async()=>{ if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
+        permissions:{
+          contains:async query=>{
+            if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item));
+            return granted;
+          },
+          getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[])], origins:[...(window.testOrigins||[])] }),
+          request:async query=>{
+            window.testPermissionRequests = window.testPermissionRequests || [];
+            window.testPermissionRequests.push(query);
+            if (window.permissionDecision === false) return false;
+            if ((query?.permissions||[]).includes('bookmarks')) granted=true;
+            window.testPermissions = [...new Set([...(window.testPermissions||[]), ...(query?.permissions||[])])];
+            window.testOrigins = [...new Set([...(window.testOrigins||[]), ...(query?.origins||[])])];
+            return true;
+          },
+          remove:async query=>{
+            if (!query?.permissions || query.permissions.includes('bookmarks')) {
+              granted=false;
+              window.testPermissions=(window.testPermissions||[]).filter(item=>item!=='bookmarks');
+            }
+            return true;
+          }
+        },
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
         bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
         scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
@@ -175,9 +197,24 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#activity-list button').first().click();
     await page.waitForFunction(()=>window.testTree[0].children[0].children[1].children.some(item=>item.id==='c'));
     await page.locator('[data-view="settings"]').click();
-    page.once('dialog', dialog => dialog.accept());
     await page.locator('#toggle-search').click();
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /query parameters/);
+    assert.match(await page.locator('#action-confirm').innerText(), /this device/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    assert.equal(await page.locator('#toggle-search').textContent(), 'Enable search reminders');
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#toggle-search').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    assert.equal(await page.locator('#toggle-search').textContent(), 'Enable search reminders');
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#toggle-search').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(()=>document.querySelector('#toggle-search').textContent.includes('turn off'));
+    assert.match(await page.locator('#permission-status').innerText(), /Bookmarks: allowed/);
+    assert.match(await page.locator('#permission-status').innerText(), /Search pages: Google, Bing/);
+    assert.match(await page.locator('#permission-status').innerText(), /Search-page reminders: on/);
     await page.locator('[data-view="organize"]').click();
     const again = page.locator('#organize-list .bookmark-row').filter({hasText:'Tutorial'});
     await again.waitFor();

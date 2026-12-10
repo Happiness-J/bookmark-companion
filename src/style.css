@@ -9,3 +9,6 @@
 .confirm-details dt{font-size:10px;font-weight:750;letter-spacing:.06em;color:#8fa095}
 .confirm-details dd{margin:2px 0 0;font-size:13px;line-height:1.5;color:#2d4036;overflow-wrap:anywhere;max-height:9.5em;overflow:auto}
 .workspace-pending{opacity:.45;pointer-events:none}.bookmark-row.just-confirmed{background:#f4f8ef}.tag.just-now{margin-left:8px}.duplicates-how{padding:12px 17px 0}
+
+.permission-line{display:block}
+#permission-status{display:grid;gap:4px}

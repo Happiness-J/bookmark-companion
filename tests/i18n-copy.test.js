@@ -116,3 +116,21 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.en.duplicateGroupCount.includes('{total}'), true);
   assert.equal(strings.zh.libraryMatchFolder, '目录');
 });
+
+test('search reminder and revoke copy name what the page can read', () => {
+  for (const lang of ['en', 'zh']) {
+    assert.equal(strings[lang].confirmSearch.includes('Google and Bing'), false);
+    assert.equal(strings[lang].confirmRevoke.includes('\\n'), false);
+  }
+  assert.equal(strings.en.confirmSearch.includes('query parameters'), true);
+  assert.equal(strings.en.confirmSearch.includes('this device'), true);
+  assert.equal(strings.zh.confirmSearch.includes('查询参数'), true);
+  assert.equal(strings.zh.confirmSearch.includes('这台电脑'), true);
+  assert.equal(strings.en.confirmRevoke.includes('Search-page reminders turn off'), true);
+  assert.equal(strings.zh.confirmRevoke.includes('搜索页提醒会一起关掉'), true);
+  assert.equal(strings.en.revoked.includes('Allow bookmark access'), true);
+  assert.equal(strings.zh.revoked.includes('允许访问书签'), true);
+  assert.equal(html.includes('data-i18n="searchPrivacy"'), true);
+  assert.equal(strings.en.permissionBookmarksOn, 'Bookmarks: allowed');
+  assert.equal(strings.zh.permissionSearchOff, '搜索页：未允许');
+});
