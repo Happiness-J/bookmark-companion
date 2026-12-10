@@ -108,5 +108,11 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.zh.noActivity.includes('还没有确认过的操作'), true);
   assert.equal(strings.en.noActivity.includes('Nothing confirmed yet'), true);
   assert.equal(strings.zh.confirmHealth.includes('不会删除书签'), true);
+  assert.equal(strings.zh.confirmHealth.includes('{count}'), true);
   assert.equal(strings.en.confirmHealth.includes('Nothing is deleted'), true);
+  assert.equal(strings.en.confirmHealth.includes('{scope}'), true);
+  assert.equal(strings.en.clearSuggestions, 'Clear selection');
+  assert.equal(strings.zh.clearSuggestions, '清空选择');
+  assert.equal(strings.en.duplicateGroupCount.includes('{total}'), true);
+  assert.equal(strings.zh.libraryMatchFolder, '目录');
 });

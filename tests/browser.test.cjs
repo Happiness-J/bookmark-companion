@@ -120,6 +120,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
     assert.equal(await page.evaluate(()=>window.testRequests.length),0);
     await page.locator('#search-input').fill('Test B');
+    await page.locator('#library-list .bookmark-why', {hasText:'Matched folder'}).first().waitFor();
     await page.locator('#library-list').getByRole('button',{name:'Open folder'}).first().waitFor();
     await page.locator('#library-list').getByRole('button',{name:'Open folder'}).first().click();
     assert.equal(await page.locator('#scope-select').inputValue(),'3');
@@ -200,6 +201,11 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await reverse.getByRole('button', { name: 'Change folder' }).click();
     await reverse.locator('select').selectOption('2');
     await reverse.locator('input[type="checkbox"]').check();
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected');
+    await page.locator('#clear-suggestions').click();
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 1 selected');
+    await page.locator('#select-suggestions').click();
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected');
     assert.equal(await page.locator('#apply-suggestions').textContent(), 'Confirm and move selected');
     await page.locator('#apply-suggestions').click();
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
@@ -907,7 +913,8 @@ test('link check asks on the confirm click and stays put when site access is dec
     await page.locator('#check-links').click();
     await dialog.waitFor();
     const copy = await dialog.innerText();
-    assert.match(copy, /Check links in this folder/);
+    assert.match(copy, /Check links in “Bookmarks bar”/);
+    assert.match(copy, /This pass will look at 1 bookmarks/);
     assert.match(copy, /Nothing is deleted/);
     assert.equal(await page.evaluate(() => window.permissionRequests.length), 0);
     await dialog.getByRole('button', { name: 'Not now' }).click();
