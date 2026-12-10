@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bookmark Companion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt5NBSHhAq4VxrjCKoA4sj+xR6Fo2VanOa1u24wLZFicZmj6SyZvBTofCPJ9YMKzSdZoVKJv8uSeanGk+4DPVeyis7DJA9AT4iAnUmsWvvGA/Z61uS8IWHPQssCe5+tD282lvQJMNrs8CK1Ge9GVmDq7+JVWowGgzySbmJ7iSNVLffJo0kxXXWuCXnyt1EvFJp7ED/dlNFnbzXIVHUPeJ3JlPAGxYpS8AM1uhqNbP9s4yQWEMSapPcxMCRyFVRgemiPC+IOdCmyTYaDpoNAhUllwJ/nMeVWdbgx5D76VmVP+c0GPfS2k0jQyhA9q6VxIV8+7PnFbEeqHZlApYnO8C2QIDAQAB",
   "description": "Understand and safely organize your Chrome bookmarks, and rediscover them while searching.",
   "minimum_chrome_version": "116",
