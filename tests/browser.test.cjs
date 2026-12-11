@@ -93,7 +93,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
           }
         },
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
-        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'restored-'+Math.random().toString(16).slice(2),title:props.title,url:props.url,parentId:props.parentId,index:props.index ?? (parent.children||[]).length};parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
         scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
       };
     });
@@ -344,7 +344,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async()=>granted,request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'restored-'+Math.random().toString(16).slice(2),title:props.title,url:props.url,parentId:props.parentId,index:props.index ?? (parent.children||[]).length};parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>[],registerContentScripts:async()=>{},unregisterContentScripts:async()=>{}}
   };
 }
@@ -466,14 +466,6 @@ test('duplicates explain why they match and activity says if undo is possible', 
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
-    await page.locator('[data-view="duplicates"]').click();
-    await page.getByText('Possible duplicate', {exact:false}).first().waitFor();
-    const dup = await page.locator('#duplicates-list').textContent();
-    assert.match(dup, /Possible duplicate · 2/);
-    assert.match(dup, /tracking tags/);
-    assert.match(dup, /Nothing is merged or removed/);
-    assert.match(dup, /Bookmark manager/);
-    assert.match(dup, /Nothing is deleted for you/);
     await page.locator('[data-view="health"]').click();
     await page.evaluate(() => {
       window.testData.checks = { a: { status:'online', httpStatus:200, checkedAt:1, checked:[{status:'online', httpStatus:200, checkedAt:1}], lastSuccessAt:1, consecutiveFailures:0, reviewFlaggedAt:null } };
@@ -485,11 +477,43 @@ test('duplicates explain why they match and activity says if undo is possible', 
     assert.match(health, /only a hint/);
     assert.match(health, /bookmark stays/);
     assert.equal(health.includes('Old notes'), false);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.getByText('Possible duplicate', {exact:false}).first().waitFor();
+    const dup = await page.locator('#duplicates-list').textContent();
+    assert.match(dup, /Possible duplicate · 2/);
+    assert.match(dup, /tracking tags/);
+    assert.match(dup, /Nothing is merged/);
+    assert.match(dup, /Nothing is removed until you confirm/);
+    assert.match(dup, /Showing 1 of 1 groups/);
+    const group = page.locator('.duplicate-group');
+    await group.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await group.getByRole('button', { name: 'Remove the other 1' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.textContent();
+    assert.match(confirmText, /Docs again/);
+    assert.match(confirmText, /Keep/);
+    assert.match(confirmText, /Remove/);
+    assert.match(confirmText, /Notes/);
+    await confirm.getByRole('button', { name: 'Not now' }).click();
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.map(item => item.id).join(',')), 'a,b');
+    await group.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.length === 1);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children[0].id), 'b');
     await page.locator('[data-view="activity"]').click();
+    const removedRow = page.locator('#activity-list .bookmark-row').first();
+    await removedRow.waitFor();
+    assert.match(await removedRow.textContent(), /Removed “Docs”/);
+    assert.match(await removedRow.textContent(), /Removed from Bookmarks bar \/ Notes/);
+    await removedRow.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.some(item => item.title === 'Docs' && item.index === 0));
+    assert.match(await page.locator('#toast').textContent(), /Restored/);
     const log = await page.locator('#activity-list').textContent();
     assert.match(log, /Moved “Docs”/);
     assert.match(log, /From Notes to Notes/);
     assert.match(log, /You can undo this/);
+    assert.match(log, /Already restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
   } finally {

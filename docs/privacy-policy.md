@@ -16,7 +16,7 @@
 
 ### 书签权限可选
 
-安装后不会自动读取书签。只有你在欢迎页或设置里允许之后，扩展才申请 `bookmarks`。Chrome 把读取和修改放在同一项权限里；扩展在你逐项确认之前不会移动、改名或删除书签。撤销这项权限不会删除书签，但会关掉搜索页提醒。
+安装后不会自动读取书签。只有你在欢迎页或设置里允许之后，扩展才申请 `bookmarks`。Chrome 把读取和修改放在同一项权限里；扩展在你逐项确认之前不会移动、改名或删除书签。重复项里删掉其余的，也要先在确认层看到标题和原位置。撤销这项权限不会删除书签，但会关掉搜索页提醒。
 
 ### AI 可选，密钥不落盘
 
@@ -54,7 +54,7 @@ Export happens only when you click it. “Export extension data” downloads a J
 
 ### Bookmark access is optional
 
-Nothing reads your bookmarks until you allow it from the welcome screen or Settings. Chrome’s `bookmarks` permission covers both reading and changing. The extension does not move, rename, or delete a bookmark until you confirm that action. Revoking bookmark access does not delete bookmarks. It does turn search-page reminders off.
+Nothing reads your bookmarks until you allow it from the welcome screen or Settings. Chrome’s `bookmarks` permission covers both reading and changing. The extension does not move, rename, or delete a bookmark until you confirm that action. Removing extra duplicates also waits until the confirmation lists each title and its original folder. Revoking bookmark access does not delete bookmarks. It does turn search-page reminders off.
 
 ### AI is optional, and the key is not saved
 

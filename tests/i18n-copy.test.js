@@ -86,10 +86,10 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.checkLinks, 'Check “{scope}”');
   assert.equal(strings.zh.checkLinks, '检查「{scope}」');
   assert.equal(html.includes('data-i18n="checkLinks"'), false);
-  assert.equal(strings.en.duplicatesHow.includes('Bookmark manager'), true);
-  assert.equal(strings.en.duplicatesHow.includes('Nothing is deleted'), true);
-  assert.equal(strings.zh.duplicatesHow.includes('书签管理器'), true);
-  assert.equal(strings.zh.duplicatesHow.includes('不会自动删除'), true);
+  assert.equal(strings.en.duplicatesHow.includes('Nothing is removed until you confirm'), true);
+  assert.equal(strings.zh.duplicatesHow.includes('不确认就不会删除'), true);
+  assert.equal(strings.en.duplicateRemoveTitle.includes('did not keep'), true);
+  assert.equal(strings.zh.duplicateKept, '留下');
   assert.equal(strings.en.justNow, 'Just now');
   assert.equal(strings.zh.justNow, '刚刚');
 });
@@ -103,8 +103,9 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(html.includes('data-i18n="healthSubtitle">' + strings.en.healthSubtitle), true);
   assert.equal(html.includes('data-i18n="duplicatesText">' + strings.en.duplicatesText), true);
   assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
-  assert.equal(strings.zh.duplicatesText.includes('不会自动删除'), true);
-  assert.equal(strings.en.activitySubtitle.includes('whether it can be undone'), true);
+  assert.equal(strings.zh.duplicatesText.includes('不确认就不会删除'), true);
+  assert.equal(strings.en.activitySubtitle.includes('a move or a removal'), true);
+  assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
   assert.equal(strings.zh.noActivity.includes('还没有确认过的操作'), true);
   assert.equal(strings.en.noActivity.includes('Nothing confirmed yet'), true);
   assert.equal(strings.zh.confirmHealth.includes('不会删除书签'), true);
