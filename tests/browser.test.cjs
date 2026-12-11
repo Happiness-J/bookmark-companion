@@ -246,6 +246,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(await page.locator('#apply-suggestions').textContent(), 'Confirm and move selected');
     await page.locator('#apply-suggestions').click();
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 0 selected');
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a'));
     await page.waitForFunction(()=>window.testData.history?.some(item=>item.bookmarkId==='a' && item.state==='applied'));
     await page.locator('[data-view="activity"]').click();
@@ -857,6 +858,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
     await page.locator('[data-view="settings"]').click();
+    assert.equal(await page.locator('#export-bookmarks').textContent(), 'Export bookmarks (HTML)');
     const download = await Promise.all([
       page.waitForEvent('download'),
       page.locator('#export-bookmarks').click(),
@@ -877,6 +879,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
     assert.equal(exported.includes('>Test B</H3>'), true);
     await page.locator('#scope-select').selectOption('2');
     await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '2');
+    await page.waitForFunction(() => document.querySelector('#export-bookmarks').textContent === 'Export “Test A” (HTML)');
     const scopedDownload = await Promise.all([
       page.waitForEvent('download'),
       page.locator('#export-bookmarks').click(),
