@@ -307,7 +307,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 2);
     await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'process-failed'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
     await page.locator('#refresh-button').click();
-    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('did not finish') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
+    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('did not finish') && document.querySelector('#analysis-failures').textContent.includes('No bookmarks were changed') && document.querySelector('#analysis-failures').textContent.includes('Retry failures') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
     assert.deepEqual(errors,[]);
     await context.close();
   } finally {
@@ -1169,6 +1169,76 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
     assert.equal(await page.locator('#engine-bing').isChecked(), true);
     assert.equal(await page.locator('#engine-ddg').isChecked(), false);
     assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+
+test('analysis scope names the first 20 and a failed reply says bookmarks stay', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const children = [];
+    for (let index = 1; index <= 21; index += 1) children.push({ id:'s'+index, title:'Scope '+index, url:'https://scope.example.test/'+index, parentId:'4', index:index-1 });
+    await context.addInitScript(chromeMock, [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'4',title:'Scope folder',parentId:'1',children}
+    ]}]}]);
+    const page = await context.newPage();
+    const dialogs = [];
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); if (dialogs.length === 1) return dialog.dismiss(); return dialog.accept(); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state:'visible' });
+    await page.locator('#scope-select').selectOption('4');
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '21');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#run-ai').textContent(), 'Analyze the first 20 in scope');
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(300);
+    assert.match(dialogs.at(-1) || '', /first 20/);
+    assert.match(dialogs.at(-1) || '', /This scope has 21/);
+    assert.match(dialogs.at(-1) || '', /not sent this time/);
+    assert.equal((dialogs.at(-1).match(/• Scope /g) || []).length, 20);
+    assert.match(dialogs.at(-1), /The other 1 stay unsent/);
+    await page.evaluate(() => {
+      window.fetch = async () => new Response(JSON.stringify({ choices:[{ message:{ content:'not-json' } }] }), { status:200, headers:{ 'content-type':'application/json' } });
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-list').getByRole('button', { name:'Analyze with AI' }).first().click();
+    assert.equal(await page.locator('#run-ai').textContent(), 'Analyze selected bookmark');
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(300);
+    const single = dialogs.at(-1) || '';
+    assert.match(single, /Only this one bookmark/);
+    assert.doesNotMatch(single, /first 20/);
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('not usable'));
+    const statusNow = await page.locator('#ai-status').textContent();
+    const failed = await page.locator('#ai-status').textContent();
+    assert.match(failed, /no bookmarks were changed/i);
+    assert.match(failed, /Try again/);
+    assert.equal(await page.evaluate(() => Object.keys(window.testData.metadata || {}).length), 0);
     await context.close();
   } finally {
     if (browser) await browser.close();

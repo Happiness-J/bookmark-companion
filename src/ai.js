@@ -158,11 +158,16 @@ function parseResult(text, ids, folderIds, apiKey) {
         (apiKey && item.summary.includes(apiKey)) ||
         !Array.isArray(item.tags) || item.tags.length > 8 ||
         item.tags.some((tag) => typeof tag !== 'string' || !tag.trim() || tag.length > 40 ||
-          (apiKey && tag.includes(apiKey))) ||
-        !(item.suggestedFolderId === null ||
-          (typeof item.suggestedFolderId === 'string' && folderIds.has(item.suggestedFolderId)))) {
+          (apiKey && tag.includes(apiKey)))) {
       throw new Error('AI 响应包含无效数据');
     }
+    if (!(item.suggestedFolderId === null ||
+        (typeof item.suggestedFolderId === 'string' && folderIds.has(item.suggestedFolderId)))) {
+      const error = new Error('AI 响应包含无效数据');
+      error.code = 'missing-folder';
+      throw error;
+    }
+
     seen.add(item.id);
     const summary = item.summary.trim();
     return {

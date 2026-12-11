@@ -144,3 +144,17 @@ test('restore view defaults names what comes back and what stays', () => {
   assert.equal(strings.en.restoredDefaults.includes('not changed'), true);
   assert.equal(html.includes('id="restore-defaults"'), true);
 });
+
+test('analysis failure copy says what happened and that bookmarks stay', () => {
+  for (const key of ['aiFailTimeout', 'aiFailHttp', 'aiFailFormat', 'aiFailEmpty', 'aiFailFolder', 'aiFailNetwork']) {
+    assert.equal(strings.en[key].includes('No bookmarks were changed') || strings.en[key].includes('no bookmarks were changed'), true);
+    assert.equal(strings.zh[key].includes('书签没有改动'), true);
+    assert.equal(strings.en[key].toLowerCase().includes('try again'), true);
+    assert.equal(strings.zh[key].includes('再试一次') || strings.zh[key].includes('后再试'), true);
+  }
+  assert.equal(strings.en.aiFailTimeout.includes('too long'), true);
+  assert.equal(strings.zh.aiFailHttp.includes('错误'), true);
+  assert.equal(strings.en.aiFailFolder.includes('not in this library'), true);
+  assert.equal(strings.zh.aiFailEmpty.includes('没有建议'), true);
+});
+
