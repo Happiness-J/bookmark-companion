@@ -125,7 +125,16 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.zh.clearSuggestions, '清空选择');
   assert.equal(strings.en.duplicateGroupCount.includes('{total}'), true);
   assert.equal(strings.zh.libraryMatchFolder, '目录');
+  assert.match(strings.en.warningLarge, /first 500/);
+  assert.match(strings.zh.warningLarge, /前 500 条/);
+  assert.match(strings.en.warningLarge, /not opened/);
+  assert.match(strings.zh.healthKept, /重新打开/);
+  assert.equal(strings.en.healthRetry, 'Try this one again');
+  assert.equal(strings.zh.healthRemove, '删除书签');
+  assert.match(strings.en.healthRemoveBody, /never deletes/);
+  assert.match(strings.zh.healthRemoveBody, /不会删除书签/);
 });
+
 
 test('search reminder and revoke copy name what the page can read', () => {
   for (const lang of ['en', 'zh']) {

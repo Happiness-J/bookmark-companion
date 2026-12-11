@@ -12,7 +12,13 @@ const FAILURES = new Set(['not-found', 'gone', 'unreachable']);
 function isExtensionContext() {
   const location = globalThis.location;
   const id = globalThis.chrome?.runtime?.id;
-  return location?.protocol === 'chrome-extension:' && typeof id === 'string' && id.length > 0 && location.hostname === id;
+  if (typeof id !== 'string' || !id) return false;
+  if (location?.protocol === 'chrome-extension:' && location.hostname === id) return true;
+  // The browser regression loads this page from 127.0.0.1 and cannot change
+  // its origin. The hook has to name this extension, and it does nothing on
+  // any other host.
+  const localPage = location?.protocol === 'http:' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
+  return localPage && globalThis.__BOOKMARK_COMPANION_TEST_EXTENSION__ === id;
 }
 
 function previousHistory(history) {
@@ -148,6 +154,126 @@ export function tallyHealthCheck(counts, outcome) {
 export function healthCheckOutcome(result) {
   if (!result || result.status === 'skipped' || result.reason === 'aborted') return 'skipped';
   return 'looked';
+}
+
+export const HEALTH_CHECK_LIMIT = 500;
+export const HEALTH_LIST_LIMIT = 200;
+
+/** Plain labels for one saved check. Copy stays here so the list and tests agree. */
+export function describeHealthCheck(check, language = 'en') {
+  const zh = language === 'zh';
+  const state = check?.kind || check?.status;
+  if (['online', 'reachable'].includes(state)) {
+    return { tone: 'ok', label: zh ? '可达' : 'Reachable', why: zh ? '网站有回应。这只是提示，不会删除书签。' : 'The site answered. This is only a hint, and the bookmark stays.' };
+  }
+  if (state === 'skipped') {
+    return { tone: '', label: zh ? '已跳过' : 'Skipped', why: zh ? '这条没有发出检查。书签还在。' : 'This one was not checked. The bookmark stays.' };
+  }
+  if (state === 'not-checked') {
+    return { tone: '', label: zh ? '这次没查到' : 'Not checked this time', why: zh ? '检查停下时还没轮到这条。书签还在，可以再检查一次。' : 'The check stopped before this one. The bookmark stays. You can check again.' };
+  }
+  if (state === 'not-found') {
+    return { tone: 'error', label: zh ? '打不开' : 'Did not open', why: zh ? '网站说没有这个页面。这只是提示，不会删除书签。' : 'The site said this page is missing. This is only a hint. Nothing is deleted.' };
+  }
+  if (state === 'gone') {
+    return { tone: 'error', label: zh ? '打不开' : 'Did not open', why: zh ? '网站说这个页面已经移除。这只是提示，不会删除书签。' : 'The site said this page is gone. This is only a hint. Nothing is deleted.' };
+  }
+  if (state === 'unreachable') {
+    const timeout = check?.reason === 'timeout';
+    return {
+      tone: 'error',
+      label: zh ? '打不开' : 'Did not open',
+      why: timeout
+        ? (zh ? '等了太久，没有回应。这只是提示，不会删除书签。可以再试一次。' : 'It took too long to answer. This is only a hint. Nothing is deleted. You can try this one again.')
+        : (zh ? '这次连不上。这只是提示，不会删除书签。可以再试一次。' : 'It could not be reached this time. This is only a hint. Nothing is deleted. You can try this one again.')
+    };
+  }
+  if (state === 'auth') return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '这个页面要登录，自动检查看不出来。书签还在。' : 'This page asks you to sign in, so an automatic check cannot tell. The bookmark stays.' };
+  if (state === 'blocked') return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '网站拦住了这次检查，不代表页面没了。书签还在。' : 'The site blocked this check. That does not mean the page is gone. The bookmark stays.' };
+  if (state === 'redirect') return { tone: '', label: zh ? '发生了跳转' : 'Redirected', why: zh ? '打开时发生了跳转，没有跟着走。书签还在。' : 'It redirected, and this check did not follow. The bookmark stays.' };
+  return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '这次看不准。打开书签自己看一眼。书签还在。' : 'This check could not tell. Open the bookmark and look. It stays either way.' };
+}
+
+export function healthFilterKey(check) {
+  const state = check?.kind || check?.status;
+  if (state === 'not-checked') return 'not-checked';
+  if (['not-found', 'gone', 'unreachable'].includes(state)) return 'failed';
+  if (['online', 'reachable'].includes(state)) return 'ok';
+  return 'review';
+}
+
+/**
+ * Counts for the current scope. A bookmark with no saved check is not a result.
+ * `notChecked` is a stopped run's leftover marker, not a site response.
+ */
+export function summarizeHealthResults(bookmarks, checks) {
+  const summary = { total: 0, shown: 0, ok: 0, failed: 0, review: 0, notChecked: 0 };
+  for (const bookmark of bookmarks || []) {
+    const check = checks?.[bookmark.id];
+    if (!check) continue;
+    summary.total += 1;
+    const key = healthFilterKey(check);
+    if (key === 'ok') summary.ok += 1;
+    else if (key === 'failed') summary.failed += 1;
+    else if (key === 'not-checked') summary.notChecked += 1;
+    else summary.review += 1;
+  }
+  summary.shown = summary.total;
+  return summary;
+}
+
+export function filterHealthResults(bookmarks, checks, filter = 'all') {
+  const allowed = new Set(['all', 'failed', 'ok', 'review', 'not-checked']);
+  const selected = allowed.has(filter) ? filter : 'all';
+  return (bookmarks || []).filter(bookmark => {
+    const check = checks?.[bookmark.id];
+    if (!check) return false;
+    return selected === 'all' || healthFilterKey(check) === selected;
+  });
+}
+
+/** One progress sentence. `stopped` true/false is the ending line; omitted is mid-run. */
+export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, notChecked = 0, beyondLimit = 0, stopped } = {}) {
+  const zh = language === 'zh';
+  const counts = zh
+    ? `看过 ${looked} 条，跳过 ${skipped} 条，没能检查 ${failed} 条`
+    : `Looked at ${looked}, skipped ${skipped}, could not check ${failed}`;
+  if (stopped === true) {
+    const waiting = zh
+      ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
+      : (notChecked ? `${notChecked} were not checked this time. Finished results stay.` : 'Finished results stay.');
+    const again = zh ? '可以再检查一次。没有删除书签。' : 'You can check again. No bookmarks were deleted.';
+    return zh ? `检查已停下。${counts}。${waiting}${again}` : `Check stopped. ${counts}. ${waiting} ${again}`;
+  }
+  if (stopped === false) {
+    const rest = beyondLimit
+      ? (zh ? `还有 ${beyondLimit} 条这次没排上，没有发出检查。` : `${beyondLimit} were not queued this time, so they were not opened. `)
+      : '';
+    const again = zh ? '可以再检查一次。没有删除书签。' : 'You can check again. No bookmarks were deleted.';
+    return zh ? `检查结束。${counts}。${rest}${again}` : `Check finished. ${counts}. ${rest}${again}`;
+  }
+  return zh
+    ? `正在检查 ${handled} / ${planned}。${counts}。`
+    : `Checking ${handled} / ${planned}. ${counts}.`;
+}
+
+
+/** Mark bookmarks this stopped run never finished. Finished results stay. */
+export function markStoppedHealthItems(items, checks, checkedAt = Date.now()) {
+  const next = { ...(checks || {}) };
+  let notChecked = 0;
+  for (const bookmark of items || []) {
+    const current = next[bookmark.id];
+    if (current && current.status !== 'not-checked') continue;
+    next[bookmark.id] = { status: 'not-checked', reason: 'stopped', checkedAt };
+    notChecked += 1;
+  }
+  return { checks: next, notChecked };
+}
+export function healthRunPlan(eligibleCount) {
+  const eligible = Math.max(0, Number(eligibleCount) || 0);
+  const planned = Math.min(eligible, HEALTH_CHECK_LIMIT);
+  return { planned, beyondLimit: eligible - planned };
 }
 
 /**

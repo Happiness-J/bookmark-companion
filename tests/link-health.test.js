@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthProgressLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -410,4 +410,64 @@ test('finish line counts a skipped bookmark once, and not as looked', () => {
   const stopped = tallyHealthCheck(tallyHealthCheck(emptyHealthCounts(), 'looked'), 'skipped');
   assert.deepEqual(stopped, { looked: 1, skipped: 1, failed: 0 });
   assert.notEqual(stopped.looked, 2);
+});
+
+test('a stopped run keeps finished results and names what was not checked', () => {
+  const bookmarks = [
+    { id: 'ok' },
+    { id: 'slow' },
+    { id: 'wait' },
+    { id: 'old' }
+  ];
+  const checks = {
+    ok: { status: 'online', httpStatus: 200 },
+    slow: { status: 'unreachable', reason: 'timeout' },
+    wait: { status: 'not-checked', reason: 'stopped' },
+    old: { status: 'redirect' }
+  };
+  const summary = summarizeHealthResults(bookmarks, checks);
+  assert.deepEqual(summary, { total: 4, shown: 4, ok: 1, failed: 1, review: 1, notChecked: 1 });
+  assert.deepEqual(filterHealthResults(bookmarks, checks, 'failed').map(item => item.id), ['slow']);
+  assert.deepEqual(filterHealthResults(bookmarks, checks, 'not-checked').map(item => item.id), ['wait']);
+  assert.equal(filterHealthResults(bookmarks, checks, 'all').length, summary.total);
+  const timeout = describeHealthCheck(checks.slow, 'zh');
+  assert.equal(timeout.label, '打不开');
+  assert.match(timeout.why, /等了太久/);
+  assert.match(timeout.why, /再试一次/);
+  assert.match(describeHealthCheck(checks.wait, 'en').why, /stopped before this one/);
+  const plan = healthRunPlan(HEALTH_CHECK_LIMIT + 40);
+  assert.equal(plan.planned, HEALTH_CHECK_LIMIT);
+  assert.equal(plan.beyondLimit, 40);
+  const line = healthProgressLine({ language: 'zh', handled: 2, planned: 4, looked: 1, skipped: 0, failed: 1, notChecked: 2, stopped: true });
+  assert.match(line, /检查已停下/);
+  assert.match(line, /还有 2 条这次没查到/);
+  assert.match(line, /没有删除书签/);
+  assert.match(healthProgressLine({ language: 'en', looked: 500, skipped: 0, failed: 0, beyondLimit: 40, stopped: false }), /not queued/);
+});
+
+test('stopping marks only the bookmarks that have no finished result', () => {
+  const items = [{ id:'ok' }, { id:'slow' }, { id:'later' }];
+  const marked = markStoppedHealthItems(items, { ok:{ status:'online' } }, 5);
+  assert.equal(marked.notChecked, 2);
+  assert.equal(marked.checks.ok.status, 'online');
+  assert.equal(marked.checks.slow.status, 'not-checked');
+  assert.equal(marked.checks.later.reason, 'stopped');
+  assert.equal(marked.checks.slow.checkedAt, 5);
+});
+
+test('a local test hook does not let a public page send a check', async t => {
+  setGlobal(t, 'location', { protocol: 'https:', hostname: 'example.com' });
+  setGlobal(t, 'chrome', extensionChrome);
+  setGlobal(t, '__BOOKMARK_COMPANION_TEST_EXTENSION__', 'testextension');
+  setGlobal(t, 'fetch', () => { throw new Error('fetch must not be called'); });
+  const result = await checkLink({ url: 'https://example.com/' });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.reason, 'untrusted-context');
+});
+
+test('a redirect says it redirected instead of looking uncertain', () => {
+  const plain = describeHealthCheck({ status: 'redirect' }, 'zh');
+  assert.equal(plain.label, '发生了跳转');
+  assert.match(plain.why, /没有跟着走/);
+  assert.equal(describeHealthCheck({ status: 'uncertain' }, 'zh').label, '待复查');
 });

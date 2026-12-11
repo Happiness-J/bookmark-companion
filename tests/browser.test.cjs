@@ -1272,3 +1272,112 @@ test('analysis scope names the first 20 and a failed reply says bookmarks stay',
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('link check keeps finished rows when stopped and asks before removing one', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'en-US' });
+    const children = [
+      { id:'ok', title:'Reachable page', url:'https://ok.example.com/page', parentId:'1', index:0 },
+      { id:'slow', title:'Slow page', url:'https://slow.example.com/page', parentId:'1', index:1 },
+      { id:'later', title:'Later page', url:'https://later.example.com/page', parentId:'1', index:2 }
+    ];
+    await context.addInitScript(chromeMock, [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children}]}]);
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.includes('slow.example.com')) return new Promise(() => {});
+        if (href.includes('ok.example.com')) return new Response('', { status:200, headers:{ 'content-type':'text/plain' } });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        return new Response('', { status:404 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state:'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /This pass will look at 3 bookmarks/);
+    await dialog.getByRole('button', { name:'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Checking 1 / 3'));
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check stopped'));
+    const stopped = await page.locator('#health-list').innerText();
+    assert.match(stopped, /Reachable/);
+    assert.match(stopped, /Not checked this time/);
+    assert.match(await page.locator('#check-progress').textContent(), /were not checked this time/);
+    assert.match(await page.locator('#check-progress').textContent(), /No bookmarks were deleted/);
+    assert.equal(await page.locator('#check-links').isDisabled(), false);
+    const saved = await page.evaluate(() => window.testData.checks);
+    assert.equal(saved.ok.status, 'online');
+    assert.equal(saved.slow.status, 'not-checked');
+    assert.equal(saved.later.status, 'not-checked');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('[data-view="health"]').click();
+    await page.waitForFunction(() => document.querySelector('#health-list').innerText.includes('Not checked this time'));
+    assert.match(await page.locator('#health-list').innerText(), /Reachable page/);
+    assert.match(await page.locator('#health-list').innerText(), /stay on this device/);
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name:'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Checking 1 / 3'));
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check stopped'));
+    await page.evaluate(() => {
+      const node = window.testTree[0].children[0];
+      node.children.push({ id:'missing', title:'Missing page', url:'https://missing.example.com/gone', parentId:'1', index:3 });
+      window.testData.checks.missing = { status:'not-found', httpStatus:404, checkedAt:1, checked:[{ status:'not-found', httpStatus:404, checkedAt:1 }] };
+    });
+    await page.locator('#refresh-button, [data-i18n="refresh"]').click();
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name:'Did not open' }).click();
+    const failedOnly = await page.locator('#health-list').innerText();
+    assert.match(failedOnly, /Missing page/);
+    assert.doesNotMatch(failedOnly, /Reachable page/);
+    assert.match(failedOnly, /Showing 1 \/ 4 results/);
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.getByRole('button', { name:'Remove bookmark' }).click();
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /Remove this bookmark/);
+    assert.match(await page.locator('#action-confirm').innerText(), /never deletes/);
+    await page.locator('#action-confirm').getByRole('button', { name:'Not now' }).click();
+    assert.match(await page.locator('#toast').textContent(), /Nothing was changed/);
+    await page.getByRole('button', { name:'Remove bookmark' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed'));
+    const after = await page.evaluate(() => ({
+      stillThere: JSON.stringify(window.testTree).includes('missing.example.com'),
+      check: window.testData.checks.missing || null,
+      removed: (window.testData.history || []).some(item => item.action === 'remove' && item.title === 'Missing page')
+    }));
+    assert.equal(after.stillThere, false);
+    assert.equal(after.check, null);
+    assert.equal(after.removed, true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
