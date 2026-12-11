@@ -1514,3 +1514,74 @@ test('large duplicate lists say what is hidden and undo the newest removal first
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('skipping a folder suggestion says it stays put and hides that row', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const notes = [];
+    for (let i = 1; i <= 5; i++) notes.push({ id: `n${i}`, title: `Note ${i}`, url: `https://notes.example/item/${i}`, parentId: '2', index: i - 1 });
+    const loose = [
+      { id: 's1', title: 'Skip me', url: 'https://notes.example/loose/1', parentId: '3', index: 0 },
+      { id: 's2', title: 'Move me', url: 'https://notes.example/loose/2', parentId: '3', index: 1 },
+    ];
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Notes', parentId: '1', children: notes },
+      { id: '3', title: 'Inbox', parentId: '1', children: loose },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Skip me').waitFor();
+    const before = await page.locator('#organize-list').innerText();
+    assert.match(before, /Put it in Bookmarks bar \/ Notes/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected/);
+    const skipRow = page.locator('#organize-list .bookmark-row', { hasText: 'Skip me' });
+    await skipRow.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
+    assert.equal(await page.locator('#organize-list').getByText('Skip me').count(), 0);
+    assert.match(await page.locator('#organize-list').innerText(), /Move me/);
+    const moveRow = page.locator('#organize-list .bookmark-row', { hasText: 'Move me' });
+    await moveRow.getByRole('button', { name: 'Move' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /Move me/);
+    assert.match(confirmText, /Bookmarks bar \/ Inbox/);
+    assert.match(confirmText, /Bookmarks bar \/ Notes/);
+    await confirm.getByRole('button', { name: 'Not now' }).click();
+    assert.match(await page.locator('#toast').innerText(), /Nothing was changed/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.some(item => item.id === 's2')), true);
+    await moveRow.getByRole('button', { name: 'Move' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 's2'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 's2')), true);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /Moved “Move me”/);
+    assert.match(activity, /From Bookmarks bar \/ Inbox to Bookmarks bar \/ Notes/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
