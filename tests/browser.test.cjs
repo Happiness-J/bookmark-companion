@@ -1093,3 +1093,85 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('view choices persist across reload and restore defaults leaves bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'a',title:'Alpha',url:'https://example.com/a',parentId:'1',index:0,dateAdded:1},
+    {id:'b',title:'Beta',url:'https://example.com/b',parentId:'1',index:1,dateAdded:Date.now()}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const storage = window.chrome.storage.local;
+      const readSaved = () => { try { return JSON.parse(localStorage.getItem('p10-view') || '{}'); } catch { return {}; } };
+      window.chrome.storage.local = {
+        get: async keys => {
+          const pageValue = await storage.get(keys);
+          const saved = readSaved();
+          const pick = source => {
+            if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+            if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+            return { ...(keys || {}), ...source };
+          };
+          return { ...pick(pageValue), ...pick(saved) };
+        },
+        set: async values => {
+          localStorage.setItem('p10-view', JSON.stringify({ ...readSaved(), ...values }));
+          await storage.set(values);
+        }
+      };
+    });
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').click();
+    await page.locator('#engine-google').uncheck();
+    await page.locator('#engine-ddg').check();
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.reload();
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.equal(await page.locator('#engine-google').isChecked(), false);
+    assert.equal(await page.locator('#engine-ddg').isChecked(), true);
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#restore-defaults').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Chinese/);
+    assert.match(await dialog.innerText(), /never stored/);
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    assert.equal(await page.locator('#new-only').isChecked(), false);
+    assert.equal(await page.locator('#engine-google').isChecked(), true);
+    assert.equal(await page.locator('#engine-bing').isChecked(), true);
+    assert.equal(await page.locator('#engine-ddg').isChecked(), false);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

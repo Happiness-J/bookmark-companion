@@ -135,3 +135,12 @@ test('search reminder and revoke copy name what the page can read', () => {
   assert.equal(strings.en.permissionBookmarksOn, 'Bookmarks: allowed');
   assert.equal(strings.zh.permissionSearchOff, '搜索页：未允许');
 });
+
+test('restore view defaults names what comes back and what stays', () => {
+  assert.equal(strings.en.restoreDefaults, 'Restore view defaults');
+  assert.equal(strings.zh.restoreDefaults, '恢复默认显示');
+  assert.equal(strings.en.confirmRestoreBody.includes('Chinese'), true);
+  assert.equal(strings.zh.confirmRestoreBody.includes('不改书签'), true);
+  assert.equal(strings.en.restoredDefaults.includes('not changed'), true);
+  assert.equal(html.includes('id="restore-defaults"'), true);
+});
