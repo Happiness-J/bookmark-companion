@@ -83,6 +83,15 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.permissionDeniedNote.includes('Allow bookmark access'), true);
   assert.equal(strings.zh.permissionDeniedNote.includes('看不到书签'), true);
   assert.equal(strings.zh.permissionDeniedNote.includes('允许访问书签'), true);
+  for (const key of ['permissionBlockedLibrary','permissionBlockedOrganize','permissionBlockedDuplicates','permissionBlockedHealth','permissionBlockedSettings']) {
+    assert.equal(strings.en[key].includes('Allow bookmark access'), true);
+    assert.equal(strings.zh[key].includes('允许访问书签'), true);
+  }
+  assert.equal(strings.en.permissionBlockedLibrary.includes('cannot be read'), true);
+  assert.equal(strings.zh.permissionBlockedDuplicates.includes('没有删除'), true);
+  assert.equal(strings.en.permissionBlockedHealth.includes('no addresses are opened'), true);
+  assert.equal(strings.en.libraryEmptyAll.includes('Nothing saved yet'), true);
+  assert.equal(strings.zh.libraryEmptyAll.includes('还没有书签'), true);
   assert.equal(strings.en.checkLinks, 'Check “{scope}”');
   assert.equal(strings.zh.checkLinks, '检查「{scope}」');
   assert.equal(html.includes('data-i18n="checkLinks"'), false);

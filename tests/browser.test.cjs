@@ -101,20 +101,18 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     const errors = []; page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').waitFor();
-    // Before bookmark access, the welcome card stays and the stats and library
-    // stay hidden so a zero count is not mistaken for an empty collection.
-    // Declining keeps the grant button available. A denied request leaves a
-    // standing note in the library instead of only a toast.
-    assert.equal(await page.locator('#workspace').isVisible(), false);
+    // Before bookmark access, the welcome card stays and the stats stay empty
+    // so a zero count is not mistaken for an empty collection. Each page still
+    // says what it cannot read. Declining keeps the grant button available.
+    assert.equal(await page.locator('#workspace').isVisible(), true);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
-    assert.equal(await page.locator('#workspace.workspace-pending').count(), 1);
+    assert.equal(await page.locator('#summary').textContent(), '');
+    assert.match(await page.locator('#library-list').textContent(), /cannot be read/);
     await page.locator('#decline-bookmarks').click();
     assert.equal(await page.locator('#toast').textContent(), 'Nothing was changed.');
-    // Declined: the workspace stays hidden and the grant button stays visible.
-    assert.equal(await page.locator('#workspace').isVisible(), false);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     assert.equal(await page.locator('#grant-bookmarks').isVisible(), true);
-    assert.equal(await page.locator('#library-list').textContent(), '');
+    assert.match(await page.locator('#library-list').textContent(), /cannot be read/);
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
@@ -122,7 +120,16 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(deniedNote, /stays empty/);
     assert.match(deniedNote, /Allow bookmark access/);
     assert.equal(await page.locator('#bookmark-permission-note').isVisible(), true);
-    assert.equal(await page.locator('#workspace').isVisible(), false);
+    assert.match(await page.locator('#library-list').textContent(), /Nothing was changed/);
+    await page.locator('[data-view="organize"]').click();
+    assert.match(await page.locator('#organize-list').textContent(), /Nothing was moved/);
+    await page.locator('[data-view="duplicates"]').click();
+    assert.match(await page.locator('#duplicates-list').textContent(), /Nothing was removed/);
+    await page.locator('[data-view="health"]').click();
+    assert.match(await page.locator('#health-list').textContent(), /no addresses are opened/);
+    await page.locator('[data-view="settings"]').click();
+    assert.match(await page.locator('#permission-status').textContent(), /cannot read them/);
+    await page.locator('[data-view="library"]').click();
     await page.evaluate(() => { window.permissionDecision = true; });
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
@@ -425,6 +432,7 @@ test('empty bookmark tree renders an empty library without errors or network', {
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
     await page.waitForFunction(() => document.querySelector('#summary .stat-number').textContent === '0');
+    assert.match(await page.locator('#library-list').textContent(), /Nothing saved yet/);
     assert.equal(await page.evaluate(()=>window.testRequests.length),0);
     await page.locator('#search-input').fill('nothing here');
     assert.equal(await page.locator('#library-list .bookmark-row').count(),0);
