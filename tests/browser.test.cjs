@@ -127,6 +127,12 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(await page.locator('#duplicates-list').textContent(), /Nothing was removed/);
     await page.locator('[data-view="health"]').click();
     assert.match(await page.locator('#health-list').textContent(), /no addresses are opened/);
+    await page.locator('[data-view="inbox"]').click();
+    assert.match(await page.locator('#inbox-list').textContent(), /nothing is listed/);
+    assert.doesNotMatch(await page.locator('#inbox-list').textContent(), /Nothing needs review/);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').textContent(), /Nothing was changed/);
+    assert.doesNotMatch(await page.locator('#activity-list').textContent(), /Nothing confirmed yet/);
     await page.locator('[data-view="settings"]').click();
     assert.match(await page.locator('#permission-status').textContent(), /cannot read them/);
     await page.locator('[data-view="library"]').click();
@@ -903,7 +909,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
       page.waitForEvent('download'),
       page.locator('#export-bookmarks').click(),
     ]).then(([file]) => file);
-    assert.match(download.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}\.html$/);
+    assert.match(download.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.html$/);
     const exported = require('node:fs').readFileSync(await download.path(), 'utf8');
     assert.equal(exported.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
     assert.equal(exported.includes('<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">'), true);
@@ -924,6 +930,8 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
       page.waitForEvent('download'),
       page.locator('#export-bookmarks').click(),
     ]).then(([file]) => file);
+    assert.match(scopedDownload.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}-\d{4}-Test A\.html$/);
+    assert.notEqual(scopedDownload.suggestedFilename(), download.suggestedFilename());
     const scoped = require('node:fs').readFileSync(await scopedDownload.path(), 'utf8');
     assert.equal(scoped.includes('https://example.com/docs'), true);
     assert.equal(scoped.includes('https://example.com/guide'), true);

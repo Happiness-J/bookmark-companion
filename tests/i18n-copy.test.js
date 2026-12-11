@@ -83,13 +83,17 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.permissionDeniedNote.includes('Allow bookmark access'), true);
   assert.equal(strings.zh.permissionDeniedNote.includes('看不到书签'), true);
   assert.equal(strings.zh.permissionDeniedNote.includes('允许访问书签'), true);
-  for (const key of ['permissionBlockedLibrary','permissionBlockedOrganize','permissionBlockedDuplicates','permissionBlockedHealth','permissionBlockedSettings']) {
+  for (const key of ['permissionBlockedLibrary','permissionBlockedOrganize','permissionBlockedDuplicates','permissionBlockedHealth','permissionBlockedSettings','permissionBlockedInbox','permissionBlockedActivity']) {
     assert.equal(strings.en[key].includes('Allow bookmark access'), true);
     assert.equal(strings.zh[key].includes('允许访问书签'), true);
   }
   assert.equal(strings.en.permissionBlockedLibrary.includes('cannot be read'), true);
   assert.equal(strings.zh.permissionBlockedDuplicates.includes('没有删除'), true);
   assert.equal(strings.en.permissionBlockedHealth.includes('no addresses are opened'), true);
+  assert.equal(strings.en.permissionBlockedInbox.includes('nothing is listed'), true);
+  assert.equal(strings.zh.permissionBlockedInbox.includes('没有移动'), true);
+  assert.equal(strings.en.permissionBlockedActivity.includes('Nothing was changed'), true);
+  assert.equal(strings.zh.permissionBlockedActivity.includes('没有改动'), true);
   assert.equal(strings.en.libraryEmptyAll.includes('Nothing saved yet'), true);
   assert.equal(strings.zh.libraryEmptyAll.includes('还没有书签'), true);
   assert.equal(strings.en.checkLinks, 'Check “{scope}”');

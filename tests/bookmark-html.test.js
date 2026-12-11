@@ -34,6 +34,7 @@ test('netscape header and nested folders stay intact', () => {
   const bar = html.indexOf('https://example.com/bar');
   assert.ok(docs < nestedFolder && nestedFolder < nestedBookmark);
   assert.ok(nestedBookmark < bar);
+  assert.equal(html.includes('>Bookmarks bar</H3>'), false);
   assert.equal(html.includes(`ADD_DATE="${chromeTimestamp(1700000003000)}"`), true);
   assert.equal(html.includes(`LAST_MODIFIED="${chromeTimestamp(1700000005000)}"`), true);
 });
@@ -55,7 +56,10 @@ test('empty scope exports a valid empty file', () => {
 });
 
 test('export filename uses the local date', () => {
-  assert.equal(bookmarkExportFilename(new Date(2026, 11, 3)), 'bookmarks-2026-12-03.html');
+  assert.equal(bookmarkExportFilename(new Date(2026, 11, 3, 9, 5)), 'bookmarks-2026-12-03-0905.html');
+  assert.equal(bookmarkExportFilename(new Date(2026, 11, 3, 9, 5), '笔记'), 'bookmarks-2026-12-03-0905-笔记.html');
+  assert.equal(bookmarkExportFilename(new Date(2026, 11, 3, 9, 5), 'a/b:c'), 'bookmarks-2026-12-03-0905-a b c.html');
+  assert.equal(bookmarkExportFilename(new Date(2026, 11, 3, 9, 5), '   '), 'bookmarks-2026-12-03-0905.html');
 });
 
 test('folder headings keep ADD_DATE and sibling folders follow bookmark-bar index', () => {

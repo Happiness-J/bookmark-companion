@@ -85,7 +85,19 @@ export function buildBookmarkHtml({ bookmarks = [], folders = [], scopeId = 'all
   ];
   const roots = scopeFolders(folders, scopeId);
   const folderIds = new Set((folders || []).map(folder => String(folder.id)));
-  for (const folder of roots) writeFolder(lines, folder, folders, bookmarks, 1);
+  const chromeRoots = new Set(['1', '2', '3']);
+  for (const folder of roots) {
+    if (!scopeId || scopeId === 'all') {
+      if (chromeRoots.has(String(folder.id))) {
+        for (const child of childrenOf(folder.id, folders, bookmarks)) {
+          if (child.kind === 'folder') writeFolder(lines, child.item, folders, bookmarks, 1);
+          else writeBookmark(lines, child.item, 1);
+        }
+        continue;
+      }
+    }
+    writeFolder(lines, folder, folders, bookmarks, 1);
+  }
   // Bookmarks with no folder in this scope (for example items directly under a
   // Chrome root that is not itself exported) stay at the top of the file.
   const loose = (bookmarks || []).filter(bookmark => bookmark?.url && !folderIds.has(String(bookmark.parentId)));
@@ -103,10 +115,16 @@ function childrenOfLoose(bookmarks) {
   });
 }
 
-export function bookmarkExportFilename(date = new Date()) {
+export function bookmarkExportFilename(date = new Date(), scopeName = '') {
   const value = new Date(date);
   const year = value.getFullYear();
   const month = String(value.getMonth() + 1).padStart(2, '0');
   const day = String(value.getDate()).padStart(2, '0');
-  return `bookmarks-${year}-${month}-${day}.html`;
+  const hour = String(value.getHours()).padStart(2, '0');
+  const minute = String(value.getMinutes()).padStart(2, '0');
+  const base = `bookmarks-${year}-${month}-${day}-${hour}${minute}`;
+  const scope = String(scopeName || '').trim();
+  if (!scope) return `${base}.html`;
+  const slug = scope.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  return slug ? `${base}-${slug}.html` : `${base}.html`;
 }
