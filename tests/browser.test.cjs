@@ -1381,3 +1381,136 @@ test('link check keeps finished rows when stopped and asks before removing one',
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+
+test('large duplicate lists say what is hidden and undo the newest removal first', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    if (res.headersSent) return;
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const same = [];
+    const other = [];
+    for (let i = 0; i < 105; i++) {
+      const url = `https://dup.example/item-${i}`;
+      same.push({ id: `a${i}`, title: i === 0 ? 'Quote "keep" <tag> & slash / end' : `Keep ${i}`, url, parentId: '2', index: same.length });
+      other.push({ id: `b${i}`, title: `Drop ${i}`, url: `${url}#part`, parentId: '3', index: other.length });
+    }
+    same.push({ id: 'solo', title: 'Only this title', url: 'https://solo.example/one', parentId: '2', index: same.length });
+    other.push({ id: 'title-twin', title: 'Only this title', url: 'https://solo.example/two', parentId: '3', index: other.length });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Notes', parentId: '1', children: same },
+      { id: '3', title: 'Later', parentId: '1', children: other },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const storage = window.chrome.storage.local;
+      const readSaved = () => { try { return JSON.parse(localStorage.getItem('p15-history') || '{}'); } catch { return {}; } };
+      window.chrome.storage.local = {
+        get: async keys => {
+          const pageValue = await storage.get(keys);
+          const saved = readSaved();
+          const pick = source => {
+            if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+            if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+            return { ...(keys || {}), ...source };
+          };
+          const base = pick(pageValue);
+          const persisted = pick(saved);
+          return Array.isArray(keys) || typeof keys === 'string' ? { ...base, ...persisted } : { ...base, ...persisted };
+        },
+        set: async values => {
+          localStorage.setItem('p15-history', JSON.stringify({ ...readSaved(), ...values }));
+          await storage.set(values);
+        }
+      };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 100 of 105 groups/);
+    assert.match(list, /5 more groups are not on this page/);
+    assert.match(list, /One group at a time/);
+    assert.match(list, /Quote "keep"/);
+    assert.equal(await page.locator('.duplicate-group').count(), 100);
+    assert.equal(list.includes('Only this title'), false);
+    const first = page.locator('.duplicate-group').first();
+    await first.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await first.getByRole('button', { name: 'Remove the other 1' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /Drop 0/);
+    assert.match(confirmText, /Bookmarks bar \/ Later/);
+    assert.match(confirmText, /Quote "keep"/);
+    await confirm.getByRole('button', { name: 'Not now' }).click();
+    assert.match(await page.locator('#toast').innerText(), /Nothing was changed/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.some(item => item.id === 'b0')), true);
+    await first.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 1'));
+    await page.evaluate(() => {
+      const original = window.chrome.bookmarks.remove;
+      let held = false;
+      window.chrome.bookmarks.remove = id => new Promise(resolve => {
+        if (held) return resolve(original(id));
+        held = true;
+        window.__releaseDuplicateRemove = () => resolve(original(id));
+        window.__duplicateRemoveStarted = id;
+      });
+    });
+    const second = page.locator('.duplicate-group').first();
+    await second.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.__duplicateRemoveStarted === 'b1');
+    await page.locator('.duplicate-group').nth(1).getByRole('button', { name: 'Remove the other 1' }).click();
+    assert.match(await page.locator('#toast').innerText(), /still being removed/);
+    await page.evaluate(() => { window.__releaseDuplicateRemove(); window.__duplicateRemovePause = null; });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 1'));
+    await page.locator('#duplicates-list .load-more').click();
+    await page.waitForFunction(() => document.querySelector('#duplicates-list').textContent.includes('Showing 103 of 103 groups'));
+    await page.locator('[data-view="activity"]').click();
+    const restore = page.locator('#activity-list').getByRole('button', { name: 'Restore' });
+    assert.equal(await restore.count(), 2);
+    await restore.first().click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    const restoredTitle = await page.locator('#activity-list .bookmark-row').first().innerText();
+    assert.match(restoredTitle, /Already restored/);
+    assert.match(restoredTitle, /Drop 1/);
+    await page.reload();
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /Restore/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.some(item => item.id === 'b0')), true);
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'a0'));
+    const finished = await page.locator('#activity-list').innerText();
+    assert.match(finished, /Already restored/);
+    assert.match(finished, /Quote "keep"/);
+    assert.equal(finished.includes('Nothing confirmed yet'), false);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
