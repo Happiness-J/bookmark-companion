@@ -136,7 +136,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#search-input').fill('');
     await page.locator('#new-only').uncheck();
     await page.locator('#scope-select').selectOption('2');
-    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('2 bookmarks'));
+    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('Showing 2 of'));
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
@@ -561,6 +561,8 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     assert.equal(await page.locator('#scope-select').inputValue(),'all');
     assert.match(await page.locator('#search-scope-hint').textContent(), /Showing “All bookmarks”/);
     assert.equal(await page.locator('#library-list .list-label').first().textContent(), 'Recently added');
+    assert.match(await page.locator('#library-count').textContent(), /^3 bookmarks/);
+    assert.equal((await page.locator('#library-count').textContent()).includes('Showing'), false);
     await page.locator('#library-sort').selectOption('title');
     await page.waitForFunction(() => document.querySelector('#library-list .list-label').textContent === 'By title');
     await page.locator('#library-sort').selectOption('recent');
@@ -570,12 +572,12 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     assert.match(await page.locator('#library-list .bookmark-why').first().textContent(), /Matched title/);
     await page.locator('#search-input').press('ArrowDown');
     assert.equal(await page.locator('#library-list .bookmark-row.selected').count(), 1);
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
     // (b) Switching folder with no query in progress, then typing a keyword,
     // still searches globally: the switch alone does not pin later searches.
     await page.locator('#search-input').fill('');
     await page.locator('#scope-select').selectOption('2');
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('2 bookmarks'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 2 of 3'));
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
@@ -585,7 +587,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Guide');
     await page.getByText('Guide',{exact:true}).first().waitFor();
     await page.locator('#scope-select').selectOption('3');
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('0 bookmarks'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 0 of'));
     assert.equal(await page.getByText('Guide', {exact:true}).count(),0);
     assert.match(await page.locator('#search-scope-hint').textContent(), /Only “Test B” and the folders inside it/);
     // (c) Re-entering a keyword restores the global scope even though the
@@ -594,11 +596,11 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.getByText('Guide',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#scope-select').inputValue(),'3');
     assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
     // Clearing the search returns to browsing the selected folder (1 item),
     // which is the only lasting effect of the folder switch.
     await page.locator('#search-input').fill('');
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('1 bookmark'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),1);
     assert.deepEqual(errors,[]);
     await context.close();
@@ -639,6 +641,12 @@ test('empty folder suggestions list empty folders only and do not change bookmar
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
+    await page.locator('#scope-select').selectOption('shell');
+    await page.waitForFunction(() => document.querySelector('#library-list .empty')?.textContent.includes('空文件夹'));
+    assert.match(await page.locator('#library-count').textContent(), /显示 0 \/ 共/);
+    await page.locator('#scope-select').selectOption('empty');
+    await page.waitForFunction(() => document.querySelector('#library-list .empty')?.textContent.includes('这个目录里还没有书签'));
+    await page.locator('#scope-select').selectOption('all');
     await page.locator('[data-view="organize"]').click();
     await page.getByText('Old notes', {exact:true}).waitFor();
     const list = page.locator('#empty-folder-list');
@@ -1099,7 +1107,7 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
   const root = resolve(__dirname, '..');
   const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
     {id:'a',title:'Alpha',url:'https://example.com/a',parentId:'1',index:0,dateAdded:1},
-    {id:'b',title:'Beta',url:'https://example.com/b',parentId:'1',index:1,dateAdded:Date.now()}
+    {id:'b',title:'Beta',url:'https://example.com/b',parentId:'1',index:1,dateAdded:Date.now()+60000}
   ]}]}];
   const server = createServer((req, res) => {
     const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
@@ -1166,6 +1174,17 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
     assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
     assert.equal(await page.locator('#new-only').isChecked(), false);
     assert.equal(await page.locator('#engine-google').isChecked(), true);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('显示 1 / 共 2'));
+    assert.match(await page.locator('#library-list').textContent(), /Beta/);
+    assert.equal(await page.getByText('Alpha', {exact:true}).count(), 0);
+    await page.locator('#search-input').fill('Alpha');
+    await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('取消勾选'));
+    assert.match(await page.locator('#library-count').textContent(), /显示 0 \/ 共 2/);
+    await page.locator('#search-input').fill('');
+    await page.locator('#new-only').uncheck();
     assert.equal(await page.locator('#engine-bing').isChecked(), true);
     assert.equal(await page.locator('#engine-ddg').isChecked(), false);
     assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
