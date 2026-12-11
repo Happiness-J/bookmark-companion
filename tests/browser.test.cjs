@@ -1593,3 +1593,58 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an import says what was added, what already existed, and that it cannot be undone here', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Recipes', parentId: '1', index: 0, children: [
+        { id: 'a', title: 'Tomato soup', url: 'https://example.com/p18/tomato', parentId: '2', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#summary').innerText(), /1/);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: '8', title: 'Recipes', parentId: '1', index: 1, children: [
+        { id: 'b', title: 'Tomato soup', url: 'https://example.com/p18/tomato#again', parentId: '8', index: 0 },
+        { id: 'c', title: 'New dish', url: 'https://example.com/p18/new', parentId: '8', index: 1 },
+      ] });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Import finished'));
+    const notice = await page.locator('#toast').innerText();
+    assert.match(notice, /2 added/);
+    assert.match(notice, /The library now has 3/);
+    assert.match(notice, /1 address already existed/);
+    assert.match(notice, /Nothing was merged or skipped/);
+    assert.match(notice, /1 folder name now sits/);
+    assert.match(notice, /cannot be undone here/);
+    assert.match(await page.locator('#library-count').innerText(), /3/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

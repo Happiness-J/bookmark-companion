@@ -53,6 +53,44 @@ export function getCheckUrl(value) {
   return url.href;
 }
 
+
+export function describeBookmarkImport(before, after) {
+  const previous = before || { bookmarks: [], folders: [] };
+  const next = after || { bookmarks: [], folders: [] };
+  const beforeIds = new Set(previous.bookmarks.map(item => item.id));
+  const afterIds = new Set(next.bookmarks.map(item => item.id));
+  const added = next.bookmarks.filter(item => !beforeIds.has(item.id));
+  const removed = previous.bookmarks.filter(item => !afterIds.has(item.id));
+  const beforeUrls = new Set(previous.bookmarks.map(item => normalizeUrl(item.url)).filter(Boolean));
+  const seen = new Set();
+  let sameAddress = 0;
+  for (const item of added) {
+    const url = normalizeUrl(item.url);
+    if (!url || !beforeUrls.has(url) || seen.has(url)) continue;
+    seen.add(url);
+    sameAddress += 1;
+  }
+  const beforeFolderIds = new Set(previous.folders.map(item => item.id));
+  const addedFolders = next.folders.filter(item => !beforeFolderIds.has(item.id));
+  const beforeFolderKeys = new Set(previous.folders.map(item => `${item.parentId}\0${item.title || ''}`));
+  let sameFolderName = 0;
+  const seenFolders = new Set();
+  for (const folder of addedFolders) {
+    const key = `${folder.parentId}\0${folder.title || ''}`;
+    if (!beforeFolderKeys.has(key) || seenFolders.has(key)) continue;
+    seenFolders.add(key);
+    sameFolderName += 1;
+  }
+  return {
+    added: added.length,
+    removed: removed.length,
+    sameAddress,
+    addedFolders: addedFolders.length,
+    sameFolderName,
+    total: next.bookmarks.length,
+  };
+}
+
 export function findDuplicates(bookmarks) {
   const groups = new Map();
   for (const bookmark of bookmarks) {

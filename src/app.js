@@ -1,4 +1,4 @@
-import { bookmarkUrl, buildFolderIndex, flattenBookmarks, findDuplicates, findEmptyFolders, normalizeUrl, recommendFolder, searchBookmarks, searchFolders } from './core.js';
+import { bookmarkUrl, buildFolderIndex, flattenBookmarks, describeBookmarkImport, findDuplicates, findEmptyFolders, normalizeUrl, recommendFolder, searchBookmarks, searchFolders } from './core.js';
 import { analyzeBookmarks, validateProvider } from './ai.js';
 import { effectiveRules, expandedRules, RULES } from './protection.js';
 import { findDuplicateGroups } from './duplicates.js';
@@ -182,7 +182,9 @@ async function renderPermissionStatus() {
     status.textContent = t('permissionUnknown');
   }
 }
-async function refresh() {
+async function refresh({ reportImport = false } = {}) {
+  const beforeBookmarks = reportImport ? allBookmarks : null;
+  const beforeFolders = reportImport ? allFolders : null;
   const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] });
   hasBookmarkPermission = allowed;
   $('#onboarding').hidden = allowed;
@@ -217,6 +219,17 @@ async function refresh() {
   for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).disabled = searchEnabled;
   const {analysisJob} = await chrome.storage.local.get({analysisJob:null});
   renderAnalysisProgress(analysisJob);
+  if (reportImport) reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
+}
+function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
+  const change = describeBookmarkImport(
+    { bookmarks: beforeBookmarks || [], folders: beforeFolders || [] },
+    { bookmarks: nextBookmarks || [], folders: nextFolders || [] },
+  );
+  const line = language === 'zh'
+    ? `导入结束。新增 ${change.added} 条，现在一共 ${change.total} 条。${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。`
+    : `Import finished. ${change.added} added. The library now has ${change.total}. ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library.`;
+  toast(line);
 }
 function analysisFailureReason(code) {
   const zh = language === 'zh';
@@ -1857,17 +1870,26 @@ $('#export-bookmarks').addEventListener('click',async()=>{
   toast(t('metaBookmarkExport'));
 });
 function subscribeBookmarkChanges() {
-  const events = [chrome.bookmarks?.onCreated, chrome.bookmarks?.onChanged, chrome.bookmarks?.onMoved, chrome.bookmarks?.onRemoved, chrome.bookmarks?.onImportEnded];
+  const events = [chrome.bookmarks?.onCreated, chrome.bookmarks?.onChanged, chrome.bookmarks?.onMoved, chrome.bookmarks?.onRemoved];
   for (const event of events) {
     if (!event?.addListener || event.hasListener?.(scheduleBookmarkRefresh)) continue;
-    event.addListener(scheduleBookmarkRefresh);
+    event.addListener(() => scheduleBookmarkRefresh(false));
   }
+  const imported = chrome.bookmarks?.onImportEnded;
+  if (imported?.addListener && !imported.hasListener?.(onBookmarkImportEnded)) imported.addListener(onBookmarkImportEnded);
 }
-function scheduleBookmarkRefresh() {
+function onBookmarkImportEnded() {
+  scheduleBookmarkRefresh(true);
+}
+let bookmarkImportRefresh = false;
+function scheduleBookmarkRefresh(reportImport = false) {
+  if (reportImport) bookmarkImportRefresh = true;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(()=>{
-    if (operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation) return scheduleBookmarkRefresh();
-    refresh().catch(()=>toast(t('permissionMissing')));
+    if (operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation) return scheduleBookmarkRefresh(false);
+    const report = bookmarkImportRefresh;
+    bookmarkImportRefresh = false;
+    refresh({ reportImport: report }).catch(()=>toast(t('permissionMissing')));
   },400);
 }
 chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false }).then(result => {

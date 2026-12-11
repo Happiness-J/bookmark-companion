@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookmarkUrl, flattenBookmarks, normalizeUrl, getCheckUrl, findDuplicates, findEmptyFolders, buildFolderIndex, recommendFolder, searchBookmarks, searchFolders } from '../src/core.js';
+import { bookmarkUrl, flattenBookmarks, normalizeUrl, getCheckUrl, findDuplicates, describeBookmarkImport, findEmptyFolders, buildFolderIndex, recommendFolder, searchBookmarks, searchFolders } from '../src/core.js';
 
 const tree = [{ id:'0', children:[{id:'1',title:'Bookmarks bar',children:[
   {id:'2',title:'Research',parentId:'1',children:[
@@ -194,4 +194,46 @@ test('findEmptyFolders suggests folders with no bookmarks and no non-empty desce
   const snapshot = JSON.stringify(tree);
   findEmptyFolders(tree);
   assert.equal(JSON.stringify(tree), snapshot);
+});
+
+test('describeBookmarkImport counts added bookmarks, repeated addresses, and same-named folders', () => {
+  const before = {
+    bookmarks: [
+      { id: 'a', url: 'https://example.com/soup', title: 'Soup' },
+      { id: 'b', url: 'https://example.com/tea#old', title: 'Tea' },
+    ],
+    folders: [
+      { id: '1', parentId: '0', title: 'Bookmarks bar' },
+      { id: '9', parentId: '1', title: 'Recipes' },
+    ],
+  };
+  const after = {
+    bookmarks: [
+      ...before.bookmarks,
+      { id: 'c', url: 'https://example.com/soup?from=import', title: 'Soup again' },
+      { id: 'd', url: 'https://example.com/tea', title: 'Tea again' },
+      { id: 'e', url: 'https://example.com/new', title: 'New' },
+    ],
+    folders: [
+      ...before.folders,
+      { id: '10', parentId: '1', title: 'Recipes' },
+      { id: '11', parentId: '1', title: 'Notes' },
+    ],
+  };
+  assert.deepEqual(describeBookmarkImport(before, after), {
+    added: 3,
+    removed: 0,
+    sameAddress: 1,
+    addedFolders: 2,
+    sameFolderName: 1,
+    total: 5,
+  });
+  assert.deepEqual(describeBookmarkImport(before, before), {
+    added: 0,
+    removed: 0,
+    sameAddress: 0,
+    addedFolders: 0,
+    sameFolderName: 0,
+    total: 2,
+  });
 });
