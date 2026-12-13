@@ -659,7 +659,7 @@ test('empty folder suggestions list empty folders only and do not change bookmar
     await page.waitForFunction(() => document.querySelector('#library-list .empty')?.textContent.includes('空文件夹'));
     assert.match(await page.locator('#library-count').textContent(), /显示 0 \/ 共/);
     await page.locator('#scope-select').selectOption('empty');
-    await page.waitForFunction(() => document.querySelector('#library-list .empty')?.textContent.includes('这个目录里还没有书签'));
+    await page.waitForFunction(() => document.querySelector('#library-list .empty')?.textContent.includes('也没有文件夹'));
     await page.locator('#scope-select').selectOption('all');
     await page.locator('[data-view="organize"]').click();
     await page.getByText('Old notes', {exact:true}).waitFor();
