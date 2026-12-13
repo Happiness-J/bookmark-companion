@@ -138,6 +138,24 @@ test('a rejected in-flight cancellation records a generic failure without auto r
   assert.deepEqual((await run(reset, storage)).complete, [1, 0]);
 });
 
+test('provider failure codes stay specific so the next run can explain them', async () => {
+  for (const code of ['timeout', 'unauthorized', 'http-error', 'network', 'invalid-results']) {
+    const storage = stored();
+    const state = await run(create(1), storage, {
+      processBatch: async () => {
+        const error = new Error('analysis-failed');
+        error.code = code;
+        throw error;
+      },
+    });
+    assert.deepEqual(state.failed, [{ batchIndex: 0, code }]);
+    assert.deepEqual(state.complete, []);
+    const reset = resetFailed(state);
+    assert.deepEqual(reset.pending, [0]);
+    assert.deepEqual(reset.failed, []);
+  }
+});
+
 test('callback and result validation errors never leak secrets and require explicit retry', async () => {
   for (const kind of ['process-failed', 'invalid-results', 'results-save-failed']) {
     const storage = stored();
@@ -344,4 +362,15 @@ test('observer exceptions are isolated; callback data mutation does not corrupt 
   });
   assert.equal(final.bookmarks[0].title, 'title 0');
   assert.equal(JSON.stringify(storage.history).includes(secret), false);
+});
+
+test('a saved job still matches after the endpoint slash is normalized', async () => {
+  const { validateProvider } = await import('../src/ai.js');
+  const typed = 'http://127.0.0.1:9383/v1/';
+  const provider = validateProvider({ baseUrl: typed, model: 'local-mock', apiKey: 'fake-key-p20' });
+  const stored = JSON.stringify([provider.baseUrl, 'local-mock']);
+  const typedAgain = typed.replace(/\/+$/, '');
+  const current = JSON.stringify([validateProvider({ baseUrl: typedAgain, model: 'local-mock', apiKey: 'fake-key-p20' }).baseUrl, 'local-mock']);
+  assert.equal(stored, current);
+  assert.equal(stored.endsWith('/v1","local-mock"]'), true);
 });

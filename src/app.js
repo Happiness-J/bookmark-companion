@@ -233,13 +233,15 @@ function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nex
 }
 function analysisFailureReason(code) {
   const zh = language === 'zh';
-  if (code === 'timeout') return zh ? '等太久，没有回应。可以重试。' : 'It took too long to answer. You can retry.';
-  if (code === 'unauthorized') return zh ? '服务拒绝了密钥。检查密钥后再重试。' : 'The service rejected the key. Check it, then retry.';
-  if (code === 'invalid-results') return zh ? '返回的不是可用结果。可以重试。' : 'The reply was not a usable result. You can retry.';
-  if (code === 'cancelled') return zh ? '你暂停了这一批。已完成的还在，可以继续。' : 'You paused this batch. Finished results stay. You can resume.';
-  if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在，可以重试。' : 'This batch was interrupted. Finished results stay. You can retry.';
-  if (code === 'results-save-failed') return zh ? '结果没能保存。可以重试。' : 'The result could not be saved. You can retry.';
-  return zh ? '这一批没有完成。可以重试。' : 'This batch did not finish. You can retry.';
+  if (code === 'timeout') return zh ? '等太久，没有回应。这一批没有保存，书签没有移动。可以点「重试失败项」。' : 'It took too long to answer. This batch was not saved and no bookmark was moved. Use “Retry failures”.';
+  if (code === 'unauthorized') return zh ? '服务拒绝了密钥。这一批没有保存，书签没有移动。核对密钥后，可以点「重试失败项」。' : 'The service rejected the key. This batch was not saved and no bookmark was moved. Check the key, then use “Retry failures”.';
+  if (code === 'http-error') return zh ? '服务返回了错误。这一批没有保存，书签没有移动。可以点「重试失败项」。' : 'The service returned an error. This batch was not saved and no bookmark was moved. Use “Retry failures”.';
+  if (code === 'network') return zh ? '连不上这个服务。这一批没有保存，书签没有移动。核对地址后，可以点「重试失败项」。' : 'The service could not be reached. This batch was not saved and no bookmark was moved. Check the address, then use “Retry failures”.';
+  if (code === 'invalid-results') return zh ? '返回的不是可用结果。这一批没有保存，书签没有移动。可以点「重试失败项」。' : 'The reply was not a usable result. This batch was not saved and no bookmark was moved. Use “Retry failures”.';
+  if (code === 'cancelled') return zh ? '你取消了这一批。已完成的还在。书签没有移动。可以点「继续任务」。' : 'You cancelled this batch. Finished results stay. No bookmark was moved. Use “Resume”.';
+  if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在。书签没有移动。可以点「重试失败项」。' : 'This batch was interrupted. Finished results stay. No bookmark was moved. Use “Retry failures”.';
+  if (code === 'results-save-failed') return zh ? '结果没能保存。书签没有移动。可以点「重试失败项」。' : 'The result could not be saved. No bookmark was moved. Use “Retry failures”.';
+  return zh ? '这一批没有完成。书签没有移动。可以点「重试失败项」。' : 'This batch did not finish. No bookmark was moved. Use “Retry failures”.';
 }
 function classifyAnalysisError(error) {
   const message = String(error?.message || '');
@@ -262,10 +264,25 @@ function singleAnalysisFailure(error) {
 function renderAnalysisProgress(job) {
   $('#analysis-progress').textContent = job ? `${language === 'zh' ? '已完成' : 'Done'} ${job.complete.length} · ${language === 'zh' ? '还没分析' : 'Not started'} ${job.pending.length} · ${language === 'zh' ? '没完成' : 'Not finished'} ${job.processing.length + job.failed.length}` : '';
   const container = $('#analysis-failures'); container.replaceChildren();
-  for (const failure of job?.failed || []) {
+  if (!job) return;
+  const batches = Math.ceil((job.bookmarks?.length || 0) / 20);
+  const settled = new Set([...(job.complete || []), ...(job.processing || []), ...(job.failed || []).map(item => item.batchIndex)]);
+  if (job.complete?.length && (job.failed?.length || job.processing?.length || job.pending?.length) && settled.size < batches) {
+    container.append(el('p','', language === 'zh'
+      ? `已完成 ${job.complete.length} 批，结果还在。没完成的批次没有保存，书签没有移动。`
+      : `${job.complete.length} batch${job.complete.length === 1 ? '' : 'es'} finished and those results stay. Unfinished batches were not saved. No bookmark was moved.`));
+  }
+  for (const index of job.processing || []) {
+    const bookmarks = job.bookmarks.slice(index*20,(index+1)*20);
+    const names = bookmarks.map(item=>item.title).join(language === 'zh' ? '、' : ', ');
+    const line = language === 'zh'
+      ? `第${index+1}批还停在分析中。重新打开不会自动继续。点「继续任务」会把它标成中断，已完成的还在。这一批没有保存，书签没有移动。${names}`
+      : `Batch ${index+1} was still running. Reopening does not continue it. Resume marks it interrupted. Finished results stay. This batch was not saved and no bookmark was moved. ${names}`;
+    container.append(el('p','', line));
+  }
+  for (const failure of job.failed || []) {
     const bookmarks = job.bookmarks.slice(failure.batchIndex*20,(failure.batchIndex+1)*20);
-    const kept = language === 'zh' ? '书签没有改动。可以点「重试失败项」。' : 'No bookmarks were changed. Use “Retry failures”.';
-    container.append(el('p','',`${language === 'zh' ? '第' : 'Batch '}${failure.batchIndex+1}${language === 'zh' ? '批' : ''}: ${analysisFailureReason(failure.code)} ${kept} ${bookmarks.map(item=>item.title).join(language === 'zh' ? '、' : ', ')}`));
+    container.append(el('p','',`${language === 'zh' ? '第' : 'Batch '}${failure.batchIndex+1}${language === 'zh' ? '批' : ''}: ${analysisFailureReason(failure.code)} ${bookmarks.map(item=>item.title).join(language === 'zh' ? '、' : ', ')}`));
   }
 }
 function hasRule(bookmark, rule) { return effectiveRules(bookmark, folderMap, protectionRules)[rule]; }
@@ -1187,38 +1204,49 @@ async function semanticAction(build) {
     $('#semantic-status').textContent = language === 'zh' ? '索引没有完成。可以再点建立或继续。已经建好的索引用搜索仍可查。' : 'The index did not finish. Build or resume to continue. Search can still use what is already saved.';
   } finally { store?.close(); semanticController = null; semanticActive = false; }
 }
+function setAnalysisBusy(busy) {
+  for (const id of ['start-analysis', 'resume-analysis', 'retry-analysis', 'run-ai']) {
+    const button = $(`#${id}`);
+    if (button) button.disabled = busy;
+  }
+}
 async function runBatchAnalysis(mode) {
   if (analysisController || semanticActive || aiSingleActive) return;
+  setAnalysisBusy(true);
+  let analysisAccepted = false;
+  const releaseAnalysisBusy = () => { if (!analysisAccepted) setAnalysisBusy(false); };
   const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
-  if (!baseUrl || !model || !apiKey) return sayAnalysisNeedsSetup();
-  try { validateProvider({baseUrl,model,apiKey}); } catch { return toast(t('aiError')); }
+  if (!baseUrl || !model || !apiKey) { releaseAnalysisBusy(); return sayAnalysisNeedsSetup(); }
+  try { validateProvider({baseUrl,model,apiKey}); } catch { releaseAnalysisBusy(); return toast(t('aiError')); }
   const latest = await chrome.storage.local.get({analysisJob:null,protectionRules:{}}); protectionRules = latest.protectionRules;
   const live = flattenBookmarks(await chrome.bookmarks.getTree()); allBookmarks = live.bookmarks; allFolders = live.folders; folderMap = new Map(allFolders.map(item=>[item.id,item]));
   const scopeIds = new Set(scopedBookmarks.map(item=>item.id)); scopedBookmarks = allBookmarks.filter(item=>scopeIds.has(item.id));
   let job = latest.analysisJob;
   const observedJobSnapshot = JSON.stringify(job);
   if (mode === 'start') {
-    if (apiKey && scopedBookmarks.some(item=>[item.title,item.url,item.path].some(value=>value.includes(apiKey)))) return toast(language === 'zh' ? '书签内容包含当前 API 密钥，已停止任务。' : 'A bookmark contains the current API key. Job stopped.');
-    if (job && (job.pending?.length || job.processing?.length || job.failed?.length) && !confirm(language === 'zh' ? '当前有未完成任务。替换将丢失进度，确定继续？' : 'Replace the unfinished job and its progress?')) return;
+    if (apiKey && scopedBookmarks.some(item=>[item.title,item.url,item.path].some(value=>value.includes(apiKey)))) { releaseAnalysisBusy(); return toast(language === 'zh' ? '书签内容包含当前 API 密钥，已停止任务。' : 'A bookmark contains the current API key. Job stopped.'); }
+    if (job && (job.pending?.length || job.processing?.length || job.failed?.length) && !confirm(language === 'zh' ? '当前有未完成任务。替换将丢失进度，确定继续？' : 'Replace the unfinished job and its progress?')) { releaseAnalysisBusy(); return; }
     const items = scopedBookmarks.filter(item=>!hasRule(item,'noCloud') && (!$('#analysis-page-content').checked || !hasRule(item,'noCheck')) && !metadata[item.id]?.summary?.trim());
-    if (!items.length) return toast(language === 'zh' ? '当前范围没有可分析的新书签。' : 'No eligible unanalyzed bookmarks in scope.');
-    try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([baseUrl,model]),includePageContent:$('#analysis-page-content').checked}); }
-    catch { return toast(language === 'zh' ? '任务过大或书签信息无效；请缩小目录范围。' : 'Job too large or invalid. Narrow the scope.'); }
-  } else if (!job) return toast(language === 'zh' ? '没有可恢复的任务。' : 'No saved analysis job.');
-  if (job.modelId !== JSON.stringify([baseUrl,model])) return toast(language === 'zh' ? '恢复时必须使用任务原来的服务地址和模型。' : 'Resume with the original provider and model.');
+    if (!items.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前范围没有可分析的新书签。' : 'No eligible unanalyzed bookmarks in scope.'); }
+    try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl, model]),includePageContent:$('#analysis-page-content').checked}); }
+    catch { releaseAnalysisBusy(); return toast(language === 'zh' ? '任务过大或书签信息无效；请缩小目录范围。' : 'Job too large or invalid. Narrow the scope.'); }
+  } else if (!job) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有可恢复的任务。' : 'No saved analysis job.'); }
+  const currentModelId = JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl, model]);
+  if (job.modelId !== currentModelId && job.modelId !== JSON.stringify([baseUrl,model])) { releaseAnalysisBusy(); return toast(language === 'zh' ? '恢复时必须使用任务原来的服务地址和模型。' : 'Resume with the original provider and model.'); }
   if (mode === 'retry') {
-    if (job.processing?.length) return toast(language === 'zh' ? '请先点击继续以标记中断批次，核对后再重试。' : 'Resume once to mark interrupted work, then review before retrying.');
-    if (!job.failed?.length) return toast(language === 'zh' ? '没有失败批次。' : 'No failed batches.');
-    if (!confirm(language === 'zh' ? '重试失败或中断批次可能再次调用 AI 并产生费用，请先核对结果。确定重试？' : 'Retrying failed or interrupted batches can resend data and incur charges. Review results first. Retry?')) return;
-    try { job = resetFailed(job); } catch { return toast(t('aiError')); }
+    if (job.processing?.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '请先点击继续以标记中断批次，核对后再重试。' : 'Resume once to mark interrupted work, then review before retrying.'); }
+    if (!job.failed?.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有失败批次。' : 'No failed batches.'); }
+    if (!confirm(language === 'zh' ? '重试失败或中断批次可能再次调用 AI 并产生费用，请先核对结果。确定重试？' : 'Retrying failed or interrupted batches can resend data and incur charges. Review results first. Retry?')) { releaseAnalysisBusy(); return; }
+    try { job = resetFailed(job); } catch { releaseAnalysisBusy(); return toast(t('aiError')); }
   }
   const allowedFolders = allFolders.filter(item=>!item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000);
   const siteText = job.includePageContent ? (language === 'zh' ? '将访问书签网站并向 AI 发送网页标题、描述和最多 6000 字正文；网站能看到 IP 和路径。' : 'Websites will be contacted and up to 6000 characters of page text will be sent to the provider; sites see your IP and path.') : (language === 'zh' ? '仅发送标题、完整 URL 和目录，不抓取网页。' : 'Only titles, full URLs and folders will be sent; no page content will be fetched.');
-  if (!confirm(`${language === 'zh' ? '批量任务会在本地保存完整书签快照，向服务商发送数据；继续前请确认无敏感内容。' : 'This job saves full bookmark snapshots locally and sends data to the provider. Confirm there is no sensitive content.'}\n${siteText}\n${baseUrl}\n${job.bookmarks.length} ${t('scopeResults')} · ${Math.ceil(job.bookmarks.length/20)} ${language === 'zh' ? '批（费用依实际用量）' : 'batches (charges depend on usage)'}\n${language === 'zh' ? '最多发送目录数' : 'Maximum folder names sent'}: ${allowedFolders.length}\n${allowedFolders.map(item=>`• ${item.path}`).join('\n')}`)) return;
+  if (!confirm(`${language === 'zh' ? '批量任务会在本地保存完整书签快照，向服务商发送数据；继续前请确认无敏感内容。' : 'This job saves full bookmark snapshots locally and sends data to the provider. Confirm there is no sensitive content.'}\n${siteText}\n${baseUrl}\n${job.bookmarks.length} ${t('scopeResults')} · ${Math.ceil(job.bookmarks.length/20)} ${language === 'zh' ? '批（费用依实际用量）' : 'batches (charges depend on usage)'}\n${language === 'zh' ? '最多发送目录数' : 'Maximum folder names sent'}: ${allowedFolders.length}\n${allowedFolders.map(item=>`• ${item.path}`).join('\n')}`)) { releaseAnalysisBusy(); return; }
   const provider = new URL(baseUrl); const origins = [`${provider.protocol}//${provider.hostname}/*`, ...(job.includePageContent ? ['http://*/*','https://*/*'] : [])];
-  try { if (!(await chrome.permissions.request({origins}))) return toast(t('permissionDenied')); } catch { return toast(t('grantError')); }
-  if (!navigator.locks?.request) return toast(language === 'zh' ? '当前浏览器不支持任务锁，无法安全运行。' : 'A browser job lock is required.');
-  if (analysisController) return;
+  try { if (!(await chrome.permissions.contains({origins})) && !(await chrome.permissions.request({origins}))) { releaseAnalysisBusy(); return toast(t('permissionDenied')); } } catch { releaseAnalysisBusy(); return toast(t('grantError')); }
+  if (!navigator.locks?.request) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前浏览器不支持任务锁，无法安全运行。' : 'A browser job lock is required.'); }
+  if (analysisController || aiSingleActive) { releaseAnalysisBusy(); return; }
+  analysisAccepted = true;
   analysisController = new AbortController();
   try {
     await navigator.locks.request('bookmark-companion-analysis',{ifAvailable:true},async lock=>{
@@ -1261,8 +1289,7 @@ async function runBatchAnalysis(mode) {
           try { results = await analyzeBookmarks({baseUrl,model,apiKey,bookmarks:inputs,folders:safeChoices,language,signal}); }
           catch (error) {
             const classified = new Error('analysis-failed');
-            const code = error?.code === 'missing-folder' ? 'invalid-results' : classifyAnalysisError(error);
-            classified.code = code === 'http-error' || code === 'network' ? 'process-failed' : code;
+            classified.code = error?.code === 'missing-folder' ? 'invalid-results' : classifyAnalysisError(error);
             throw classified;
           }
           return results.map(result=>{const page=evidence.get(result.id); const derived=deriveSummaryEvidence(page); return {...result,basis:derived.basis,evidenceQuote:derived.evidenceQuote,evidenceStatus:page?.status || 'not-requested',evidenceAt:Date.now()};});
@@ -1296,7 +1323,7 @@ async function runBatchAnalysis(mode) {
     });
     await refresh();
   } catch { toast(language === 'zh' ? '任务未运行或保存失败，请核对进度后重试。' : 'Job could not run or save. Review its progress before retrying.'); }
-  finally { analysisController=null; }
+  finally { analysisController=null; setAnalysisBusy(false); }
 }
 async function toggleSearch() {
   if (searchEnabled) {
@@ -1529,28 +1556,32 @@ async function removeCheckedBookmark(bookmark, button) {
   } finally { operationActive = false; }
 }
 async function runAi() {
-  if (analysisController || semanticActive) return;
+  if (analysisController || semanticActive || aiSingleActive) return;
+  setAnalysisBusy(true);
+  let singleAccepted = false;
+  const releaseSingleBusy = () => { if (!singleAccepted) setAnalysisBusy(false); };
   const latest = await chrome.storage.local.get({protectionRules:{}}); protectionRules = latest.protectionRules;
   const live = flattenBookmarks(await chrome.bookmarks.getTree()); folderMap = new Map(live.folders.map(item=>[item.id,item]));
   const scopeIds = new Set(scopedBookmarks.map(item=>item.id));
   const eligible = live.bookmarks.filter(item => !hasRule(item,'noCloud'));
   const selected = aiTargetId ? eligible.filter(item => item.id === aiTargetId) : eligible.filter(item=>scopeIds.has(item.id)).slice(0,20);
-  if (!selected.length) return toast(t('aiNone'));
+  if (!selected.length) { releaseSingleBusy(); return toast(t('aiNone')); }
   const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
   const folderChoices = live.folders.filter(item => !item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000).map(item => ({id:item.id,path:item.path}));
-  if (!baseUrl || !model || !apiKey) return sayAnalysisNeedsSetup();
-  try { validateProvider({baseUrl,model,apiKey}); } catch { $('#ai-status').textContent = t('aiError'); return; }
+  if (!baseUrl || !model || !apiKey) { releaseSingleBusy(); return sayAnalysisNeedsSetup(); }
+  try { validateProvider({baseUrl,model,apiKey}); } catch { $('#ai-status').textContent = t('aiError'); releaseSingleBusy(); return; }
   const scopeCount = aiTargetId ? selected.length : eligible.filter(item=>scopeIds.has(item.id)).length;
   const limitNote = !aiTargetId && scopeCount > selected.length ? (language === 'zh' ? `当前范围 ${scopeCount} 条，这次只发送前 ${selected.length} 条。其余 ${scopeCount - selected.length} 条这次不发送，也不会保存结果。` : `This scope has ${scopeCount}. Only the first ${selected.length} are sent. The other ${scopeCount - selected.length} stay unsent and unsaved.`) : '';
   const confirmLead = aiTargetId ? (language === 'zh' ? '只发送这一条书签和可选目录名称。不发送网页正文。' : 'Only this one bookmark and the available folder names are sent. Page content is not sent.') : t('aiConfirm');
-  if (!confirm(`${confirmLead}\n\n${language === 'zh' ? '服务地址' : 'Provider'}: ${baseUrl}\n${selected.length} ${t('scopeResults')}${limitNote ? `\n${limitNote}` : ''}\n${selected.map(item => `• ${item.title} — ${item.url}`).join('\n')}\n\n${language === 'zh' ? '可选目录' : 'Available folders'} (${folderChoices.length}):\n${folderChoices.map(folder => `• ${folder.path}`).join('\n')}`)) return;
+  if (!confirm(`${confirmLead}\n\n${language === 'zh' ? '服务地址' : 'Provider'}: ${baseUrl}\n${selected.length} ${t('scopeResults')}${limitNote ? `\n${limitNote}` : ''}\n${selected.map(item => `• ${item.title} — ${item.url}`).join('\n')}\n\n${language === 'zh' ? '可选目录' : 'Available folders'} (${folderChoices.length}):\n${folderChoices.map(folder => `• ${folder.path}`).join('\n')}`)) { releaseSingleBusy(); return; }
   const providerUrl = new URL(baseUrl);
   const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
   try {
-    const granted = await chrome.permissions.request({origins:[origin]});
-    if (!granted) return toast(t('aiOriginDenied'));
-  } catch { return toast(t('aiOriginDenied')); }
-  if (analysisController || semanticActive) return;
+    const already = await chrome.permissions.contains({origins:[origin]});
+    if (!already && !(await chrome.permissions.request({origins:[origin]}))) { releaseSingleBusy(); return toast(t('aiOriginDenied')); }
+  } catch { releaseSingleBusy(); return toast(t('aiOriginDenied')); }
+  if (analysisController || semanticActive || aiSingleActive) { releaseSingleBusy(); return; }
+  singleAccepted = true;
   aiSingleActive = true;
   const button = $('#run-ai'); button.disabled = true; $('#ai-status').textContent = t('aiWorking');
   try {
@@ -1584,7 +1615,7 @@ async function runAi() {
   } catch (error) {
     $('#ai-status').textContent = error?.code === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure(error);
   }
-  finally { button.disabled = false; aiSingleActive = false; }
+  finally { button.disabled = false; aiSingleActive = false; setAnalysisBusy(false); }
 }
 $('#library-semantic').addEventListener('click',()=>{
   const query=$('#search-input').value.trim(); if (!query) return toast(language === 'zh' ? '请先输入搜索词。' : 'Enter a search query first.');

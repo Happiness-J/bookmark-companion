@@ -318,9 +318,9 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     page.once('dialog',dialog=>dialog.accept());
     await page.locator('#semantic-search').click();
     await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 2);
-    await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'process-failed'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
+    await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'network'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
     await page.locator('#refresh-button').click();
-    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('did not finish') && document.querySelector('#analysis-failures').textContent.includes('No bookmarks were changed') && document.querySelector('#analysis-failures').textContent.includes('Retry failures') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
+    await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('could not be reached') && document.querySelector('#analysis-failures').textContent.includes('no bookmark was moved') && document.querySelector('#analysis-failures').textContent.includes('Retry failures') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
     assert.deepEqual(errors,[]);
     await context.close();
   } finally {
