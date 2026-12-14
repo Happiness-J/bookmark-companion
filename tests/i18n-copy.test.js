@@ -87,13 +87,23 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
     assert.equal(strings.en[key].includes('Allow bookmark access'), true);
     assert.equal(strings.zh[key].includes('允许访问书签'), true);
   }
-  assert.equal(strings.en.permissionBlockedLibrary.includes('cannot be read'), true);
+  assert.equal(strings.en.permissionBlockedLibrary.includes('cannot read titles'), true);
   assert.equal(strings.zh.permissionBlockedDuplicates.includes('没有删除'), true);
   assert.equal(strings.en.permissionBlockedHealth.includes('no addresses are opened'), true);
-  assert.equal(strings.en.permissionBlockedInbox.includes('nothing is listed'), true);
+  assert.equal(strings.en.permissionBlockedInbox.includes('none are listed'), true);
+  assert.equal(strings.en.permissionBlockedInbox.includes('stays on this device'), true);
   assert.equal(strings.zh.permissionBlockedInbox.includes('没有移动'), true);
+  assert.equal(strings.zh.permissionBlockedInbox.includes('还留在这台电脑上'), true);
   assert.equal(strings.en.permissionBlockedActivity.includes('Nothing was changed'), true);
+  assert.equal(strings.en.permissionBlockedActivity.includes('stays on this device'), true);
   assert.equal(strings.zh.permissionBlockedActivity.includes('没有改动'), true);
+  assert.equal(strings.zh.permissionBlockedActivity.includes('还留在这台电脑上'), true);
+  assert.equal(strings.en.permissionBlockedLibrary.includes('cannot read titles'), true);
+  assert.equal(strings.zh.permissionBlockedLibrary.includes('读不到标题'), true);
+  assert.equal(strings.en.revoked.includes('Nothing was moved or deleted'), true);
+  assert.equal(strings.zh.revoked.includes('没有移动或删除'), true);
+  assert.equal(strings.en.searchDisabled.includes('Bookmarks were not changed'), true);
+  assert.equal(strings.zh.searchDisabled.includes('书签没有改动'), true);
   assert.equal(strings.en.libraryEmptyAll.includes('Nothing saved yet'), true);
   assert.equal(strings.zh.libraryEmptyAll.includes('还没有书签'), true);
   assert.equal(strings.en.libraryListed, 'Listed {listed} of {matched}');

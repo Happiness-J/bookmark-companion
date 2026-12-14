@@ -21,8 +21,18 @@
   }
   const chinese = /^zh\b/i.test(language);
   const labels = chinese
-    ? { heading: '已收藏的相关书签', saved: '已收藏' }
-    : { heading: 'Related bookmarks', saved: 'Saved' };
+    ? {
+      heading: '已收藏的相关书签', saved: '已收藏',
+      unavailable: '这次没有比对上已收藏的书签。打开 Bookmark Companion，允许访问书签并开启搜索页提醒，然后刷新这个页面。搜索结果本身没有改动。',
+      none: '已收藏的书签里没有和这个搜索词匹配的。换个词，或到 Bookmark Companion 里搜标题和网址。',
+      more: '相关收藏只列出 {shown} 条，一共 {total} 条。其余的到 Bookmark Companion 里看。'
+    }
+    : {
+      heading: 'Related bookmarks', saved: 'Saved',
+      unavailable: 'Saved bookmarks were not compared. Open Bookmark Companion, allow bookmark access, turn on search-page reminders, then refresh this page. These search results were not changed.',
+      none: 'No saved bookmark matches this search. Try another word, or search titles and addresses in Bookmark Companion.',
+      more: 'Showing {shown} of {total} related bookmarks. Open Bookmark Companion to see the rest.'
+    };
 
   let currentKey = null;
   let currentData = null;
@@ -230,10 +240,18 @@
     const bookmarkedUrls = Array.isArray(response.bookmarkedUrls)
       ? response.bookmarkedUrls.filter(value => typeof value === 'string')
       : [];
-    return { results, bookmarkedUrls };
+    const total = Number.isInteger(response.total) && response.total >= results.length ? response.total : results.length;
+    return { results, bookmarkedUrls, total, unavailable: false };
   }
 
-  function makePanel(results) {
+  function panelNote(text) {
+    const note = document.createElement('p');
+    note.textContent = text;
+    Object.assign(note.style, { margin: '0 0 8px', color: '#526e74', fontSize: '12px' });
+    return note;
+  }
+
+  function makePanel(results, note) {
     const section = document.createElement('section');
     section.setAttribute(OWNED, '');
     section.setAttribute('aria-label', labels.heading);
@@ -247,6 +265,7 @@
     heading.textContent = labels.heading;
     Object.assign(heading.style, { fontSize: '14px', fontWeight: '700', marginBottom: '6px' });
     section.appendChild(heading);
+    if (note) section.appendChild(panelNote(note));
     const list = document.createElement('ul');
     Object.assign(list.style, { listStyle: 'none', padding: '0', margin: '0' });
     for (const result of results) {
@@ -271,6 +290,17 @@
     return section;
   }
 
+  function statusNote(data) {
+    if (!data) return '';
+    if (data.unavailable) return labels.unavailable;
+    const total = Number.isInteger(data.total) ? data.total : data.results.length;
+    if (!data.results.length) return labels.none;
+    if (total > data.results.length) {
+      return labels.more.replace('{shown}', String(data.results.length)).replace('{total}', String(total));
+    }
+    return '';
+  }
+
   function render(root, entries, data, page) {
     // If a DDG result is inside a list item, put the panel in its own list item
     // rather than inserting a section directly among the search page's LIs.
@@ -278,11 +308,12 @@
       root.parentElement.tagName === 'LI' && root.parentElement.parentElement &&
       /^(UL|OL)$/.test(root.parentElement.parentElement.tagName) ? root.parentElement : null;
     const panelAnchor = resultItem || root;
-    if (data.results.length && panelAnchor.parentNode) {
-      const nextPanelKey = JSON.stringify([data.results, Boolean(resultItem)]);
+    const note = statusNote(data);
+    if ((data.results.length || note) && panelAnchor.parentNode) {
+      const nextPanelKey = JSON.stringify([data.results, note, Boolean(resultItem)]);
       if (!panel || nextPanelKey !== panelKey) {
         removePanel();
-        panel = makePanel(data.results);
+        panel = makePanel(data.results, note);
         if (resultItem) {
           const item = document.createElement('li');
           item.setAttribute(OWNED, '');
@@ -361,6 +392,8 @@
             if (requestGeneration !== generation || key !== currentKey) return;
             if (failed || !response || typeof response !== 'object' || response.error) {
               requestFailed = true;
+              currentData = { results: [], bookmarkedUrls: [], unavailable: true, reason: response && response.error ? String(response.error) : 'Unavailable' };
+              scheduleUpdate();
               return;
             }
             requestFailed = false;
@@ -370,11 +403,14 @@
         } catch (_) {
           if (requestGeneration === generation && key === currentKey) {
             requestFailed = true;
+            currentData = { results: [], bookmarkedUrls: [], unavailable: true, reason: 'Unavailable' };
+            scheduleUpdate();
           }
         }
       }, REQUEST_DELAY_MS);
     }
     if (currentData) render(root, entries, currentData, context.page);
+    else if (requestFailed) render(root, entries, { results: [], bookmarkedUrls: [], unavailable: true }, context.page);
   }
 
   function scheduleUpdate() {

@@ -121,7 +121,7 @@ test('unapproved senders and disabled permission are rejected',async()=>{
   enabled=false;
   assert.equal((await request({type:'SEARCH_PAGE',query:'guide'})).error,'Disabled');
   enabled=true; granted=false;
-  assert.equal((await request({type:'SEARCH_PAGE',query:'guide'})).error,'Disabled');
+  assert.equal((await request({type:'SEARCH_PAGE',query:'guide'})).error,'Need bookmark access');
   granted=true;
   assert.equal(await request({type:'UNKNOWN'}),undefined);
 });
@@ -151,6 +151,24 @@ test('omnibox default suggestion says what Enter will do', async () => {
   assert.equal(matches[0].content, 'e');
   assert.equal(matches[0].description, 'Fragment guide');
   assert.equal(omnibox.defaults.at(-1).description, 'Press Enter to open the first match: Fragment guide');
+  const many = [];
+  const children = tree[0].children[0].children;
+  for (let index = 0; index < 6; index += 1) {
+    const item = {id:`extra-${index}`, parentId:'1', title:`Guide extra ${index}`, url:`https://example.com/guide-extra-${index}`};
+    children.push(item);
+    many.push(item);
+  }
+  try {
+    const limited = await suggestFor('guide');
+    assert.equal(limited.length, 5);
+    assert.equal(omnibox.defaults.at(-1).description, 'Showing 5 of 9. Press Enter to open the first: Fragment guide. Open Bookmark Companion to see the rest');
+    uiLanguage = 'zh';
+    await suggestFor('guide');
+    assert.equal(omnibox.defaults.at(-1).description, '只列出 5 条，一共 9 条。按回车打开第一条：Fragment guide。其余的到 Bookmark Companion 里看');
+    uiLanguage = 'en';
+  } finally {
+    for (const item of many) children.splice(children.indexOf(item), 1);
+  }
   uiLanguage = 'zh';
   await suggestFor('guide & <notes>');
   assert.equal(omnibox.defaults.at(-1).description, '没有匹配的书签。按回车打开 Bookmark Companion');

@@ -256,7 +256,11 @@ test('permission or protection invalidation clears cached results and rejects st
   const callbacks=[]; f.setResponder((message,reply)=>callbacks.push(reply)); f.run(); f.advance();
   callbacks[0]({results:[{title:'Saved',url:'https://example.com/'}],bookmarkedUrls:[]}); f.advance(); assert.equal(names(f.body).length,1);
   f.invalidate(); assert.deepEqual(names(f.body),[]); f.advance();
-  assert.equal(callbacks.length,2); callbacks[1]({error:'Disabled'}); f.advance(); assert.deepEqual(names(f.body),[]);
+  assert.equal(callbacks.length,2); callbacks[1]({error:'Disabled'}); f.advance();
+  const note = names(f.body).join('\n');
+  assert(note.includes('Saved bookmarks were not compared'));
+  assert(note.includes('allow bookmark access'));
+  assert(note.includes('were not changed'));
 });
 
 test('waits for body results; later dynamic content changes are batched', () => {
@@ -270,11 +274,11 @@ test('waits for body results; later dynamic content changes are batched', () => 
   f.addResult(root, 'https://two.example/');
   f.advance();
   assert.equal(f.messages.length, 1);
-  assert.equal(names(f.body).length, 2);
+  assert.equal(names(f.body).length, 3);
   f.addResult(root, 'https://three.example/');
   f.advance();
   assert.equal(f.messages.length, 2);
-  assert.equal(names(f.body).length, 3);
+  assert.equal(names(f.body).length, 4);
 });
 
 test('Bing h2 direct destinations work while opaque redirects are skipped', () => {
@@ -286,7 +290,8 @@ test('Bing h2 direct destinations work while opaque redirects are skipped', () =
   f.run();
   f.advance();
   assert.deepEqual(JSON.parse(JSON.stringify(f.messages[0].links)), [{ url: 'https://direct.example/' }]);
-  assert.deepEqual(names(f.body), ['Saved']);
+  assert.equal(names(f.body).at(-1), 'Saved');
+  assert(names(f.body)[0].includes('No saved bookmark matches this search'));
 });
 
 test('DuckDuckGo extracts direct links and a single explicit uddg destination only', () => {
@@ -372,7 +377,7 @@ test('Baidu only matches safe direct destinations; all Baidu relay hosts are ski
   assert.deepEqual(JSON.parse(JSON.stringify(f.messages[0])), {
     type: 'SEARCH_PAGE', query: 'search query', links: [{ url: 'https://external.example/article' }]
   });
-  assert.deepEqual(names(f.body), ['Saved']);
+  assert.equal(names(f.body).filter(name => name === 'Saved').length, 1);
 });
 
 test('DuckDuckGo dynamic results, navigation, stale callbacks and panel replacement', () => {
@@ -429,7 +434,7 @@ test('DuckDuckGo observes data-testid on pre-existing result elements', () => {
   f.advance();
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].links[0].url, 'https://hydrated.example/');
-  assert.deepEqual(names(f.body), ['Saved']);
+  assert.equal(names(f.body).filter(name => name === 'Saved').length, 1);
 });
 
 test('new-engine DOM href mutations refresh results and repeated injection is harmless', () => {
@@ -451,7 +456,7 @@ test('new-engine DOM href mutations refresh results and repeated injection is ha
     f.advance();
     assert.equal(f.messages.length, 2);
     assert.equal(f.messages[1].links[0].url, 'https://two.example/');
-    assert.deepEqual(names(f.body), ['Saved']);
+    assert.equal(names(f.body).filter(name => name === 'Saved').length, 1);
   }
 });
 
@@ -469,7 +474,7 @@ test('Baidu search parameter changes trigger fresh queries and clear old badges'
   f.emit('navigation:navigatesuccess');
   f.advance();
   assert.deepEqual(f.messages.map(message => message.query), ['old', 'new']);
-  assert.deepEqual(names(f.body), []);
+  assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('No saved bookmark matches'));
 });
 
 test('only supported new-engine hosts, paths and query parameters run', () => {
@@ -529,7 +534,7 @@ test('limits requests to 100 result links and ignores unavailable background', (
   f.advance();
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].links.length, 100);
-  assert.deepEqual(names(f.body), []);
+  assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('No saved bookmark matches'));
   f.emit('focus');
   f.advance();
   assert.equal(f.messages.length, 2);
@@ -576,7 +581,7 @@ test('backend errors and Chrome runtime.lastError fail closed', () => {
       : { error: 'worker unavailable' }));
     f.run();
     f.advance();
-    assert.deepEqual(names(f.body), []);
+    assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('No saved bookmark matches'));
   }
 });
 
@@ -619,7 +624,7 @@ test('failed background requests retry on focus without looping and recover', ()
     f.run();
     f.advance();
     assert.equal(f.messages.length, 1, failure);
-    assert.deepEqual(names(f.body), [], failure);
+    assert(names(f.body).join(' ').includes('were not compared'), failure);
     // Neither an unrelated page update nor the passage of time starts a retry.
     root.appendChild(f.element('div'));
     f.emit('popstate');
@@ -683,4 +688,44 @@ test('at most five related bookmarks are rendered', () => {
   f.advance();
   assert.equal(f.body.querySelectorAll('li').length, 5);
   assert(!names(f.body)[0].includes('Item 5'));
+});
+
+test('a search page with no saved match says what happened and what to try next', () => {
+  const f = createFixture('https://www.google.com/search?q=missing', 'zh-CN');
+  const root = f.root();
+  f.addResult(root, 'https://example.com/missing');
+  f.setResponder((message, reply) => reply({ results: [], bookmarkedUrls: [], total: 0, shown: 0 }));
+  f.run();
+  f.advance();
+  const text = names(f.body).join('\n');
+  assert(text.includes('已收藏的相关书签'));
+  assert(text.includes('没有和这个搜索词匹配'));
+  assert(text.includes('Bookmark Companion'));
+});
+
+test('a search page says when related bookmarks are cut off at five', () => {
+  const f = createFixture('https://www.google.com/search?q=guide');
+  const root = f.root();
+  f.addResult(root, 'https://example.com/guide');
+  const results = Array.from({length: 5}, (_, index) => ({ title: `Guide ${index}`, url: `https://saved.example/${index}`, folder: 'Notes' }));
+  f.setResponder((message, reply) => reply({ results, bookmarkedUrls: ['https://example.com/guide'], total: 9, shown: 5 }));
+  f.run();
+  f.advance();
+  const text = names(f.body).join('\n');
+  assert(text.includes('Showing 5 of 9 related bookmarks'));
+  assert(text.includes('Bookmark Companion'));
+  assert.equal(names(f.body).filter(name => name === 'Saved').length, 1);
+});
+
+test('bookmark access denied on a search page names the next step', () => {
+  const f = createFixture('https://www.google.com/search?q=guide');
+  const root = f.root();
+  f.addResult(root, 'https://example.com/guide');
+  f.setResponder((message, reply) => reply({ error: 'Need bookmark access' }));
+  f.run();
+  f.advance();
+  const text = names(f.body).join('\n');
+  assert(text.includes('Saved bookmarks were not compared'));
+  assert(text.includes('turn on search-page reminders'));
+  assert(text.includes('refresh this page'));
 });

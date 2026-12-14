@@ -47,13 +47,15 @@ const OMNIBOX_COPY = {
     start: 'Type keywords to search bookmarks',
     needPermission: 'Bookmark access is required. Press Enter to open Bookmark Companion and allow it',
     match: 'Press Enter to open the first match: {title}',
-    none: 'No matching bookmarks. Press Enter to open Bookmark Companion'
+    none: 'No matching bookmarks. Press Enter to open Bookmark Companion',
+    more: 'Showing 5 of {total}. Press Enter to open the first: {title}. Open Bookmark Companion to see the rest'
   },
   zh: {
     start: '输入关键词搜索书签',
     needPermission: '需要先允许访问书签。按回车打开 Bookmark Companion 去授权',
     match: '按回车打开第一条匹配：{title}',
-    none: '没有匹配的书签。按回车打开 Bookmark Companion'
+    none: '没有匹配的书签。按回车打开 Bookmark Companion',
+    more: '只列出 5 条，一共 {total} 条。按回车打开第一条：{title}。其余的到 Bookmark Companion 里看'
   }
 };
 function omniboxText(key, values) {
@@ -70,7 +72,8 @@ async function omniboxMatches(query) {
   const hidden = expandedRules(bookmarks,folders,stored.protectionRules,'noSearch');
   return {
     bookmarks, hidden,
-    matches: searchBookmarks(query, bookmarks.filter(item => !hidden.has(item.id)), stored.metadata, 5, true)
+    matches: searchBookmarks(query, bookmarks.filter(item => !hidden.has(item.id)), stored.metadata, 5, true),
+    total: searchBookmarks(query, bookmarks.filter(item => !hidden.has(item.id)), stored.metadata, Number.MAX_SAFE_INTEGER, true).length
   };
 }
 async function openExtensionPage() {
@@ -85,9 +88,14 @@ chrome.omnibox.onInputChanged.addListener((text, suggest) => {
       setOmniboxDefault(omniboxText('needPermission'));
       return [];
     }
-    const {matches: results} = await omniboxMatches(text);
+    const {matches: results, total} = await omniboxMatches(text);
     const first = results[0];
-    setOmniboxDefault(first ? omniboxText('match', {title: first.title}) : omniboxText('none'));
+    const description = !first
+      ? omniboxText('none')
+      : total > results.length
+        ? omniboxText('more', {total, title: first.title})
+        : omniboxText('match', {title: first.title});
+    setOmniboxDefault(description);
     return results.map(item => ({content: item.id, description: escapeOmniboxXml(item.title)}));
   })().then(suggest).catch(() => suggest([]));
 });
@@ -118,7 +126,8 @@ async function searchPage(message, sender) {
   try { senderUrl = new URL(sender.url); } catch { return { error: 'Invalid sender' }; }
   if (sender.id !== chrome.runtime.id || !SEARCH_HOSTS.has(senderUrl.hostname) || senderUrl.protocol !== 'https:' || senderUrl.pathname !== SEARCH_PATHS.get(senderUrl.hostname)) return { error: 'Invalid sender' };
   const enabled = await chrome.storage.local.get({ searchEnabled: false, searchEngines: ['google','bing'], metadata: {}, protectionRules: {} });
-  if (!enabled.searchEnabled || !enabled.searchEngines.includes(SEARCH_ENGINE_IDS.get(senderUrl.hostname)) || !(await chrome.permissions.contains({ permissions: ['bookmarks'] }))) return { error: 'Disabled' };
+  if (!(await chrome.permissions.contains({ permissions: ['bookmarks'] }))) return { error: 'Need bookmark access' };
+  if (!enabled.searchEnabled || !enabled.searchEngines.includes(SEARCH_ENGINE_IDS.get(senderUrl.hostname))) return { error: 'Disabled' };
   const queryParam = senderUrl.hostname === 'www.baidu.com' ? 'wd' : 'q';
   const actualQuery = senderUrl.searchParams.get(queryParam) || '';
   if (typeof message.query !== 'string') return { error: 'Invalid query' };
@@ -141,9 +150,10 @@ async function searchPage(message, sender) {
       if (normalized && knownUrls.has(normalized)) bookmarkedUrls.push(item.url);
     } catch { /* Invalid result link. */ }
   }
-  const results = searchBookmarks(query, bookmarksWithoutQuery, enabled.metadata, 5, true)
+  const ranked = searchBookmarks(query, bookmarksWithoutQuery, enabled.metadata, Number.MAX_SAFE_INTEGER, true);
+  const results = ranked.slice(0, 5)
     .map(({ id, title, url, path }) => ({ id, title, url, folder: path }));
-  return { results, bookmarkedUrls };
+  return { results, bookmarkedUrls, total: ranked.length, shown: results.length };
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
