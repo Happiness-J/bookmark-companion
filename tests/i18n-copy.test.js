@@ -112,7 +112,11 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.searchDisabled.includes('Bookmarks were not changed'), true);
   assert.equal(strings.zh.searchDisabled.includes('书签没有改动'), true);
   assert.equal(strings.en.libraryEmptyAll.includes('Nothing saved yet'), true);
+  assert.equal(strings.en.libraryEmptyAll.includes('already on'), true);
+  assert.equal(strings.en.libraryEmptyAll.includes('Allow bookmark access'), false);
   assert.equal(strings.zh.libraryEmptyAll.includes('还没有书签'), true);
+  assert.equal(strings.zh.libraryEmptyAll.includes('已经允许'), true);
+  assert.equal(strings.zh.libraryEmptyAll.includes('允许访问之后'), false);
   assert.equal(strings.en.welcomeDeclined.includes('Nothing was changed'), true);
   assert.equal(strings.en.welcomeDeclined.includes('Allow bookmark access'), true);
   assert.equal(strings.zh.welcomeDeclined.includes('没有改动'), true);
