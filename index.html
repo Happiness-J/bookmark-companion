@@ -9,32 +9,32 @@
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><div class="brand-icon">✦</div><div><strong>Bookmark<br>Companion</strong><span data-i18n="brandTag">BOOKMARKS, KEPT SIMPLE</span></div></div>
+      <div class="brand"><div class="brand-icon" aria-hidden="true">✦</div><div><strong>Bookmark<br>Companion</strong><span data-i18n="brandTag">BOOKMARKS, KEPT SIMPLE</span></div></div>
       <nav aria-label="Navigation">
-        <button class="nav-item active" data-view="library"><span>◫</span><span data-i18n="navLibrary">Library</span></button>
-        <button class="nav-item" data-view="organize"><span>✧</span><span data-i18n="navOrganize">Organize</span><span class="nav-count" id="suggestion-count">0</span></button>
-        <button class="nav-item" data-view="inbox"><span>☷</span><span data-i18n="navInbox">Review inbox</span></button>
-        <button class="nav-item" data-view="duplicates"><span>≋</span><span data-i18n="navDuplicates">Duplicates</span></button>
-        <button class="nav-item" data-view="health"><span>◉</span><span data-i18n="navHealth">Link check</span></button>
-        <button class="nav-item" data-view="activity"><span>↶</span><span data-i18n="navActivity">Activity</span></button>
+        <button class="nav-item active" data-view="library"><span aria-hidden="true">◫</span><span data-i18n="navLibrary">Library</span></button>
+        <button class="nav-item" data-view="organize"><span aria-hidden="true">✧</span><span data-i18n="navOrganize">Organize</span><span class="nav-count" id="suggestion-count">0</span></button>
+        <button class="nav-item" data-view="inbox"><span aria-hidden="true">☷</span><span data-i18n="navInbox">Review inbox</span></button>
+        <button class="nav-item" data-view="duplicates"><span aria-hidden="true">≋</span><span data-i18n="navDuplicates">Duplicates</span></button>
+        <button class="nav-item" data-view="health"><span aria-hidden="true">◉</span><span data-i18n="navHealth">Link check</span></button>
+        <button class="nav-item" data-view="activity"><span aria-hidden="true">↶</span><span data-i18n="navActivity">Activity</span></button>
         <div class="nav-caption" data-i18n="navPreferences">SETTINGS</div>
-        <button class="nav-item" data-view="settings"><span>⚙</span><span data-i18n="navSettings">Settings & privacy</span></button>
+        <button class="nav-item" data-view="settings"><span aria-hidden="true">⚙</span><span data-i18n="navSettings">Settings & privacy</span></button>
       </nav>
-      <div class="sidebar-note"><span class="note-icon">⌁</span><div><strong data-i18n="privateByDefault">Stays on this device</strong><p data-i18n="sidebarPrivacy">Nothing moves or gets deleted unless you confirm it.</p></div></div>
+      <div class="sidebar-note"><span class="note-icon" aria-hidden="true">⌁</span><div><strong data-i18n="privateByDefault">Stays on this device</strong><p data-i18n="sidebarPrivacy">Nothing moves or gets deleted unless you confirm it.</p></div></div>
       <div class="sidebar-footer"><span id="app-version" hidden></span><button class="text-button" id="language-toggle">中文 / EN</button></div>
     </aside>
     <main class="main">
       <header class="topbar"><div><span class="eyebrow" data-i18n="eyebrow">A LITTLE MORE CLARITY</span><h1 data-i18n="appTitle">Your bookmarks, rediscovered.</h1><p data-i18n="appSubtitle">Find what you saved. Move it only when you say so.</p></div><button class="button subtle" id="refresh-button" data-i18n="refresh">↻ Refresh</button></header>
       <section id="onboarding" class="welcome card" hidden>
-        <div class="welcome-art"><span>✦</span><span>◫</span><span>✧</span></div>
+        <div class="welcome-art"><span>✦</span><span aria-hidden="true">◫</span><span aria-hidden="true">✧</span></div>
         <div><span class="eyebrow" data-i18n="welcomeEyebrow">LET'S GET STARTED</span><h2 data-i18n="welcomeTitle">Start by allowing bookmark access.</h2><p data-i18n="welcomeText">Chrome asks for read and change together. This extension still will not move or delete anything unless you confirm. You can say no and decide later.</p><div class="button-row"><button class="button primary" id="grant-bookmarks" data-i18n="allowBookmarks">Allow bookmark access</button><button class="button subtle" id="decline-bookmarks" data-i18n="notNow">Not now</button></div><p class="small" data-i18n="welcomeNote">No analysis or upload starts automatically. You can revoke access in Settings.</p><p id="bookmark-permission-note" class="small" hidden></p></div>
       </section>
       <section id="workspace" hidden>
         <div class="section-head"><div><span class="eyebrow" data-i18n="scopeLabel">YOUR SCOPE</span><div class="scope-row"><label for="scope-select" data-i18n="scope">Look at</label><select id="scope-select"></select></div><p class="helper" data-i18n="scopeHint">The whole library, or one folder and everything inside it.</p></div><div class="scope-badge"><span class="status-dot"></span><span data-i18n="localOnly">Local by default</span></div></div>
         <div id="summary" class="stat-grid"></div>
         <section class="view" data-panel="library">
-          <div class="content-head"><div><span class="eyebrow" data-i18n="libraryEyebrow">YOUR COLLECTION</span><h2 data-i18n="libraryTitle">The library</h2><p data-i18n="librarySubtitle">Browse the folder you picked. A search looks through everything you saved.</p><p id="search-scope-hint" class="small"></p></div><div class="searchbox"><span>⌕</span><input id="search-input" data-placeholder="searchPlaceholder" placeholder="Search titles, addresses, folders or notes" type="search"></div></div>
-          <div class="toolbar"><span id="library-count"></span><div class="button-row"><label class="field library-sort"><span data-i18n="librarySortLabel">Sort</span><select id="library-sort"><option value="recent" data-i18n="librarySortRecent">Recently added</option><option value="title" data-i18n="librarySortTitle">By title</option></select></label><label class="check-label"><input type="checkbox" id="new-only"><span data-i18n="newOnly">Recently added</span></label><button class="button subtle small-button" id="library-semantic" data-i18n="librarySemantic">AI semantic search</button></div></div>
+          <div class="content-head"><div><span class="eyebrow" data-i18n="libraryEyebrow">YOUR COLLECTION</span><h2 data-i18n="libraryTitle">The library</h2><p data-i18n="librarySubtitle">Browse the folder you picked. A search looks through everything you saved.</p><p id="search-scope-hint" class="small"></p></div><div class="searchbox"><label for="search-input"><span aria-hidden="true">⌕</span><span class="visually-hidden" data-i18n="searchPlaceholder">Search titles, addresses, folders or notes</span></label><input id="search-input" data-placeholder="searchPlaceholder" placeholder="Search titles, addresses, folders or notes" type="search" aria-describedby="search-scope-hint"></div></div>
+          <div class="toolbar"><span id="library-count"></span><div class="button-row"><label class="field library-sort" for="library-sort"><span data-i18n="librarySortLabel">Sort</span><select id="library-sort"><option value="recent" data-i18n="librarySortRecent">Recently added</option><option value="title" data-i18n="librarySortTitle">By title</option></select></label><label class="check-label"><input type="checkbox" id="new-only"><span data-i18n="newOnly">Recently added</span></label><button class="button subtle small-button" id="library-semantic" data-i18n="librarySemantic">AI semantic search</button></div></div>
           <div id="library-list" class="list card"></div>
         </section>
         <section class="view" data-panel="organize" hidden>

@@ -85,7 +85,7 @@ function syncBookmarkDenial() {
 }
 function translate() {
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
-  document.querySelectorAll('[data-i18n]').forEach(node => { node.textContent = t(node.dataset.i18n); });
+  document.querySelectorAll('[data-i18n]').forEach(node => { const text = t(node.dataset.i18n); if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text); else node.textContent = text; });
   syncBookmarkDenial();
   document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
   const checkButton = $('#check-links');
@@ -375,8 +375,36 @@ function bookmarkRow(bookmark) {
   row.append(icon,main); return { row, main };
 }
 function highlightLibrarySelection() {
+  const list = $('#library-list');
+  const searching = Boolean($('#search-input')?.value.trim());
+  const active = searching && selectionState.index >= 0;
+  if (list) {
+    if (searching) {
+      list.setAttribute('role', 'listbox');
+      list.setAttribute('aria-label', language === 'zh' ? '搜索结果' : 'Search results');
+    } else {
+      list.removeAttribute('role');
+      list.removeAttribute('aria-label');
+      list.removeAttribute('aria-activedescendant');
+    }
+    if (active) list.setAttribute('aria-activedescendant', `library-result-${selectionState.index}`);
+    else list.removeAttribute('aria-activedescendant');
+  }
+  const search = $('#search-input');
+  if (search) {
+    search.setAttribute('aria-controls', 'library-list');
+    search.setAttribute('aria-expanded', active ? 'true' : 'false');
+  }
   libraryRows.forEach((row, index) => {
     const selected = index === selectionState.index;
+    row.id = `library-result-${index}`;
+    if (searching) {
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', selected ? 'true' : 'false');
+    } else {
+      row.removeAttribute('role');
+      row.removeAttribute('aria-selected');
+    }
     row.classList.toggle('selected', selected);
     if (!selected) return;
     const rect = row.getBoundingClientRect();
@@ -1504,7 +1532,7 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'action-confirm-title');
   const card = el('div', 'confirm-card', '');
-  const heading = el('p', 'confirm-title', title);
+  const heading = el('h2', 'confirm-title', title);
   heading.id = 'action-confirm-title';
   card.append(heading);
   if (body) card.append(el('p', 'confirm-body', body));
@@ -1527,6 +1555,7 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
   dialog.append(card);
   document.body.append(dialog);
   trapConfirmFocus(dialog, [cancel, proceed]);
+  const returnFocus = document.activeElement;
   cancel.focus();
   return new Promise(resolve => {
     let settled = false;
@@ -1535,6 +1564,7 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
       settled = true;
       dialog.remove();
       resolve(accepted);
+      if (returnFocus && returnFocus.isConnected && returnFocus !== document.body) returnFocus.focus();
     };
     cancel.addEventListener('click', () => finish(false));
     proceed.addEventListener('click', () => finish(true));
@@ -1552,6 +1582,7 @@ function confirmHealthCheck() {
   dialog.id = 'health-confirm';
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', 'health-confirm-title');
   const card = el('div', 'confirm-card', '');
   const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length;
   const plan = healthRunPlan(eligible);
@@ -1560,6 +1591,9 @@ function confirmHealthCheck() {
       ? `符合条件的有 ${eligible} 条。这次只检查前 ${plan.planned} 条，其余 ${plan.beyondLimit} 条不打开。`
       : `${eligible} are eligible. This pass checks the first ${plan.planned}. The other ${plan.beyondLimit} are not opened.`)
     : '';
+  const healthTitle = el('h2', 'confirm-title', t('healthTitle'));
+  healthTitle.id = 'health-confirm-title';
+  card.append(healthTitle);
   card.append(el('p', '', `${t('confirmHealth', { scope: libraryScopeName(), count: plan.planned })}${limitNote ? `
 
 ${limitNote}` : ''}`));
@@ -1573,6 +1607,7 @@ ${limitNote}` : ''}`));
   dialog.append(card);
   document.body.append(dialog);
   trapConfirmFocus(dialog, [cancel, proceed]);
+  const returnFocus = document.activeElement;
   cancel.focus();
   return new Promise(resolve => {
     let settled = false;
@@ -1581,6 +1616,7 @@ ${limitNote}` : ''}`));
       settled = true;
       dialog.remove();
       resolve(accepted);
+      if (returnFocus && returnFocus.isConnected && returnFocus !== document.body) returnFocus.focus();
     };
     cancel.addEventListener('click', () => finish(false));
     proceed.addEventListener('click', () => finish(true));
