@@ -1141,6 +1141,11 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
     assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);
     await row.locator('button', { hasText: 'Move here' }).click();
     await dialog.waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => document.getElementById('action-confirm').contains(document.activeElement)), true);
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);

@@ -1464,6 +1464,28 @@ async function toggleSearch() {
   } catch { await renderPermissionStatus(); toast(t('grantError')); }
 }
 
+
+function trapConfirmFocus(dialog, buttons) {
+  dialog.addEventListener('keydown', event => {
+    if (event.key !== 'Tab') return;
+    const focusable = buttons.filter(button => button.isConnected);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || !dialog.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+      return;
+    }
+    if (active === last || !dialog.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+}
 function confirmAction({ title, body = '', rows = [] } = {}) {
   const existing = $('#action-confirm');
   if (existing) existing.remove();
@@ -1496,6 +1518,7 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
   card.append(actions);
   dialog.append(card);
   document.body.append(dialog);
+  trapConfirmFocus(dialog, [cancel, proceed]);
   cancel.focus();
   return new Promise(resolve => {
     let settled = false;
@@ -1541,16 +1564,20 @@ ${limitNote}` : ''}`));
   card.append(actions);
   dialog.append(card);
   document.body.append(dialog);
+  trapConfirmFocus(dialog, [cancel, proceed]);
   cancel.focus();
   return new Promise(resolve => {
+    let settled = false;
     const finish = accepted => {
+      if (settled) return;
+      settled = true;
       dialog.remove();
       resolve(accepted);
     };
     cancel.addEventListener('click', () => finish(false));
     proceed.addEventListener('click', () => finish(true));
     dialog.addEventListener('click', event => { if (event.target === dialog) finish(false); });
-    dialog.addEventListener('keydown', event => { if (event.key === 'Escape') finish(false); });
+    dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); finish(false); } });
   });
 }
 async function checkLinks() {

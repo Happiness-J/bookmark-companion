@@ -17,7 +17,7 @@ const tree = [{ id:'0', children:[{ id:'1', title:'Library', children:[
 ]}]}];
 globalThis.chrome = {
   runtime:{id:'extension-id',getURL:path=>path,onInstalled:{addListener(){}},onMessage:{addListener(callback){listener=callback;}}},
-  action:{onClicked:{addListener(){}}},
+  action:{onClicked:{addListener(callback){actionClicked=callback;}}},
   omnibox:{
     onInputChanged:{addListener(callback){omnibox.changed=callback;}},
     onInputEntered:{addListener(callback){omnibox.entered=callback;}},
@@ -32,6 +32,7 @@ globalThis.chrome = {
   tabs:{create:async options=>{created.push(options);}}
 };
 const created = [];
+let actionClicked;
 await import('../src/background.js');
 const sender = {id:'extension-id',url:'https://www.google.com/search?q=guide'};
 function request(message, from = sender) {
@@ -227,4 +228,10 @@ test('accepting the typed query opens the first match or the extension page', as
   await omnibox.entered('guide');
   assert.deepEqual(created, [{url:'index.html'}]);
   granted = true;
+});
+
+test('toolbar click opens the full page and does not open a popup', async () => {
+  created.length = 0;
+  actionClicked();
+  assert.deepEqual(created, [{url:'index.html'}]);
 });
