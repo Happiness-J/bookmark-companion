@@ -73,6 +73,10 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.match(shown('en', 'recentHint'), /not the same as sorting/);
   assert.equal(shown('zh', 'folder'), '文件夹');
   assert.equal(shown('en', 'folder'), 'Folder');
+  assert.match(shown('en', 'protectionText'), /not suggested for a move or a removal/);
+  assert.match(shown('en', 'protectionText'), /until you refresh it/);
+  assert.match(shown('zh', 'protectionText'), /不会出现在移动或删除建议里/);
+  assert.match(shown('zh', 'protectionText'), /要刷新那一页/);
 });
 
 test('a blank bookmark title is labeled instead of showing the address as the name', () => {
