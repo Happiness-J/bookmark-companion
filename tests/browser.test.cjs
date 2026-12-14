@@ -1660,6 +1660,13 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     assert.equal(await page.locator('#organize-list').getByText('Skip me').count(), 0);
     assert.match(await page.locator('#organize-list').innerText(), /Move me/);
     const moveRow = page.locator('#organize-list .bookmark-row', { hasText: 'Move me' });
+    await moveRow.locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    const batch = page.locator('#action-confirm');
+    await batch.waitFor();
+    assert.match(await batch.innerText(), /Move 1 bookmarks\?/);
+    await batch.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was changed'));
     await moveRow.getByRole('button', { name: 'Move' }).click();
     const confirm = page.locator('#action-confirm');
     await confirm.waitFor();

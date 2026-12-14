@@ -11,7 +11,7 @@ export const BUILTIN_REVIEW_TEMPLATES = [
   { id: 'builtin-dead-links', builtin: true, scope: 'all', filters: { new: false, suggestions: false, linkReview: true } },
 ];
 
-const HEALTHY = new Set(['online', 'reachable']);
+const QUIET_LINKS = new Set(['online', 'reachable', 'skipped', 'not-checked']);
 
 function blankFilters() {
   return { new: false, suggestions: false, linkReview: false };
@@ -59,8 +59,9 @@ export function activeReviewTemplate(templates, activeId) {
 
 /**
  * Rows the inbox should show for one template.
- * linkReview matches the existing inbox rule: any stored check that is not
- * online/reachable (including a manual recheck flag left on a failure).
+ * linkReview keeps a stored check that still needs a look: it did not open,
+ * asked for a login, was blocked, redirected, or could not be told apart.
+ * A link that opened, was skipped, or was not reached this time stays out.
  */
 export function filterInboxItems(bookmarks, { template, newIds, suggestionIds, checks, ancestorsOf }) {
   const source = Array.isArray(bookmarks) ? bookmarks : [];
@@ -85,7 +86,7 @@ function matchesTemplate(item, { filters, any, news, suggestions, checks, scope,
   if (!inScope(item, scope, ancestorsOf)) return false;
   if (!any) return false;
   const check = checks[item.id];
-  const linkReview = Boolean(check) && !HEALTHY.has(check.status || check.kind);
+  const linkReview = Boolean(check) && !QUIET_LINKS.has(check.status || check.kind);
   return (filters.new && news.has(item.id))
     || (filters.suggestions && suggestions.has(item.id))
     || (filters.linkReview && linkReview);

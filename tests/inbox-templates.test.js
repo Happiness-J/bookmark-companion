@@ -40,6 +40,27 @@ test('dead-link template keeps only links that need review', () => {
   assert.deepEqual(items.map(item => item.id), ['dead']);
 });
 
+test('a link that opened, was skipped, or was not reached stays out of review', () => {
+  const mixed = {
+    ...checks,
+    opened: { status: 'reachable' },
+    skipped: { status: 'skipped', reason: 'unsupported-or-local' },
+    waiting: { status: 'not-checked', reason: 'stopped' },
+    login: { status: 'auth' },
+    moved: { status: 'redirect' },
+  };
+  const rows = [
+    ...bookmarks,
+    { id: 'opened', title: 'Opened', parentId: 'folder-a' },
+    { id: 'skipped', title: 'Skipped', parentId: 'folder-a' },
+    { id: 'waiting', title: 'Waiting', parentId: 'folder-a' },
+    { id: 'login', title: 'Login', parentId: 'folder-a' },
+    { id: 'moved', title: 'Moved', parentId: 'folder-a' },
+  ];
+  const items = filterInboxItems(rows, { template: BUILTIN_REVIEW_TEMPLATES[1], ...base, checks: mixed });
+  assert.deepEqual(items.map(item => item.id), ['dead', 'login', 'moved']);
+});
+
 test('a saved template applies its scope and filters without touching bookmarks', () => {
   const saved = saveReviewTemplate([], {
     id: 'custom-1',
