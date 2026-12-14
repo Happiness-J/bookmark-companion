@@ -147,6 +147,13 @@ test('omnibox default suggestion says what Enter will do', async () => {
   uiLanguage = 'en';
   granted = true;
 
+  assert.deepEqual(await suggestFor('   '), []);
+  assert.equal(omnibox.defaults.at(-1).description, 'Type keywords to search bookmarks');
+  uiLanguage = 'zh';
+  assert.deepEqual(await suggestFor(''), []);
+  assert.equal(omnibox.defaults.at(-1).description, '输入关键词搜索书签');
+  uiLanguage = 'en';
+
   const matches = await suggestFor('guide');
   assert.equal(matches[0].content, 'e');
   assert.equal(matches[0].description, 'Fragment guide');

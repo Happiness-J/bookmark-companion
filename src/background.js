@@ -88,6 +88,10 @@ chrome.omnibox.onInputChanged.addListener((text, suggest) => {
       setOmniboxDefault(omniboxText('needPermission'));
       return [];
     }
+    if (!String(text || '').trim()) {
+      setOmniboxDefault(omniboxText('start'));
+      return [];
+    }
     const {matches: results, total} = await omniboxMatches(text);
     const first = results[0];
     const description = !first
