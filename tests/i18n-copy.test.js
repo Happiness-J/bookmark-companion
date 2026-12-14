@@ -253,3 +253,13 @@ test('a bad AI address says the format is wrong and nothing was sent', () => {
   assert.equal(app.includes("toast(t('aiAddressInvalid'))"), true);
   assert.equal(app.includes("$('#ai-status').textContent = t('aiAddressInvalid')"), true);
 });
+
+test('plugin data export names history titles and says it is not the whole library', () => {
+  for (const language of ['en', 'zh']) {
+    const copy = shown(language, 'metaExport');
+    assert.match(copy, language === 'zh' ? /笔记/ : /notes/);
+    assert.match(copy, language === 'zh' ? /移动记录里有当时的标题和网址/ : /Move history includes the title and address/);
+    assert.match(copy, language === 'zh' ? /没有整份书签库/ : /not the whole bookmark library/);
+    assert.doesNotMatch(copy, language === 'zh' ? /书签元数据/ : /bookmark metadata/);
+  }
+});

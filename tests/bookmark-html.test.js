@@ -111,3 +111,18 @@ test('flattening keeps folder dateAdded and index for export order', async () =>
   assert.ok(sooner >= 0 && sooner < later);
   assert.equal(html.includes('<DT><H3>Undated</H3>'), true);
 });
+
+test('an empty title stays empty instead of being replaced by the address', () => {
+  const html = buildBookmarkHtml({
+    bookmarks: [
+      { id: 'blank', parentId: '1', index: 0, title: '', url: 'https://example.com/untitled', dateAdded: 1700000003000 },
+      { id: 'script', parentId: '1', index: 1, title: '   ', url: 'javascript:void(0)', dateAdded: 1700000004000 },
+    ],
+    folders: [{ id: '1', parentId: '0', title: 'Bookmarks bar', index: 0, dateAdded: 1700000000000 }],
+    scopeId: 'all',
+  });
+  assert.equal(html.includes('    <DT><A HREF="https://example.com/untitled" ADD_DATE="1700000003" LAST_MODIFIED="1700000003"></A>'), true);
+  assert.equal(html.includes('    <DT><A HREF="javascript:void(0)" ADD_DATE="1700000004" LAST_MODIFIED="1700000004"></A>'), true);
+  assert.equal(html.includes('>https://example.com/untitled<'), false);
+  assert.equal(html.includes('>javascript:void(0)<'), false);
+});

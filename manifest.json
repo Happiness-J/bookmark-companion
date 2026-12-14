@@ -6,7 +6,8 @@
   "description": "Understand and safely organize your Chrome bookmarks, and rediscover them while searching.",
   "minimum_chrome_version": "116",
   "permissions": [
-    "storage"
+    "storage",
+    "downloads"
   ],
   "optional_permissions": [
     "bookmarks",
