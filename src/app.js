@@ -205,16 +205,19 @@ async function refresh({ reportImport = false } = {}) {
   }
   // semanticIndex is a legacy key (see the declaration above): read only for
   // backward compatibility, never used afterwards.
-  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, librarySort: 'recent', newOnly: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
+  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, language, librarySort: 'recent', newOnly: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
   metadata = data.metadata; checks = data.checks; history = data.history; searchEnabled = data.searchEnabled; protectionRules = data.protectionRules; profiles = data.profiles; semanticIndex = data.semanticIndex; emptyFolderActions = data.emptyFolderActions && typeof data.emptyFolderActions === 'object' ? data.emptyFolderActions : {};
   reviewTemplates = listReviewTemplates(data[REVIEW_TEMPLATE_KEY]);
   localModelPresets = listLocalModelPresets(data[LOCAL_PRESET_KEY]);
   if (!reviewTemplates.some(item => item.id === activeReviewTemplateId)) activeReviewTemplateId = reviewTemplates[0].id;
   for (const id of ['google','bing','ddg','baidu']) $(`#engine-${id}`).checked = data.searchEngines.includes(id);
+  const previousLanguage = language;
+  if (['en','zh'].includes(data.language)) language = data.language;
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = data.librarySort === 'title' ? 'title' : 'recent';
   const newOnlyControl = $('#new-only');
   if (newOnlyControl) newOnlyControl.checked = data.newOnly === true;
+  if (language !== previousLanguage) translate();
   bookmarkTree = await chrome.bookmarks.getTree();
   ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
   newBookmarkIds = allBookmarks.filter(item => data.newBookmarksSince && item.dateAdded >= data.newBookmarksSince).map(item => item.id);
@@ -2047,7 +2050,17 @@ $('#export-bookmarks').addEventListener('click',async()=>{
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast(t('metaBookmarkExport'));
 });
+
+function onStoredViewChanged(changes, area) {
+  if (area !== 'local') return;
+  const watched = ['language', 'librarySort', 'newOnly', 'searchEngines', 'emptyFolderActions'];
+  if (!watched.some(key => key in changes)) return;
+  scheduleBookmarkRefresh(false);
+}
 function subscribeBookmarkChanges() {
+  if (chrome.storage?.onChanged?.addListener && !chrome.storage.onChanged.hasListener?.(onStoredViewChanged)) {
+    chrome.storage.onChanged.addListener(onStoredViewChanged);
+  }
   const events = [chrome.bookmarks?.onCreated, chrome.bookmarks?.onChanged, chrome.bookmarks?.onMoved, chrome.bookmarks?.onRemoved];
   for (const event of events) {
     if (!event?.addListener || event.hasListener?.(scheduleBookmarkRefresh)) continue;
