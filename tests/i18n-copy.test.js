@@ -228,3 +228,13 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   assert.equal(strings.zh.aiFailEmpty.includes('没有建议'), true);
 });
 
+test('a bad AI address says the format is wrong and nothing was sent', () => {
+  assert.equal(strings.en.aiAddressInvalid.includes('not a usable http(s) URL'), true);
+  assert.equal(strings.en.aiAddressInvalid.includes('Nothing was sent'), true);
+  assert.equal(strings.en.aiAddressInvalid.includes('no bookmark was changed'), true);
+  assert.equal(strings.zh.aiAddressInvalid.includes('格式不对'), true);
+  assert.equal(strings.zh.aiAddressInvalid.includes('没有发送'), true);
+  assert.equal(strings.zh.aiAddressInvalid.includes('书签没有改动'), true);
+  assert.equal(app.includes("toast(t('aiAddressInvalid'))"), true);
+  assert.equal(app.includes("$('#ai-status').textContent = t('aiAddressInvalid')"), true);
+});
