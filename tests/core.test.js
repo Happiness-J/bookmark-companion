@@ -13,6 +13,19 @@ const tree = [{ id:'0', children:[{id:'1',title:'Bookmarks bar',children:[
 ]}]}];
 const {bookmarks,folders} = flattenBookmarks(tree);
 
+test('an empty bookmark title stays empty instead of becoming the address', () => {
+  const sample = [{ id:'0', children:[{ id:'1', title:'Bar', children:[
+    { id:'blank', title:'', url:'https://example.com/empty', parentId:'1' },
+    { id:'spaces', title:'   ', url:'https://example.com/spaces', parentId:'1' },
+    { id:'named', title:'Kept', url:'https://example.com/kept', parentId:'1' }
+  ]}]}];
+  const flat = flattenBookmarks(sample).bookmarks;
+  assert.equal(flat.find(item => item.id === 'blank').title, '');
+  assert.equal(flat.find(item => item.id === 'spaces').title, '');
+  assert.equal(flat.find(item => item.id === 'named').title, 'Kept');
+  assert.equal(flat.find(item => item.id === 'blank').url, 'https://example.com/empty');
+});
+
 test('flattens descendants with their full paths and managed state',()=>{
   assert.equal(bookmarks.length,5);
   assert.equal(bookmarks.find(item=>item.id==='c').path,'Bookmarks bar / Research / Nested');
@@ -126,14 +139,15 @@ test('check URL keeps the port, lowercases the host and keeps a trailing-dot hos
   assert.equal(getCheckUrl('https://example.com./'), 'https://example.com./');
 });
 
-test('flattening an empty tree yields nothing and a titleless bookmark falls back to its URL', () => {
+test('flattening an empty tree yields nothing and a titleless bookmark stays untitled', () => {
   assert.deepEqual(flattenBookmarks([]), { bookmarks: [], folders: [] });
   assert.deepEqual(flattenBookmarks([{ id: '0', children: [] }]), { bookmarks: [], folders: [] });
   const flat = flattenBookmarks([{ id: '0', children: [{ id: '1', title: 'Bar', children: [
     { id: 'u', url: 'https://example.com/', parentId: '1' },
     { id: 'f', title: 'Empty', parentId: '1', children: [] }
   ] } ] }]);
-  assert.equal(flat.bookmarks[0].title, 'https://example.com/');
+  assert.equal(flat.bookmarks[0].title, '');
+  assert.equal(flat.bookmarks[0].url, 'https://example.com/');
   assert.equal(flat.folders.find(item => item.id === 'f').path, 'Bar / Empty');
 });
 

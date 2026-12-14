@@ -133,13 +133,14 @@ test('detects observed concurrent source changes during paired reads', async () 
   await assert.rejects(readLiveEligibility({ ids, checks, getTree: async () => copy(++treeReads === 1 ? initial : replacement), getRules: async () => ({}) }), code('LIVE_STATE_CHANGED'));
 });
 
-test('matches flattenBookmarks for empty folder titles and empty bookmark title fallback', async () => {
+test('matches flattenBookmarks for empty folder titles and a blank bookmark title', async () => {
   const tree = baselineTree();
   tree[0].children[0].title = '';
   tree[0].children[0].children[0].children[0].title = '';
   const ids = expected(tree);
   assert.equal(ids[0].path, ' / Work');
-  assert.equal(ids[0].title, privateUrl);
+  assert.equal(ids[0].title, '');
+  assert.equal(ids[0].url, privateUrl);
   assert.deepEqual(await readLiveEligibility(options(tree)), ids);
 });
 

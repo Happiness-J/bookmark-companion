@@ -346,14 +346,19 @@ function fillLocalPreset(preset) {
 }
 function addStat(label, value, icon) { const box = el('div','stat card'); box.append(el('div','stat-label',label)); const bottom = el('div','stat-bottom'); bottom.append(el('span','stat-number',String(value)),el('span','stat-icon',icon)); box.append(bottom); return box; }
 function empty(container, message) { container.replaceChildren(el('div','empty',message)); }
+function displayTitle(bookmark) {
+  const title = String(bookmark?.title || '').trim();
+  if (title) return title;
+  return language === 'zh' ? '没有标题' : 'No title';
+}
 function titleNode(bookmark) {
   const url = bookmarkUrl(bookmark.url);
-  const node = el(url ? 'a' : 'span','bookmark-title',bookmark.title);
+  const node = el(url ? 'a' : 'span','bookmark-title', displayTitle(bookmark));
   if (url) { node.href = url; node.target = '_blank'; node.rel = 'noopener noreferrer'; }
   return node;
 }
 function bookmarkRow(bookmark) {
-  const row = el('div','bookmark-row'); const icon = el('div','bookmark-icon',bookmark.title.trim().charAt(0).toUpperCase() || '↗');
+  const row = el('div','bookmark-row'); const icon = el('div','bookmark-icon', String(bookmark.title || '').trim().charAt(0).toUpperCase() || '↗');
   const main = el('div','bookmark-main'); main.append(titleNode(bookmark), el('div','bookmark-url',bookmark.url), el('div','bookmark-path',bookmark.path));
   const extra = metadata[bookmark.id];
   if (extra?.summary) {

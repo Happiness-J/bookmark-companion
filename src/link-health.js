@@ -170,7 +170,14 @@ export function describeHealthCheck(check, language = 'en') {
     return { tone: 'ok', label: zh ? '可达' : 'Reachable', why: zh ? '网站有回应。这只是提示，不会删除书签。' : 'The site answered. This is only a hint, and the bookmark stays.' };
   }
   if (state === 'skipped') {
-    return { tone: '', label: zh ? '已跳过' : 'Skipped', why: zh ? '这条没有发出检查。书签还在。' : 'This one was not checked. The bookmark stays.' };
+    const unsupported = check?.reason === 'unsupported-or-local';
+    return {
+      tone: '',
+      label: zh ? '已跳过' : 'Skipped',
+      why: unsupported
+        ? (zh ? '这个地址不是公开网页，所以不检查，不是失效。书签还在。' : 'This address is not a public web page, so it was not checked. That is not a broken link. The bookmark stays.')
+        : (zh ? '这条没有发出检查。书签还在。' : 'This one was not checked. The bookmark stays.')
+    };
   }
   if (state === 'not-checked') {
     return { tone: '', label: zh ? '这次没查到' : 'Not checked this time', why: zh ? '检查停下时还没轮到这条。书签还在，可以再检查一次。' : 'The check stopped before this one. The bookmark stays. You can check again.' };

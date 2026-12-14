@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthProgressLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthFilterKey, healthProgressLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -471,6 +471,19 @@ test('a local test hook does not let a public page send a check', async t => {
   const result = await checkLink({ url: 'https://example.com/' });
   assert.equal(result.status, 'skipped');
   assert.equal(result.reason, 'untrusted-context');
+});
+
+test('an unsupported address says it was not checked, not that the link failed', () => {
+  for (const language of ['zh', 'en']) {
+    const plain = describeHealthCheck({ status: 'skipped', reason: 'unsupported-or-local' }, language);
+    assert.equal(plain.label, language === 'zh' ? '已跳过' : 'Skipped');
+    assert.equal(plain.tone, '');
+    assert.match(plain.why, language === 'zh' ? /不是失效/ : /not a broken link/);
+    assert.doesNotMatch(plain.why, /打不开|Did not open|看不准|could not tell/);
+  }
+  const other = describeHealthCheck({ status: 'skipped', reason: 'aborted' }, 'zh');
+  assert.match(other.why, /没有发出检查/);
+  assert.equal(healthFilterKey({ status: 'skipped', reason: 'unsupported-or-local' }), 'review');
 });
 
 test('a redirect says it redirected instead of looking uncertain', () => {

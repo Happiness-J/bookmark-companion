@@ -60,8 +60,8 @@ function copyTree(tree) {
     const isBookmark = node.url !== undefined;
     if (isBookmark && (!validString(node.url, 8192) || (node.children && node.children.length))) throw error('LIVE_DATA_INVALID');
     if (node.id === '0' && isBookmark) throw error('LIVE_DATA_INVALID');
-    const title = isBookmark ? (node.title || node.url) : node.title;
-    // Match flattenBookmarks, including empty folder names and title fallback.
+    const title = isBookmark ? (String(node.title || '').trim() ? node.title : '') : node.title;
+    // Match flattenBookmarks: a blank bookmark title stays blank, empty folder names stay.
     const currentPath = node.id === '0' || isBookmark ? path : [...path, title];
     nodes.set(node.id, { id: node.id, parentId, title, url: isBookmark ? node.url : undefined,
       path: path.join(' / '), isBookmark });

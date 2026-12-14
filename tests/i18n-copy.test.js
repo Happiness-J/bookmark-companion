@@ -70,6 +70,13 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.equal(shown('en', 'folder'), 'Folder');
 });
 
+test('a blank bookmark title is labeled instead of showing the address as the name', () => {
+  assert.match(app, /function displayTitle\(bookmark\)/);
+  assert.match(app, /没有标题/);
+  assert.match(app, /No title/);
+  assert.match(app, /displayTitle\(bookmark\)/);
+});
+
 test('the bulk move button says it confirms and moves, in both languages', () => {
   assert.equal(strings.zh.applySuggestions, '确认并移动所选');
   assert.equal(strings.en.applySuggestions, 'Confirm and move selected');
