@@ -159,6 +159,23 @@ export function healthCheckOutcome(result) {
   return 'looked';
 }
 
+/** How many checks may be open at once. One slow site must not hide the rest. */
+export const HEALTH_CHECK_CONCURRENCY = 4;
+
+/**
+ * One sentence for a saved, unfinished run. A closed page cannot resume the
+ * open requests, so reopening says the finished results stay and the rest
+ * were not checked. It never claims the check is still running.
+ */
+export function healthResumeLine(notChecked, language = 'en') {
+  const waiting = Math.max(0, Number(notChecked) || 0);
+  if (!waiting) return '';
+  if (language === 'zh') {
+    return `上次检查停在这里。还有 ${waiting} 条这次没查到，已经查完的留着。再点一次会重新检查这个范围，不会接着上次没查完的请求。没有删除书签。`;
+  }
+  return `The last check stopped here. ${waiting} were not checked this time. Finished results stay. Checking again starts this scope over. It does not continue the requests that were still open. No bookmarks were deleted.`;
+}
+
 export const HEALTH_CHECK_LIMIT = 500;
 export const HEALTH_LIST_LIMIT = 200;
 
@@ -180,7 +197,14 @@ export function describeHealthCheck(check, language = 'en') {
     };
   }
   if (state === 'not-checked') {
-    return { tone: '', label: zh ? '这次没查到' : 'Not checked this time', why: zh ? '检查停下时还没轮到这条。书签还在，可以再检查一次。' : 'The check stopped before this one. The bookmark stays. You can check again.' };
+    const open = check?.reason === 'in-flight';
+    return {
+      tone: '',
+      label: zh ? '这次没查到' : 'Not checked this time',
+      why: open
+        ? (zh ? '检查停下时这条还在等回应，结果没有留下。书签还在，可以再检查一次。' : 'The check stopped while this one was still waiting. That result was not kept. The bookmark stays. You can check again.')
+        : (zh ? '检查停下时还没轮到这条。书签还在，可以再检查一次。' : 'The check stopped before this one. The bookmark stays. You can check again.')
+    };
   }
   if (state === 'not-found') {
     return { tone: 'error', label: zh ? '打不开' : 'Did not open', why: zh ? '网站说没有这个页面。这只是提示，不会删除书签。' : 'The site said this page is missing. This is only a hint. Nothing is deleted.' };
@@ -243,11 +267,33 @@ export function filterHealthResults(bookmarks, checks, filter = 'all') {
 }
 
 /** One progress sentence. `stopped` true/false is the ending line; omitted is mid-run. */
-export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, notChecked = 0, beyondLimit = 0, stopped } = {}) {
+export function healthOutcomeSentence(looked = 0, skipped = 0, failed = 0, language = 'en', broken = 0) {
   const zh = language === 'zh';
-  const counts = zh
+  const handled = looked + skipped + failed;
+  const dead = Math.max(0, Number(broken) || 0);
+  if (handled && looked === handled && dead === 0) {
+    return zh
+      ? `看过 ${looked} 条，都有回应，没有跳过，也没有检查失败`
+      : `Looked at ${looked}, and every one answered, with none skipped or left unchecked`;
+  }
+  if (handled && looked === handled && dead === looked && skipped === 0 && failed === 0) {
+    return zh
+      ? `看过 ${looked} 条，都没有打开，没有跳过，也没有还没查完的`
+      : `Looked at ${looked}, and none of them opened, with none skipped or left unchecked`;
+  }
+  if (handled && failed === handled) {
+    return zh
+      ? `没能检查 ${failed} 条，这次一条都没有查完`
+      : `Could not check ${failed}, and none of them finished`;
+  }
+  return zh
     ? `看过 ${looked} 条，跳过 ${skipped} 条，没能检查 ${failed} 条`
     : `Looked at ${looked}, skipped ${skipped}, could not check ${failed}`;
+}
+
+export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, broken = 0, inFlight = 0, notChecked = 0, beyondLimit = 0, stopped } = {}) {
+  const zh = language === 'zh';
+  const counts = healthOutcomeSentence(looked, skipped, failed, language, broken);
   if (stopped === true) {
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
@@ -262,20 +308,25 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     const again = zh ? '可以再检查一次。没有删除书签。' : 'You can check again. No bookmarks were deleted.';
     return zh ? `检查结束。${counts}。${rest}${again}` : `Check finished. ${counts}. ${rest}${again}`;
   }
+  const open = Math.max(0, Number(inFlight) || 0);
+  const waiting = zh
+    ? (open ? `还有 ${open} 条正在等回应。` : '')
+    : (open ? `${open} ${open === 1 ? 'is' : 'are'} still waiting for an answer. ` : '');
   return zh
-    ? `正在检查 ${handled} / ${planned}。${counts}。`
-    : `Checking ${handled} / ${planned}. ${counts}.`;
+    ? `正在检查 ${handled} / ${planned}。${counts}。${waiting}`
+    : `Checking ${handled} / ${planned}. ${counts}. ${waiting}`.trim();
 }
 
 
 /** Mark bookmarks this stopped run never finished. Finished results stay. */
-export function markStoppedHealthItems(items, checks, checkedAt = Date.now()) {
+export function markStoppedHealthItems(items, checks, checkedAt = Date.now(), openIds = []) {
   const next = { ...(checks || {}) };
+  const open = new Set(openIds || []);
   let notChecked = 0;
   for (const bookmark of items || []) {
     const current = next[bookmark.id];
     if (current && current.status !== 'not-checked') continue;
-    next[bookmark.id] = { status: 'not-checked', reason: 'stopped', checkedAt };
+    next[bookmark.id] = { status: 'not-checked', reason: open.has(bookmark.id) ? 'in-flight' : 'stopped', checkedAt };
     notChecked += 1;
   }
   return { checks: next, notChecked };

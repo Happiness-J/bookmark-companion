@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthFilterKey, healthProgressLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -451,6 +451,21 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.match(line, /还有 2 条这次没查到/);
   assert.match(line, /没有删除书签/);
   assert.match(healthProgressLine({ language: 'en', looked: 500, skipped: 0, failed: 0, beyondLimit: 40, stopped: false }), /not queued/);
+  assert.match(healthOutcomeSentence(12, 0, 0, 'zh'), /都有回应/);
+  assert.match(healthOutcomeSentence(12, 0, 0, 'en'), /every one answered/);
+  assert.match(healthOutcomeSentence(12, 0, 0, 'zh', 12), /都没有打开/);
+  assert.match(healthOutcomeSentence(12, 0, 0, 'en', 12), /none of them opened/);
+  assert.match(healthOutcomeSentence(0, 0, 4, 'zh'), /一条都没有查完/);
+  assert.match(healthOutcomeSentence(0, 0, 4, 'en'), /none of them finished/);
+  assert.equal((healthOutcomeSentence(12, 0, 0, 'en').match(/\./g) || []).length, 0);
+  const moving = healthProgressLine({ language: 'en', handled: 8, planned: 12, looked: 6, skipped: 1, failed: 1, inFlight: 3 });
+  assert.match(moving, /Checking 8 \/ 12/);
+  assert.match(moving, /3 are still waiting/);
+  assert.doesNotMatch(moving, /Checking 3 \/ 12/);
+  assert.match(healthResumeLine(7, 'zh'), /不会接着上次没查完的请求/);
+  assert.match(healthResumeLine(7, 'en'), /does not continue the requests/);
+  assert.equal(healthResumeLine(0, 'en'), '');
+  assert.equal(HEALTH_CHECK_CONCURRENCY, 4);
 });
 
 test('stopping marks only the bookmarks that have no finished result', () => {
@@ -461,6 +476,11 @@ test('stopping marks only the bookmarks that have no finished result', () => {
   assert.equal(marked.checks.slow.status, 'not-checked');
   assert.equal(marked.checks.later.reason, 'stopped');
   assert.equal(marked.checks.slow.checkedAt, 5);
+  const open = markStoppedHealthItems(items, { ok:{ status:'online' } }, 5, ['slow']);
+  assert.equal(open.checks.slow.reason, 'in-flight');
+  assert.equal(open.checks.later.reason, 'stopped');
+  assert.match(describeHealthCheck(open.checks.slow, 'en').why, /still waiting/);
+  assert.match(describeHealthCheck(open.checks.later, 'zh').why, /还没轮到/);
 });
 
 test('a local test hook does not let a public page send a check', async t => {

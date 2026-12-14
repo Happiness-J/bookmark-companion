@@ -192,6 +192,8 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.match(strings.zh.warningLarge, /前 500 条/);
   assert.match(strings.en.warningLarge, /not opened/);
   assert.match(strings.zh.healthKept, /重新打开/);
+  assert.match(strings.en.healthAlreadyRunning, /did not start another/);
+  assert.match(strings.zh.healthAlreadyRunning, /没有再开一轮/);
   assert.equal(strings.en.healthRetry, 'Try this one again');
   assert.equal(strings.zh.healthRemove, '删除书签');
   assert.match(strings.en.healthRemoveBody, /never deletes/);
