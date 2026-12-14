@@ -204,6 +204,10 @@ test('search reminder and revoke copy name what the page can read', () => {
   assert.equal(html.includes('data-i18n="searchPrivacy"'), true);
   assert.equal(strings.en.permissionBookmarksOn, 'Bookmarks: allowed');
   assert.equal(strings.zh.permissionSearchOff, '搜索页：未允许');
+  assert.equal(strings.en.searchNeedsRestart.includes('Turn them on again'), true);
+  assert.equal(strings.zh.searchNeedsRestart.includes('重新开启'), true);
+  assert.equal(strings.en.searchNeedsRestart.includes('not changed'), true);
+  assert.equal(strings.zh.searchNeedsRestart.includes('没有改动'), true);
 });
 
 test('restore view defaults names what comes back and what stays', () => {
