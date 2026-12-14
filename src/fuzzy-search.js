@@ -25,6 +25,18 @@ function normalizeText(value) {
   return String(value || '').trim().toLocaleLowerCase();
 }
 
+// CJK characters have no spaces between words. A run of them has to appear
+// together in one field ("代码托管" does not match a title that only has 代
+// and 托 somewhere else). Spaced tokens stay as typed.
+export function searchTokens(query) {
+  return normalizeText(query).split(/\s+/).filter(Boolean);
+}
+
+function isCjkRun(token) {
+  const chars = [...token];
+  return chars.length > 1 && chars.every(char => /\p{Script=Han}/u.test(char));
+}
+
 function isWordChar(char) {
   return /[\p{L}\p{N}]/u.test(char);
 }
@@ -37,17 +49,24 @@ function atWordBoundary(text, index) {
 // Exact substring: 10000 + start bonuses. Subsequence: 100 + per-character
 // points + consecutive-run and word-boundary bonuses - gap penalties,
 // capped below the exact band.
-export function fuzzyFieldScore(needle, text) {
+export function exactFieldScore(needle, text) {
   const query = normalizeText(needle);
   const haystack = normalizeText(text);
   if (!query || !haystack) return null;
   const exactAt = haystack.indexOf(query);
-  if (exactAt !== -1) {
-    let score = EXACT_BASE_SCORE + query.length;
-    if (exactAt === 0) score += 100;
-    else if (atWordBoundary(haystack, exactAt)) score += 50;
-    return score;
-  }
+  if (exactAt === -1) return null;
+  let score = EXACT_BASE_SCORE + query.length;
+  if (exactAt === 0) score += 100;
+  else if (atWordBoundary(haystack, exactAt)) score += 50;
+  return score;
+}
+
+export function fuzzyFieldScore(needle, text) {
+  const query = normalizeText(needle);
+  const haystack = normalizeText(text);
+  if (!query || !haystack) return null;
+  const exact = exactFieldScore(query, haystack);
+  if (exact !== null) return exact;
   let score = 100;
   let haystackIndex = 0;
   let previousMatch = -2;
@@ -108,13 +127,13 @@ const MATCH_LABELS = Object.freeze({
 // folder, note). Used only to explain a result; ranking stays in
 // fuzzySearchBookmarks. Language picks the words, not the fields.
 export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en') {
-  const tokens = normalizeText(query).split(/\s+/).filter(Boolean);
+  const tokens = searchTokens(query);
   if (!tokens.length || !bookmark) return [];
   const fields = bookmarkFields(bookmark, metadataEntry);
   const labels = MATCH_LABELS[language] || MATCH_LABELS.en;
   const hits = [];
   for (const field of Object.keys(FIELD_WEIGHTS)) {
-    if (tokens.some(token => fuzzyFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
+    if (tokens.every(token => exactFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
   }
   return hits;
 }
@@ -123,7 +142,7 @@ export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en
 // score (descending), then by title. Returned items keep the bookmark shape
 // with an added numeric `score`, matching searchBookmarks() in core.js.
 export function fuzzySearchBookmarks(query, bookmarks, metadata = {}, limit = bookmarks.length) {
-  const tokens = normalizeText(query).split(/\s+/).filter(Boolean);
+  const tokens = searchTokens(query);
   if (!tokens.length || !Array.isArray(bookmarks)) return [];
   const results = [];
   for (const bookmark of bookmarks) {
@@ -132,7 +151,19 @@ export function fuzzySearchBookmarks(query, bookmarks, metadata = {}, limit = bo
     let total = 0;
     let matched = true;
     for (const token of tokens) {
-      const tokenScore = scoreTokenForBookmark(token, bookmark, entry);
+      const tokenScore = isCjkRun(token)
+        ? (() => {
+          const fields = bookmarkFields(bookmark, entry);
+          let best = null;
+          for (const [field, weight] of Object.entries(FIELD_WEIGHTS)) {
+            const fieldScore = exactFieldScore(token, fields[field]);
+            if (fieldScore === null) continue;
+            const weighted = fieldScore * weight;
+            if (best === null || weighted > best) best = weighted;
+          }
+          return best;
+        })()
+        : scoreTokenForBookmark(token, bookmark, entry);
       if (tokenScore === null) { matched = false; break; }
       total += tokenScore;
     }

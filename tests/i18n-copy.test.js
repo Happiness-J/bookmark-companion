@@ -66,6 +66,11 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.equal(shown('en', 'profileSelect'), 'Saved address and model');
   assert.equal(shown('zh', 'librarySemantic'), 'AI 语义搜索');
   assert.equal(shown('en', 'librarySemantic'), 'AI semantic search');
+  assert.equal(shown('en', 'newOnly'), 'Added since access');
+  assert.equal(shown('zh', 'newOnly'), '授权后新添加');
+  assert.match(shown('en', 'semanticPrivacy'), /nothing is sent/i);
+  assert.match(shown('zh', 'semanticPrivacy'), /不会发送任何内容/);
+  assert.match(shown('en', 'recentHint'), /not the same as sorting/);
   assert.equal(shown('zh', 'folder'), '文件夹');
   assert.equal(shown('en', 'folder'), 'Folder');
 });

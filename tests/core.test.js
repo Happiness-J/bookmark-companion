@@ -251,3 +251,15 @@ test('describeBookmarkImport counts added bookmarks, repeated addresses, and sam
     total: 2,
   });
 });
+
+test('an unspaced Chinese phrase matches only when each adjacent pair is present', () => {
+  const dirs = [{ id: 'notes', title: '代码笔记', path: 'Work / 代码笔记' }, { id: 'other', title: '菜谱', path: '生活 / 菜谱' }];
+  const items = [
+    { id: 'hosted', title: '仓库', url: 'https://example.com/repo', path: 'Work / 代码笔记' },
+    { id: 'recipe', title: '家常菜', url: 'https://example.com/recipe', path: '生活 / 菜谱' }
+  ];
+  assert.deepEqual(searchFolders('代码笔记', dirs).map(item => item.id), ['notes']);
+  assert.deepEqual(searchFolders('代笔', dirs), []);
+  assert.deepEqual(searchBookmarks('代码笔记', items, {}, 10).map(item => item.id), ['hosted']);
+  assert.deepEqual(searchBookmarks('代笔', items, {}, 10), []);
+});

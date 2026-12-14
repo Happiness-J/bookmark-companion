@@ -131,10 +131,14 @@ export function recommendFolder(bookmark, bookmarks, folders, index = buildFolde
   return target ? { folder: target, count: ranked[0][1], reason: 'same-domain' } : null;
 }
 
+function searchTokens(query) {
+  return String(query || '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+}
+
 export function searchFolders(query, folders, limit = folders.length) {
   const value = String(query || '').trim().toLocaleLowerCase();
   if (!value) return [];
-  const tokens = value.split(/\s+/).filter(Boolean);
+  const tokens = searchTokens(value);
   return folders.filter(folder => tokens.every(token => folder.path.toLocaleLowerCase().includes(token)))
     .sort((a,b)=>Number(!a.title?.toLocaleLowerCase().includes(value))-Number(!b.title?.toLocaleLowerCase().includes(value)) || a.path.length-b.path.length)
     .slice(0,limit);
@@ -143,7 +147,7 @@ export function searchFolders(query, folders, limit = folders.length) {
 export function searchBookmarks(query, bookmarks, metadata = {}, limit = 5, webOnly = false) {
   const value = String(query || '').trim().toLocaleLowerCase();
   if (!value) return [];
-  const tokens = value.split(/\s+/).filter(Boolean);
+  const tokens = searchTokens(value);
   return bookmarks.filter(bookmark => !webOnly || normalizeUrl(bookmark.url)).map(bookmark => {
     const extra = metadata[bookmark.id] || {};
     const title = bookmark.title.toLocaleLowerCase();
