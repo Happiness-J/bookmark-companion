@@ -70,7 +70,11 @@ test('classifies visible HTTP responses conservatively', async t => {
 test('opaque responses and a reported followed redirect cannot become online', async t => {
   let response;
   extension(t, async () => response);
-  for (response of [reply(0, 'opaqueredirect'), reply(0, 'opaque'), reply(0), reply(200, 'basic', { redirected: true })]) {
+  response = reply(0, 'opaqueredirect');
+  const redirect = await checkLink({ url: 'https://example.com/' });
+  assert.equal(redirect.status, 'redirect');
+  assert.equal(redirect.httpStatus, undefined);
+  for (response of [reply(0, 'opaque'), reply(0), reply(200, 'basic', { redirected: true })]) {
     const result = await checkLink({ url: 'https://example.com/' });
     assert.equal(result.status, 'uncertain');
     assert.equal(result.httpStatus, undefined);
@@ -165,13 +169,17 @@ test('timeout aborts the single request after 12 seconds and records a transient
   assert.equal(result.checked.length, 1);
 });
 
-test('fetch rejection may mean an invisible HEAD rather than an unreachable site', async t => {
-  extension(t, async () => { throw new TypeError('network error or CORS'); });
+test('a rejected fetch after permission is a connection failure, not an uncertain page', async t => {
+  extension(t, async () => { throw new TypeError('Failed to fetch'); });
   const result = await checkLink({ url: 'https://example.com/' });
-  assert.equal(result.status, 'uncertain');
-  assert.equal(result.reason, 'network-or-visibility');
-  assert.equal(result.consecutiveFailures, 0);
+  assert.equal(result.status, 'unreachable');
+  assert.equal(result.reason, 'network');
+  assert.equal(result.consecutiveFailures, 1);
   assert.equal(suggestReview(result), null);
+  const plain = describeHealthCheck(result, 'zh');
+  assert.equal(plain.label, '打不开');
+  assert.match(plain.why, /连不上/);
+  assert.match(plain.why, /再试一次/);
 });
 
 test('timeout and cancellation complete even if fetch ignores abort', async t => {
@@ -405,7 +413,7 @@ test('finish line counts a skipped bookmark once, and not as looked', () => {
   assert.deepEqual(lookedIds, ['http', 'missing', 'unsure']);
   assert.equal(healthCheckOutcome({ status: 'skipped', reason: 'unsupported-or-local' }), 'skipped');
   assert.equal(healthCheckOutcome({ status: 'unreachable', reason: 'timeout' }), 'looked');
-  assert.equal(healthCheckOutcome({ status: 'uncertain', reason: 'network-or-visibility' }), 'looked');
+  assert.equal(healthCheckOutcome({ status: 'unreachable', reason: 'network' }), 'looked');
   assert.equal(healthCheckOutcome({ status: 'skipped', reason: 'aborted' }), 'skipped');
   const stopped = tallyHealthCheck(tallyHealthCheck(emptyHealthCounts(), 'looked'), 'skipped');
   assert.deepEqual(stopped, { looked: 1, skipped: 1, failed: 0 });

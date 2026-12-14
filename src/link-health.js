@@ -44,8 +44,11 @@ function previousHistory(history) {
 }
 
 function classify(response) {
-  // Fetch's opaque/opaque redirect response has no inspectable HTTP status.
-  if (!response || response.type === 'opaque' || response.type === 'opaqueredirect' || response.redirected) {
+  // redirect:manual yields an opaque redirect with no status. That still means
+  // the site redirected and this check did not follow. A fully opaque response,
+  // or a fetch that already followed a redirect, stays uncertain.
+  if (response?.type === 'opaqueredirect') return { status: 'redirect' };
+  if (!response || response.type === 'opaque' || response.redirected) {
     return { status: 'uncertain' };
   }
   const code = response.status;
@@ -118,9 +121,9 @@ export async function checkLink(bookmark, { signal, history } = {}) {
   } catch {
     if (signal?.aborted) return skipped(previous, 'aborted');
     if (timedOut) return record(previous, { status: 'unreachable', reason: 'timeout' });
-    // Browser fetch does not distinguish a network failure from CORS, policy,
-    // or other cases where the HEAD response is not visible to this context.
-    return record(previous, { status: 'uncertain', reason: 'network-or-visibility' });
+    // Host permission is granted before a check, so a rejected fetch is a
+    // connection failure rather than a hidden CORS response. The bookmark stays.
+    return record(previous, { status: 'unreachable', reason: 'network' });
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
