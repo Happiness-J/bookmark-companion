@@ -1151,6 +1151,60 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
   }
 });
 
+test('a missing destination says nothing moved and skips the confirm', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Inbox',parentId:'1',children:[
+      {id:'a',title:'Stay put',url:'https://alpha.example/a',parentId:'2',index:0}
+    ]},
+    {id:'3',title:'Notes',parentId:'1',children:[
+      {id:'b',title:'Already here',url:'https://alpha.example/b',parentId:'3',index:0},
+      {id:'c',title:'Also here',url:'https://alpha.example/c',parentId:'3',index:1}
+    ]},
+    {id:'4',title:'Doomed',parentId:'1',children:[]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    const row = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Stay put' });
+    await row.waitFor();
+    await row.locator('button', { hasText: 'Change folder' }).click();
+    await row.locator('select').selectOption({ label: 'Bookmarks bar / Doomed' });
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children = bar.children.filter(item => item.id !== '4');
+    });
+    const parentBefore = await page.evaluate(() => (function find(node){ if(node.id==='a') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0]));
+    await row.locator('button', { hasText: 'Move here' }).click();
+    await page.waitForFunction(() => document.querySelector('#toast') && !document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes('no longer here'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.match(await page.locator('#toast').innerText(), /Nothing was moved/);
+    assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='a') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('view choices persist across reload and restore defaults leaves bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
