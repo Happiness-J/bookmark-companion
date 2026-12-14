@@ -152,17 +152,21 @@ async function updateScope({reset = true} = {}) {
   if (progress && !controller) progress.textContent = '';
   render();
 }
+function selectedSearchEngineIds() {
+  return ['google', 'bing', 'ddg', 'baidu'].filter(id => $(`#engine-${id}`)?.checked);
+}
 function permissionLines(all) {
   const permissions = all?.permissions || [];
   const origins = all?.origins || [];
   const bookmarks = permissions.includes('bookmarks');
   const siteWide = origins.some(origin => origin === 'http://*/*' || origin === 'https://*/*' || origin === '*://*/*' || origin === '<all_urls>');
-  const engines = [
+  const granted = new Set([
     ['google', 'https://www.google.com/'],
     ['bing', 'https://www.bing.com/'],
     ['ddg', 'https://duckduckgo.com/'],
     ['baidu', 'https://www.baidu.com/']
-  ].filter(([, origin]) => origins.some(item => item.startsWith(origin))).map(([id]) => id);
+  ].filter(([, origin]) => origins.some(item => item.startsWith(origin))).map(([id]) => id));
+  const engines = selectedSearchEngineIds().filter(id => granted.has(id));
   const engineNames = { google: 'Google', bing: 'Bing', ddg: 'DuckDuckGo', baidu: 'Baidu' };
   return [
     t(bookmarks ? 'permissionBookmarksOn' : 'permissionBookmarksOff'),
@@ -1976,8 +1980,9 @@ $('#library-sort').addEventListener('change',()=>{ displayLimit=50; chrome.stora
 for (const id of ['google','bing','ddg','baidu']) {
   $(`#engine-${id}`).addEventListener('change', () => {
     if (searchEnabled) return;
-    const searchEngines = ['google','bing','ddg','baidu'].filter(engine => $(`#engine-${engine}`).checked);
+    const searchEngines = selectedSearchEngineIds();
     chrome.storage.local.set({ searchEngines });
+    renderPermissionStatus();
   });
 }
 const DEFAULT_VIEW = { language: 'zh', librarySort: 'recent', newOnly: false, searchEngines: ['google', 'bing'] };
