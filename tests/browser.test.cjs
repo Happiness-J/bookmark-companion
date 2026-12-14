@@ -353,6 +353,157 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#refresh-button').click();
     await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('could not be reached') && document.querySelector('#analysis-failures').textContent.includes('no bookmark was moved') && document.querySelector('#analysis-failures').textContent.includes('Retry failures') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
     assert.deepEqual(errors,[]);
+    await page.evaluate(() => {
+      Object.assign(window.testData, {
+        language: 'de',
+        librarySort: 'oldest',
+        newOnly: 'yes',
+        searchEnabled: 'on',
+        searchEngines: 'google,bing',
+        metadata: ['note'],
+        checks: 'broken',
+        history: { id: 'not-a-list' },
+        protectionRules: ['protect'],
+        profiles: [
+          { id: 'kept', name: 'Kept', baseUrl: 'https://ai.example/v1', model: 'model-name', embeddingModel: 'embed', extra: 'ignored' },
+          { id: 'secret', name: 'Secret', baseUrl: 'https://ai.example/v1', model: 'model-name', apiKey: 'should-not-load' },
+          { name: 'Nameless' },
+          'old-string-profile',
+        ],
+        analysisJob: { version: 0, complete: 'done' },
+        reviewTemplates: { id: 'not-a-list' },
+        localModelPresets: 'legacy-string',
+        unknownFutureSetting: { enabled: true },
+      });
+    });
+    await page.locator('#ai-key').fill('');
+    await page.locator('#refresh-button').click();
+    await page.waitForTimeout(500);
+    const degraded = await page.evaluate(() => ({
+      language: document.documentElement.lang,
+      sort: document.querySelector('#library-sort').value,
+      recent: document.querySelector('#new-only').checked,
+      engines: ['google', 'bing', 'ddg', 'baidu'].filter(id => document.querySelector('#engine-' + id).checked),
+      searchLabel: document.querySelector('#toggle-search').textContent,
+      library: document.querySelector('#library-list').textContent,
+      settings: document.querySelector('#settings-view, [data-view="settings"]') ? true : false,
+    }));
+    assert.equal(degraded.language, 'en');
+    assert.equal(degraded.sort, 'recent');
+    assert.equal(degraded.recent, false);
+    assert.deepEqual(degraded.engines, []);
+    assert.match(degraded.searchLabel, /Enable search reminders/);
+    assert.match(degraded.library, /Docs|Guide|Tutorial/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    const profileNames = await page.locator('#profile-select option').allTextContents();
+    assert.deepEqual(profileNames, ['Choose profile', 'Kept']);
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    await page.locator('#profile-select').selectOption('kept');
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://ai.example/v1');
+    assert.doesNotMatch(await page.locator('[data-panel="settings"]').innerText(), /should-not-load|apiKey/);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /Nothing confirmed yet|No activity|confirmed/);
+    const stillThere = await page.evaluate(() => window.testData.unknownFutureSetting);
+    assert.deepEqual(stillThere, { enabled: true });
+    assert.equal(await page.evaluate(() => Array.isArray(window.testData.profiles) && window.testData.profiles.some(item => item.apiKey)), true);
+    assert.deepEqual(errors, []);
+
+    await page.evaluate(() => {
+      window.testData.metadata = { a: { summary: 'Stored note' } };
+      window.testData.checks = { a: { status: 'online' } };
+      window.testData.history = [{ id: 'h1', action: 'move', title: 'Docs', state: 'applied' }];
+      window.testData.analysisJob = { bookmarks: [{ title: 'Docs' }], complete: [], pending: [0], processing: [], failed: [] };
+      window.testData.emptyFolderActions = { f1: { action: 'confirmed' } };
+      window.testData.reviewTemplates = [{ id: 'saved-view', name: 'Saved view', scope: 'all', filters: { new: true, suggestions: false, linkReview: false } }];
+      window.testData.localModelPresets = [{ id: 'local-one', name: 'Local one', endpoint: 'http://127.0.0.1:9/v1', model: 'local-model' }];
+      window.testData.protectionRules = { '1': { protect: true } };
+      window.testData.language = 'zh';
+      window.testData.librarySort = 'title';
+      window.testData.searchEngines = ['ddg'];
+      window.testData.profiles = [{ id: 'kept', name: 'Kept', baseUrl: 'https://ai.example/v1', model: 'model-name' }];
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="settings"]').click();
+    const clearCopy = await page.locator('[data-i18n="dataText"]').innerText();
+    assert.match(clearCopy, /已记下的空目录/);
+    assert.match(clearCopy, /保存的待处理视图/);
+    assert.match(clearCopy, /自定义本地预设/);
+    assert.match(clearCopy, /不会去掉 Chrome 书签/);
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm').waitFor();
+    const clearDialog = await page.locator('#action-confirm').innerText();
+    assert.match(clearDialog, /会清掉：笔记和摘要/);
+    assert.match(clearDialog, /已记下的空目录/);
+    assert.match(clearDialog, /不会清掉：Chrome 书签/);
+    await page.locator('#action-confirm .button.subtle').click();
+    assert.equal(await page.evaluate(() => window.testData.metadata.a.summary), 'Stored note');
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#action-confirm .button.primary').click();
+    await page.waitForFunction(() => window.testData.metadata && Object.keys(window.testData.metadata).length === 0 && window.testData.history.length === 0);
+    const afterClear = await page.evaluate(() => ({
+      metadata: window.testData.metadata,
+      checks: window.testData.checks,
+      history: window.testData.history,
+      analysisJob: window.testData.analysisJob,
+      semanticIndex: window.testData.semanticIndex,
+      emptyFolderActions: window.testData.emptyFolderActions,
+      reviewTemplates: window.testData.reviewTemplates,
+      localModelPresets: window.testData.localModelPresets,
+      rules: window.testData.protectionRules,
+      language: window.testData.language,
+      sort: window.testData.librarySort,
+      engines: window.testData.searchEngines,
+      profiles: window.testData.profiles,
+      bookmarks: window.testTree,
+      unknown: window.testData.unknownFutureSetting,
+    }));
+    assert.deepEqual(afterClear.metadata, {});
+    assert.deepEqual(afterClear.checks, {});
+    assert.deepEqual(afterClear.history, []);
+    assert.equal(afterClear.analysisJob, null);
+    assert.equal(afterClear.semanticIndex, null);
+    assert.deepEqual(afterClear.emptyFolderActions, {});
+    assert.deepEqual(afterClear.reviewTemplates, []);
+    assert.deepEqual(afterClear.localModelPresets, []);
+    assert.deepEqual(afterClear.rules, { '1': { protect: true } });
+    assert.equal(afterClear.language, 'zh');
+    assert.equal(afterClear.sort, 'title');
+    assert.deepEqual(afterClear.engines, ['ddg']);
+    assert.equal(afterClear.profiles[0].name, 'Kept');
+    assert.equal(afterClear.profiles[0].apiKey, undefined);
+    assert.equal(afterClear.bookmarks[0].children[0].children[0].children.some(item => item.id === 'a'), true);
+    assert.deepEqual(afterClear.unknown, { enabled: true });
+
+    await page.evaluate(() => {
+      window.testData.language = 'zh';
+      window.testData.librarySort = 'title';
+      window.testData.newOnly = true;
+      window.testData.searchEngines = ['baidu', 'baidu', 'nope'];
+      window.testData.profiles = [{ id: 'kept', name: 'Kept', baseUrl: 'https://ai.example/v1', model: 'model-name' }];
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.deepEqual(await page.evaluate(() => ['google', 'bing', 'ddg', 'baidu'].filter(id => document.querySelector('#engine-' + id).checked)), ['baidu']);
+    await page.evaluate(() => {
+      document.querySelector('#ai-endpoint').value = 'https://ai.example/v1';
+      document.querySelector('#ai-model').value = 'model-name';
+      document.querySelector('#ai-key').value = 'typed-key';
+      document.querySelector('#profile-name').value = 'Half saved';
+    });
+    await page.evaluate(() => { document.body.dataset.left = '1'; });
+    await page.reload();
+    await page.locator('#library-list').waitFor();
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).some(item => item.name === 'Half saved')), false);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData).includes('typed-key')), false);
+
     await context.close();
   } finally {
     if (browser) await browser.close();

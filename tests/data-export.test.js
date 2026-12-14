@@ -79,14 +79,31 @@ test('clear wipes the semantic index first, then resets stored extension data', 
   assert.equal(storage.data.semanticIndex, null);
 });
 
-test('clear leaves protection rules, profiles and other stored keys untouched', async () => {
+test('clear leaves bookmarks settings, rules and profiles, and resets companion lists', async () => {
   const order = [];
   const store = makeStore(order);
-  const storage = makeStorage(order, { ...sampleData, language: 'zh' });
+  const storage = makeStorage(order, {
+    ...sampleData,
+    language: 'zh',
+    librarySort: 'title',
+    searchEnabled: true,
+    searchEngines: ['baidu'],
+    emptyFolderActions: { f1: { action: 'confirmed' } },
+    reviewTemplates: [{ id: 'mine', name: 'Mine' }],
+    localModelPresets: [{ id: 'local', name: 'Local' }],
+    unknownFutureSetting: { enabled: true },
+  });
   await clearExtensionData({ store, storage });
   assert.deepEqual(storage.data.protectionRules, sampleData.protectionRules);
   assert.deepEqual(storage.data.profiles, sampleData.profiles);
   assert.equal(storage.data.language, 'zh');
+  assert.equal(storage.data.librarySort, 'title');
+  assert.equal(storage.data.searchEnabled, true);
+  assert.deepEqual(storage.data.searchEngines, ['baidu']);
+  assert.deepEqual(storage.data.emptyFolderActions, {});
+  assert.deepEqual(storage.data.reviewTemplates, []);
+  assert.deepEqual(storage.data.localModelPresets, []);
+  assert.deepEqual(storage.data.unknownFutureSetting, { enabled: true });
 });
 
 test('clear does not touch storage when the index clear fails', async () => {

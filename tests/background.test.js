@@ -235,3 +235,27 @@ test('toolbar click opens the full page and does not open a popup', async () => 
   actionClicked();
   assert.deepEqual(created, [{url:'index.html'}]);
 });
+
+test('a damaged engine list or note store disables the page instead of throwing', async () => {
+  const previousEngines = searchEngines;
+  searchEngines = 'google';
+  try {
+    const response = await request({type:'SEARCH_PAGE',query:'guide',links:[{url:'https://example.com/guide'}]});
+    assert.equal(response.error, 'Disabled');
+  } finally { searchEngines = previousEngines; }
+});
+
+test('a damaged rule list does not throw and still hides a valid folder rule', async () => {
+  const previousRules = protectionRules;
+  protectionRules = ['protect'];
+  try {
+    const broken = await request({type:'SEARCH_PAGE',query:'guide',links:[{url:'https://example.com/guide'}]});
+    assert.deepEqual(broken.results.map(item => item.id), ['a']);
+  } finally { protectionRules = previousRules; }
+  protectionRules = { '1': { noSearch: true }, broken: 'yes' };
+  try {
+    const hidden = await request({type:'SEARCH_PAGE',query:'guide',links:[{url:'https://example.com/guide'}]});
+    assert.deepEqual(hidden.results, []);
+    assert.deepEqual(hidden.bookmarkedUrls, []);
+  } finally { protectionRules = previousRules; }
+});

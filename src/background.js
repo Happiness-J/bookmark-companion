@@ -131,7 +131,15 @@ async function searchPage(message, sender) {
   if (sender.id !== chrome.runtime.id || !SEARCH_HOSTS.has(senderUrl.hostname) || senderUrl.protocol !== 'https:' || senderUrl.pathname !== SEARCH_PATHS.get(senderUrl.hostname)) return { error: 'Invalid sender' };
   const enabled = await chrome.storage.local.get({ searchEnabled: false, searchEngines: ['google','bing'], metadata: {}, protectionRules: {} });
   if (!(await chrome.permissions.contains({ permissions: ['bookmarks'] }))) return { error: 'Need bookmark access' };
-  if (!enabled.searchEnabled || !enabled.searchEngines.includes(SEARCH_ENGINE_IDS.get(senderUrl.hostname))) return { error: 'Disabled' };
+  const engines = Array.isArray(enabled.searchEngines) ? enabled.searchEngines : [];
+  const notes = enabled.metadata && typeof enabled.metadata === 'object' && !Array.isArray(enabled.metadata) ? enabled.metadata : {};
+  const rules = enabled.protectionRules && typeof enabled.protectionRules === 'object' && !Array.isArray(enabled.protectionRules) ? enabled.protectionRules : {};
+  if (enabled.searchEnabled !== true || !engines.includes(SEARCH_ENGINE_IDS.get(senderUrl.hostname))) return { error: 'Disabled' };
+  const ownRules = {};
+  for (const [id, own] of Object.entries(rules)) {
+    if (!own || typeof own !== 'object' || Array.isArray(own)) continue;
+    ownRules[id] = own;
+  }
   const queryParam = senderUrl.hostname === 'www.baidu.com' ? 'wd' : 'q';
   const actualQuery = senderUrl.searchParams.get(queryParam) || '';
   if (typeof message.query !== 'string') return { error: 'Invalid query' };
@@ -140,7 +148,7 @@ async function searchPage(message, sender) {
   const query = message.query;
   const links = Array.isArray(message.links) ? message.links.slice(0, 100) : [];
   const { bookmarks, folders } = flattenBookmarks(await chrome.bookmarks.getTree());
-  const hidden = expandedRules(bookmarks, folders, enabled.protectionRules, 'noSearch');
+  const hidden = expandedRules(bookmarks, folders, ownRules, 'noSearch');
   const bookmarksWithoutQuery = bookmarks.filter(bookmark => {
     try { const url = new URL(bookmark.url); return !hidden.has(bookmark.id) && !url.username && !url.password && !url.search && !url.hash; } catch { return false; }
   });
@@ -154,7 +162,7 @@ async function searchPage(message, sender) {
       if (normalized && knownUrls.has(normalized)) bookmarkedUrls.push(item.url);
     } catch { /* Invalid result link. */ }
   }
-  const ranked = searchBookmarks(query, bookmarksWithoutQuery, enabled.metadata, Number.MAX_SAFE_INTEGER, true);
+  const ranked = searchBookmarks(query, bookmarksWithoutQuery, notes, Number.MAX_SAFE_INTEGER, true);
   const results = ranked.slice(0, 5)
     .map(({ id, title, url, path }) => ({ id, title, url, folder: path }));
   return { results, bookmarkedUrls, total: ranked.length, shown: results.length };
