@@ -109,7 +109,8 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(await page.locator('#summary').textContent(), '');
     assert.match(await page.locator('#library-list').textContent(), /cannot read titles/);
     await page.locator('#decline-bookmarks').click();
-    assert.equal(await page.locator('#toast').textContent(), 'Nothing was changed.');
+    assert.match(await page.locator('#toast').textContent(), /Nothing was changed/);
+    assert.match(await page.locator('#toast').textContent(), /Allow bookmark access/);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     assert.equal(await page.locator('#grant-bookmarks').isVisible(), true);
     assert.match(await page.locator('#library-list').textContent(), /cannot read titles/);
