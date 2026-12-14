@@ -141,6 +141,20 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({state:'visible'});
     await page.getByText('Tutorial', {exact:true}).first().waitFor();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.evaluate(() => {
+      window.__originalGetTree = window.chrome.bookmarks.getTree;
+      window.chrome.bookmarks.getTree = async () => [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', children:[{ id:'solo', title:'Only one', url:'https://example.com/only' }] }] }];
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.querySelector('#duplicates-list')?.textContent.includes('No duplicates in this view.'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.querySelector('#duplicates-list')?.textContent.includes('这个范围里没有重复书签。'));
+    await page.locator('#language-toggle').click();
+    await page.evaluate(() => { window.chrome.bookmarks.getTree = window.__originalGetTree; });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#refresh-button').click();
+    await page.getByText('Tutorial', {exact:true}).first().waitFor();
     await page.locator('#new-only').check();
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),1);
     assert.equal(await page.getByText('Docs', {exact:true}).count(),0);

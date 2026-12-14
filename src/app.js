@@ -708,7 +708,7 @@ function renderDuplicates() {
     }
   }
   for (const key of [...duplicateKeep.keys()]) if (!visibleKeys.has(key)) duplicateKeep.delete(key);
-  if (!shown) empty(container,language === 'zh' ? '这个范围里没有重复书签。' : 'No duplicates in this folder.');
+  if (!shown) empty(container,language === 'zh' ? '这个范围里没有重复书签。' : 'No duplicates in this view.');
   if (total > shown) {
     const button = el('button','load-more', `${t('loadMore')} (${shown} / ${total})`);
     button.addEventListener('click', () => { duplicateLimit += 100; renderDuplicates(); });
