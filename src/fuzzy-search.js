@@ -4,7 +4,7 @@
 // wires this module into the existing library search (src/app.js
 // renderLibrary / #search-input); see the wiring patch in the task result
 // for the exact integration. Matching covers title, URL, folder path and
-// notes (the bookmark's stored summary and tags).
+// notes (a note the person wrote, plus the stored summary and tags).
 //
 // Matching model: every whitespace-separated token must match at least one
 // field. A token matches a field when it appears as a substring (exact) or
@@ -93,6 +93,7 @@ export function fuzzyFieldScore(needle, text) {
 
 function bookmarkFields(bookmark, metadataEntry = {}) {
   const notes = [
+    metadataEntry.note,
     metadataEntry.summary,
     ...(Array.isArray(metadataEntry.tags) ? metadataEntry.tags : [])
   ].filter(value => typeof value === 'string' && value.trim()).join(' ');
@@ -120,7 +121,7 @@ export function scoreTokenForBookmark(token, bookmark, metadataEntry = {}) {
 
 const MATCH_LABELS = Object.freeze({
   en: { title: 'title', url: 'address', path: 'folder', notes: 'note' },
-  zh: { title: '标题', url: '网址', path: '目录', notes: '摘要' }
+  zh: { title: '标题', url: '网址', path: '目录', notes: '笔记' }
 });
 
 // Which fields a query actually hit, in reading order (title, address,

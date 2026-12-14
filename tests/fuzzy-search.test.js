@@ -214,10 +214,10 @@ test('match reasons name only fields that contain every token exactly', () => {
   assert.deepEqual(matchReasons('github', item, metadata.a, 'en'), ['title', 'address']);
   assert.deepEqual(matchReasons('github', item, metadata.a, 'zh'), ['标题', '网址']);
   assert.deepEqual(matchReasons('Research', item, {}, 'en'), ['folder']);
-  assert.deepEqual(matchReasons('代码', item, metadata.a, 'zh'), ['摘要']);
+  assert.deepEqual(matchReasons('代码', item, metadata.a, 'zh'), ['笔记']);
   assert.deepEqual(matchReasons('github 代码', item, metadata.a, 'en'), []);
   assert.deepEqual(matchReasons('gthb', item, metadata.a, 'en'), []);
-  assert.deepEqual(matchReasons('代码托管', item, metadata.a, 'zh'), ['摘要']);
+  assert.deepEqual(matchReasons('代码托管', item, metadata.a, 'zh'), ['笔记']);
   assert.deepEqual(matchReasons('', item, metadata.a), []);
   assert.deepEqual(matchReasons('github', null), []);
 });

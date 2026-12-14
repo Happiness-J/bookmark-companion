@@ -151,7 +151,7 @@ export function searchBookmarks(query, bookmarks, metadata = {}, limit = 5, webO
   return bookmarks.filter(bookmark => !webOnly || normalizeUrl(bookmark.url)).map(bookmark => {
     const extra = metadata[bookmark.id] || {};
     const title = bookmark.title.toLocaleLowerCase();
-    const haystack = [title, bookmark.url, bookmark.path, extra.summary, ...(Array.isArray(extra.tags) ? extra.tags : [])].join(' ').toLocaleLowerCase();
+    const haystack = [title, bookmark.url, bookmark.path, extra.note, extra.summary, ...(Array.isArray(extra.tags) ? extra.tags : [])].join(' ').toLocaleLowerCase();
     if (!tokens.every(token => haystack.includes(token))) return null;
     let score = title.includes(value) ? 5 : 0;
     if (bookmark.url.toLocaleLowerCase().includes(value)) score += 3;

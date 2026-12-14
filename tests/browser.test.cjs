@@ -447,7 +447,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#clear-data').click();
     await page.locator('#action-confirm').waitFor();
     const clearDialog = await page.locator('#action-confirm').innerText();
-    assert.match(clearDialog, /会清掉：笔记和摘要/);
+    assert.match(clearDialog, /会清掉：你写的笔记、AI 摘要和标签/);
     assert.match(clearDialog, /已记下的空目录/);
     assert.match(clearDialog, /不会清掉：Chrome 书签/);
     await page.locator('#action-confirm .button.subtle').click();
@@ -2117,6 +2117,94 @@ test('a large link check shows finished progress, keeps each result, and explain
     assert.deepEqual(errors, []);
 
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a written note is edited, searched, kept across a move, and restored with a new id', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    if (res.headersSent) return;
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: '书签栏', parentId: '0', children: [
+      { id: '2', title: '稍后', parentId: '1', children: [
+        { id: 'n1', title: '普通标题', url: 'https://example.test/plain', parentId: '2', index: 0 },
+      ] },
+      { id: '3', title: '归档', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#library-list').getByRole('button', { name: '加笔记' }).click();
+    const editor = page.locator('.note-editor textarea');
+    await editor.fill('   ');
+    await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已去掉'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.n1), undefined);
+    await page.locator('#library-list').getByRole('button', { name: '加笔记' }).click();
+    await page.locator('.note-editor textarea').fill('甲'.repeat(4001));
+    await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('超过 4000'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.n1), undefined);
+    await page.locator('.note-editor textarea').fill('只有笔记里有 violet-token');
+    await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已保存'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.n1.note), '只有笔记里有 violet-token');
+    await page.locator('#search-input').fill('violet-token');
+    await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('匹配'));
+    const hit = await page.locator('#library-list').innerText();
+    assert.match(hit, /普通标题/);
+    assert.match(hit, /笔记/);
+    assert.match(hit, /violet-token/);
+    await page.locator('#library-list .move-select').selectOption('3');
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.n1.note), '只有笔记里有 violet-token');
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children[0].id), 'n1');
+    await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children[1];
+      folder.children.push({ id: 'n2', title: '普通标题', url: 'https://example.test/plain', parentId: '3', index: 1 });
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const radios = page.locator('.duplicate-group').getByRole('radio', { name: '留下这条' });
+    await radios.nth(1).check();
+    await page.locator('.duplicate-group').getByRole('button', { name: /删掉其余/ }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.n1.note), '只有笔记里有 violet-token');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复'));
+    const carried = await page.evaluate(() => window.testData.metadata);
+    const ids = Object.keys(carried);
+    assert.equal(ids.includes('n1'), false);
+    assert.equal(Object.values(carried).some(item => item.note === '只有笔记里有 violet-token'), true);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('violet-token');
+    await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('violet-token'));
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
