@@ -1397,7 +1397,11 @@ test('link check asks on the confirm click and stays put when site access is dec
     const logs = []; page.on('console', message => { if (message.type() === 'error') logs.push(message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
-    await page.locator('#workspace').waitFor({ state: 'visible' });
+    try {
+      await page.locator('#workspace').waitFor({ state: 'visible', timeout: 8000 });
+    } catch (error) {
+      throw new Error(`grant errors:${errors.join('|')} onboarding:${await page.locator('#onboarding').isVisible()} workspace:${await page.locator('#workspace').isHidden()} toast:${await page.locator('#toast').textContent()}`);
+    }
     await page.locator('[data-view="health"]').click();
     assert.equal(await page.locator('#check-links').textContent(), 'Check “All bookmarks”');
     await page.locator('#scope-select').selectOption('2');
@@ -2711,5 +2715,158 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('damaged storage degrades in place and a large library counts what is listed', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const children = [{ id: 'kept', title: 'Kept sample', url: 'https://example.com/kept', parentId: '1', index: 0 }];
+    for (let index = 0; index < 520; index += 1) {
+      children.push({ id: `bulk-${index}`, title: `Bulk sample ${index}`, url: `https://example.com/bulk/${index}`, parentId: '1', index: index + 1 });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Samples', parentId: '0', children }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = 'not-notes';
+      window.testData.protectionRules = ['not-rules'];
+      window.testData.profiles = { id: 'wrong-shape' };
+      window.testData.localModelPresets = { id: 'wrong-preset' };
+      window.testData.reviewTemplates = 'not-a-list';
+      window.testData.semanticIndex = { vectors: 'too-big' };
+      window.testData.history = [null, 'broken-row', { title: 'No place' }, { id: 'moved', bookmarkId: 'kept', url: 'https://example.com/kept', title: 'Kept sample', fromId: '1', toId: '1', fromPath: 'Samples', toPath: 'Samples', at: 1, state: 'applied' }];
+      window.testData.checks = { kept: 'not-a-check', 'bulk-0': { status: 'online', httpStatus: 200 } };
+      window.testData.analysisJob = { bookmarks: 'not-a-list' };
+      window.testData.language = 'nope';
+      window.testData.librarySort = 'nope';
+      window.testData.searchEnabled = 'yes';
+      window.testData.searchEngines = 'all';
+      window.testData.emptyFolderActions = ['not-a-map'];
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    try {
+      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('已列出 50'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`library:${await page.locator('#library-count').textContent()} rows:${await page.locator('#library-list .bookmark-row').count()} errors:${errors.join('|')} body:${(await page.locator('#library-list').innerText()).slice(0, 180)}`);
+    }
+    const library = await page.locator('#library-count').textContent();
+    assert.match(library, /已列出 50 \/ 匹配 521/);
+    assert.match(library, /显示 521 \/ 共 521/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
+    await page.locator('#search-input').fill('Bulk sample 500');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 1 / 共 521'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="health"]').click();
+    const health = await page.locator('#health-list').innerText();
+    assert.match(health, /1 条检查记录读不全/);
+    assert.match(health, /显示 1 \/ 共 1 条结果/);
+    assert.match(health, /可达/);
+    assert.equal((await page.locator('#health-list .bookmark-row').innerText()).includes('待复查'), false);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /一条记录读不全/);
+    assert.match(activity, /不能撤销/);
+    assert.match(activity, /No place/);
+    assert.match(activity, /这条只是记录/);
+    assert.match(activity, /移动了「Kept sample」/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    const analysis = await page.locator('#analysis-progress').textContent();
+    assert.match(analysis, /读不全/);
+    assert.match(analysis, /没有移动/);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('model-one');
+    await page.locator('#embedding-model').fill('embedding-one');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#embedding-model').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('先点'));
+    assert.equal((await page.locator('#semantic-status').textContent()).includes('实际保存'), false);
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async () => {
+        const error = new Error('quota');
+        error.name = 'QuotaExceededError';
+        throw error;
+      };
+    });
+    await page.locator('#local-preset-name').fill('Local sample');
+    await page.locator('#save-local-preset').click();
+    try {
+      await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('快满了'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`toast:${await page.locator('#toast').textContent()} hidden:${await page.locator('#toast').isHidden()} errors:${errors.join('|')}`);
+    }
+    assert.match(await page.locator('#toast').textContent(), /没有写上/);
+    assert.match(await page.locator('#toast').textContent(), /书签没有改动/);
+    await page.evaluate(() => { window.chrome.storage.local.set = window.originalStorageSet; });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Your bookmarks, rediscovered.');
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50'));
+    const englishLibrary = await page.locator('#library-count').textContent();
+    assert.match(englishLibrary, /Listed 50 of 521/);
+    assert.match(englishLibrary, /Showing 521 of 521/);
+    await page.locator('[data-view="health"]').click();
+    const englishHealth = await page.locator('#health-list').innerText();
+    assert.match(englishHealth, /1 saved checks could not be read/);
+    assert.match(englishHealth, /Showing 1 \/ 1 results/);
+    await page.locator('[data-view="activity"]').click();
+    const englishActivity = await page.locator('#activity-list').innerText();
+    assert.match(englishActivity, /could not be read/);
+    assert.match(englishActivity, /This row is only a record/);
+    assert.match(englishActivity, /Moved “Kept sample”/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    assert.match(await page.locator('#analysis-progress').textContent(), /could not be read/);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async () => {
+        const error = new Error('quota');
+        error.name = 'QuotaExceededError';
+        throw error;
+      };
+    });
+    await page.locator('#local-preset-name').fill('Local sample');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => /nearly full/i.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => { window.chrome.storage.local.set = window.originalStorageSet; });
+    assert.match(await page.locator('#toast').textContent(), /not saved/);
+    assert.match(await page.locator('#toast').textContent(), /Bookmarks were not changed/);
+    await page.evaluate(() => window.chrome.storage.local.set({
+      metadata: {}, protectionRules: {}, profiles: [], localModelPresets: [], reviewTemplates: [], history: [], checks: {}, analysisJob: null, language: 'zh', librarySort: 'recent', searchEnabled: false, searchEngines: ['google', 'bing'], emptyFolderActions: {}
+    }));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#library-count')?.textContent || '').includes('已列出 50'));
+    await page.locator('[data-view="health"]').click();
+    assert.equal((await page.locator('#health-list').innerText()).includes('读不全'), false);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /还没有确认过的操作/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
   }
 });

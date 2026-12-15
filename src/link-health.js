@@ -228,6 +228,10 @@ export function describeHealthCheck(check, language = 'en') {
   return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '这次看不准。打开书签自己看一眼。书签还在。' : 'This check could not tell. Open the bookmark and look. It stays either way.' };
 }
 
+export function readableHealthCheck(check) {
+  return Boolean(check) && typeof check === 'object' && !Array.isArray(check) && typeof (check.kind || check.status) === 'string';
+}
+
 export function healthFilterKey(check) {
   const state = check?.kind || check?.status;
   if (state === 'not-checked') return 'not-checked';
@@ -245,7 +249,7 @@ export function summarizeHealthResults(bookmarks, checks) {
   const summary = { total: 0, shown: 0, ok: 0, failed: 0, review: 0, redirect: 0, notChecked: 0 };
   for (const bookmark of bookmarks || []) {
     const check = checks?.[bookmark.id];
-    if (!check) continue;
+    if (!readableHealthCheck(check)) continue;
     summary.total += 1;
     const key = healthFilterKey(check);
     if (key === 'ok') summary.ok += 1;
@@ -263,7 +267,7 @@ export function filterHealthResults(bookmarks, checks, filter = 'all') {
   const selected = allowed.has(filter) ? filter : 'all';
   return (bookmarks || []).filter(bookmark => {
     const check = checks?.[bookmark.id];
-    if (!check) return false;
+    if (!readableHealthCheck(check)) return false;
     return selected === 'all' || healthFilterKey(check) === selected;
   });
 }

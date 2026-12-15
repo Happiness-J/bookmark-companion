@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -439,6 +439,12 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.deepEqual(filterHealthResults(bookmarks, checks, 'failed').map(item => item.id), ['slow']);
   assert.deepEqual(filterHealthResults(bookmarks, checks, 'not-checked').map(item => item.id), ['wait']);
   assert.equal(filterHealthResults(bookmarks, checks, 'all').length, summary.total);
+  const broken = { ...checks, bad: 'not-a-check', empty: {} };
+  const withBad = summarizeHealthResults([...bookmarks, { id: 'bad' }, { id: 'empty' }], broken);
+  assert.equal(withBad.total, 4);
+  assert.equal(readableHealthCheck('not-a-check'), false);
+  assert.equal(readableHealthCheck({}), false);
+  assert.deepEqual(filterHealthResults([...bookmarks, { id: 'bad' }], broken, 'all').map(item => item.id), ['ok', 'slow', 'wait', 'old']);
   const timeout = describeHealthCheck(checks.slow, 'zh');
   assert.equal(timeout.label, '打不开');
   assert.match(timeout.why, /等了太久/);

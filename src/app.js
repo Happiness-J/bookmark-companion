@@ -8,7 +8,7 @@ import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexStat
 import { createAnalysisJob, runAnalysisJob, resetFailed } from './analysis-queue.js';
 import { fetchPageEvidence } from './page-analysis.js';
 import { deriveSummaryEvidence } from './summary-evidence.js';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_LIST_LIMIT } from './link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_LIST_LIMIT } from './link-health.js';
 import { readLiveEligibility } from './live-guard.js';
 import { buildExportPayload, clearExtensionData, EXPORT_KEYS, serializeExportPayload } from './data-export.js';
 import { bookmarkExportFilename, buildBookmarkHtml } from './bookmark-html.js';
@@ -36,6 +36,10 @@ function storedObject(value) {
 }
 function storedList(value) {
   return Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : [];
+}
+function storedHistory(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map(item => (item && typeof item === 'object' ? item : { unreadable: true }));
 }
 function storedSearchEngines(value) {
   const ids = Array.isArray(value) ? value.filter(id => SEARCH_ENGINE_IDS.includes(id)) : [];
@@ -79,6 +83,17 @@ function storedAnalysisJob(value) {
   if (!Array.isArray(value.bookmarks) || !Array.isArray(value.complete) || !Array.isArray(value.pending) || !Array.isArray(value.processing) || !Array.isArray(value.failed)) return null;
   return value;
 }
+function storageQuotaError(error) {
+  const name = String(error?.name || '');
+  const message = String(error?.message || '');
+  return name === 'QuotaExceededError' || /quota/i.test(name + message);
+}
+function storageFailureText(error) {
+  const full = storageQuotaError(error);
+  return language === 'zh'
+    ? (full ? '插件存储快满了，这次没有写上。书签没有改动。删掉一些笔记、检查结果或操作记录后再试。' : '这次没有写上。书签没有改动。刷新后再看，或先清掉对应的插件数据。')
+    : (full ? 'Extension storage is nearly full, so this was not saved. Bookmarks were not changed. Remove some notes, check results or activity, then try again.' : 'This was not saved. Bookmarks were not changed. Refresh and look again, or clear that extension data first.');
+}
 function storedSearchEnabled(value) {
   return value === true;
 }
@@ -100,6 +115,7 @@ const selectedDestinations = new Map();
 let hasBookmarkPermission = false;
 let bookmarkAccessDenied = false;
 let recentActivityId = '';
+let analysisJobUnreadable = false;
 Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'DUPLICATES',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Same address, or the same address once tracking tags are ignored. Choose what stays, then confirm before anything else is removed. Nothing is removed until you confirm, and nothing is merged for you.',selectSuggestions:'Select all suggestions', clearSuggestions:'Clear selection', suggestionSelection:'{selected} of {shown} selected',applySuggestions:'Confirm and move selected',selectInbox:'Select shown suggestions',applyInbox:'Move selected',inboxMove:'Move here',inboxSkip:'Not now',inboxEmpty:'Nothing matches this view. New bookmarks stay until you move them out of recently added. A skipped suggestion stays here, without its move button. A link leaves this list when its check says it opened. Folder suggestions and search still work without AI.',inboxCount:'to review', justNow:'Just now', duplicateGroupCount:'Showing {shown} of {total} groups', duplicatesHow:'Choose the one to keep in each group. Processing lists the titles and original folders of the ones that would be removed. Nothing is removed until you confirm.', duplicateKeep:'Keep this one', duplicateRemoveOthers:'Remove the other {count}', duplicateRemoveTitle:'Remove the bookmarks you did not keep?', duplicateKept:'Keep', duplicateRemoved:'Remove', duplicateWhere:'Original folder', duplicateRemovedToast:'Removed {count}. The one you kept stays where it was.', duplicateRemoveError:'Nothing was removed. A bookmark or folder may have changed. Refresh and look again.', duplicateNoneSelected:'Choose one to keep before processing this group.', duplicateBusy:'This group is still being removed. Wait for it to finish before starting another.', duplicateMore:'{rest} more groups are not on this page. Use Load more below to see them. Nothing was removed.', duplicateOneAtATime:'One group at a time. Each removal asks you to confirm which bookmark stays.', duplicateRemoveBlocked:'This group has a bookmark that cannot be changed, so nothing in it is removed.',protectionTitle:'Keep a folder alone',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions. A protected bookmark is not suggested for a move or a removal. Saving updates this page now. An open search page keeps its old list until you refresh it.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',localPresetTitle:'Local model presets',localPresetText:'Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted and nothing is saved until you save settings or a custom preset.',localPresetSelect:'Preset',localPresetName:'Custom preset name',applyLocalPreset:'Use this preset',saveLocalPreset:'Save current as preset',renameLocalPreset:'Rename',deleteLocalPreset:'Delete preset',localPresetApplied:'Endpoint and model filled. The API key was cleared. Save settings yourself if you want to keep them. No request was sent.',localPresetSaved:'Preset saved locally. Bookmarks were not changed and no request was sent.',localPresetRenamed:'Preset renamed.',localPresetDeleted:'Preset deleted.',localPresetBuiltin:'Built-in presets cannot be renamed or deleted.',localPresetNameInvalid:'Enter a preset name (80 characters or fewer).',localPresetInvalid:'Enter an http(s) endpoint and a model name before saving a preset.',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Search by meaning',semanticPrivacy:'This is not the library search above. It needs an embedding address, model and key. With nothing filled in, or with a saved address that has no key, nothing is sent. Building an index sends titles, full URLs and summaries, not notes you wrote. A later query sends the search text too. Vectors stay on this device and can be deleted. Another model keeps its own index until you build that one.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build or resume index',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data', restoreDefaults:'Restore view defaults', confirmRestore:'Restore the view defaults?', confirmRestoreBody:'Puts language back to Chinese, sort back to recently added, and search engines back to Google and Bing.\nLeaves bookmarks, notes, rules, saved profiles and the API key alone. The key is never stored.', restoredDefaults:'View defaults restored. Bookmarks were not changed.'});
 Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'重复项',duplicatesTitle:'重复书签',duplicatesText:'网址完全一样，或去掉追踪参数后一样。先选留下哪一条，再确认才会删掉其余的。不确认就不会删除，也不会合并。',selectSuggestions:'选择全部建议', clearSuggestions:'清空选择', suggestionSelection:'已选 {selected} / {shown}',applySuggestions:'确认并移动所选',selectInbox:'选择显示中的建议',applyInbox:'移动所选',inboxMove:'移到这里',inboxSkip:'先不处理',inboxEmpty:'当前这个视图里没有待处理。新书签会一直留着，直到不再算新添加。跳过的建议还在这里，只是没有移动按钮。链接检查显示打开过之后，才会从这里消失。不用 AI，整理建议和搜索仍然可用。',inboxCount:'条待处理',protectionTitle:'让某个文件夹不被打扰',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。设了禁止移动的书签，不会出现在移动或删除建议里。保存后这一页马上按新规则重画。已经打开的搜索页还是旧的，要刷新那一页。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',localPresetTitle:'本地模型预设',localPresetText:'把本机 OpenAI 兼容服务的地址和模型名填进下面的输入框。不会连接模型，也不会自动保存；需要保留时再点保存。',localPresetSelect:'预设',localPresetName:'自定义预设名称',applyLocalPreset:'使用此预设',saveLocalPreset:'把当前设置存为预设',renameLocalPreset:'改名',deleteLocalPreset:'删除预设',localPresetApplied:'已填入地址和模型，并清空密钥。若要保留，请再点保存。没有发送任何请求。',localPresetSaved:'预设已保存在本机。没有改动书签，也没有发送请求。',localPresetRenamed:'已改名。',localPresetDeleted:'已删除预设。',localPresetBuiltin:'内置预设不能改名或删除。',localPresetNameInvalid:'请填写不超过 80 字的预设名称。',localPresetInvalid:'保存预设前请填写 http(s) 地址和模型名。',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'按意思找',semanticPrivacy:'这不是上面的书签搜索。需要填写向量地址、模型和密钥。什么都没填，或只保存了地址却没有密钥时，不会发送任何内容。建立索引会发送标题、完整网址和摘要，不发送你写的笔记。之后的查询也会发送搜索词。向量留在这台电脑上，可以删除。换一个模型时，原来的索引还在，要为新模型另外建立。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'建立或继续索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据', restoreDefaults:'恢复默认显示', confirmRestore:'恢复默认显示？', confirmRestoreBody:'语言回到中文，排序回到最近添加，搜索引擎回到 Google 和 Bing。\n不改书签、笔记、目录规则和已保存的配置。密钥本来就不会被保存。', restoredDefaults:'已恢复默认显示。没有改动书签。'});
 strings.en.testProvider = 'Test connection'; strings.zh.testProvider = '测试连接';
@@ -149,6 +165,7 @@ function translate() {
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = sortControl.value === 'title' ? 'title' : 'recent';
   updateScopeOptions(); render(); renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
+  if (!analysisController && analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
   const protectionStatus = $('#protection-status');
   if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
 }
@@ -251,7 +268,7 @@ async function refresh({ reportImport = false } = {}) {
   await renderPermissionStatus();
   if (!allowed) {
     const kept = await chrome.storage.local.get({ history: [], checks: {}, emptyFolderActions: {}, [REVIEW_TEMPLATE_KEY]: [] });
-    history = storedList(kept.history);
+    history = storedHistory(kept.history);
     checks = storedObject(kept.checks);
     emptyFolderActions = storedObject(kept.emptyFolderActions);
     reviewTemplates = listReviewTemplates(kept[REVIEW_TEMPLATE_KEY]);
@@ -265,7 +282,7 @@ async function refresh({ reportImport = false } = {}) {
   // semanticIndex is a legacy key (see the declaration above): read only for
   // backward compatibility, never used afterwards.
   const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, analysisJob: null, language, librarySort: 'recent', newOnly: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
-  metadata = storedObject(data.metadata); checks = storedObject(data.checks); history = storedList(data.history); searchEnabled = storedSearchEnabled(data.searchEnabled); protectionRules = storedRules(data.protectionRules); profiles = storedProfiles(data.profiles); semanticIndex = data.semanticIndex ?? null; emptyFolderActions = storedObject(data.emptyFolderActions);
+  metadata = storedObject(data.metadata); checks = storedObject(data.checks); history = storedHistory(data.history); searchEnabled = storedSearchEnabled(data.searchEnabled); protectionRules = storedRules(data.protectionRules); profiles = storedProfiles(data.profiles); semanticIndex = data.semanticIndex ?? null; emptyFolderActions = storedObject(data.emptyFolderActions);
   reviewTemplates = listReviewTemplates(data[REVIEW_TEMPLATE_KEY]);
   localModelPresets = listLocalModelPresets(data[LOCAL_PRESET_KEY]);
   if (!reviewTemplates.some(item => item.id === activeReviewTemplateId)) activeReviewTemplateId = reviewTemplates[0].id;
@@ -287,7 +304,8 @@ async function refresh({ reportImport = false } = {}) {
   const reminderWasOn = searchEnabled;
   await syncSearchReminder();
   if (reminderWasOn && !searchReminderActive && Date.now() - toastShownAt > 4000) toast(t('searchNeedsRestart'));
-  if (!analysisController) renderAnalysisProgress(storedAnalysisJob(data.analysisJob));
+  analysisJobUnreadable = data.analysisJob != null && !storedAnalysisJob(data.analysisJob);
+  if (!analysisController) renderAnalysisProgress(data.analysisJob);
   rememberSemanticStatus({ external: true }).catch(()=>{});
   if (reportImport) reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
 }
@@ -358,11 +376,16 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
       : '';
     $('#semantic-status').textContent = `${resume}${line} ${inventory}${otherModel ? ` ${otherModel}` : ''}`;
     if (modelChanged) delete $('#semantic-status').dataset.live;
-  } catch {
+  } catch (error) {
     if (!$('#semantic-status').dataset.live) {
-      $('#semantic-status').textContent = language === 'zh'
-        ? '这一页没能读出已保存的索引，所以没有继续，也没有发送。书签没有改动。'
-        : 'This page could not read the saved index, so it did not continue and nothing was sent. Bookmarks were not changed.';
+      const corrupt = error?.code === 'STORAGE_CORRUPT';
+      $('#semantic-status').textContent = corrupt
+        ? (language === 'zh'
+          ? '这个模型的索引读不全，所以这里不拿它搜索，也没有发送。已经写入的条数说不准。书签没有改动。可以删掉这个索引再重建。'
+          : 'This model’s index could not be read, so it is not searched and nothing was sent. The saved row count is not reliable. Bookmarks were not changed. Delete this index and build it again.')
+        : (language === 'zh'
+          ? '这一页没能读出已保存的索引，所以没有继续，也没有发送。书签没有改动。'
+          : 'This page could not read the saved index, so it did not continue and nothing was sent. Bookmarks were not changed.');
     }
   }
   finally { store?.close(); }
@@ -409,9 +432,18 @@ function singleAnalysisFailure(error) {
 }
 function renderAnalysisProgress(job) {
   const readable = storedAnalysisJob(job);
-  $('#analysis-progress').textContent = readable ? `${language === 'zh' ? '已完成' : 'Done'} ${readable.complete.length} · ${language === 'zh' ? '还没分析' : 'Not started'} ${readable.pending.length} · ${language === 'zh' ? '没完成' : 'Not finished'} ${readable.processing.length + readable.failed.length}` : '';
+  const progress = $('#analysis-progress');
+  const container = $('#analysis-failures');
+  if ((job && !readable) || job?.unreadable) {
+    progress.textContent = language === 'zh'
+      ? '已保存的分析任务读不全，所以这里不显示进度。书签没有移动。可以重新开始，或先清除插件数据里的任务。'
+      : 'The saved analysis job could not be read, so no progress is shown. No bookmark was moved. Start again, or clear the job with extension data.';
+    container.replaceChildren();
+    return;
+  }
+  progress.textContent = readable ? `${language === 'zh' ? '已完成' : 'Done'} ${readable.complete.length} · ${language === 'zh' ? '还没分析' : 'Not started'} ${readable.pending.length} · ${language === 'zh' ? '没完成' : 'Not finished'} ${readable.processing.length + readable.failed.length}` : '';
   job = readable;
-  const container = $('#analysis-failures'); container.replaceChildren();
+  container.replaceChildren();
   if (!job) return;
   const batches = Math.ceil((job.bookmarks?.length || 0) / 20);
   const settled = new Set([...(job.complete || []), ...(job.processing || []), ...(job.failed || []).map(item => item.batchIndex)]);
@@ -567,9 +599,11 @@ async function saveUserNote(bookmark, value, button) {
     });
     toast(result.removed ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.') : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.'));
     render();
-  } catch {
+  } catch (error) {
     button.disabled = false;
-    toast(language === 'zh' ? '笔记没有保存。' : 'The note was not saved.');
+    toast(error?.message === 'too-long'
+      ? (language === 'zh' ? '笔记超过 4000 字，没有保存。' : 'That note is over 4,000 characters, so it was not saved.')
+      : storageFailureText(error));
   } finally { operationActive = false; }
 }
 function highlightLibrarySelection() {
@@ -634,10 +668,10 @@ function libraryScopeName() {
 function libraryCountText(shown, total, extra, listed) {
   const visible = Number.isInteger(listed) ? Math.min(listed, shown) : shown;
   const truncated = visible < shown;
-  const base = !truncated && shown === total
-    ? (language === 'zh' ? `${shown} ${t('scopeResults')}` : englishCount(shown, 'bookmark'))
-    : truncated
-      ? `${t('libraryListed', { listed: visible, matched: shown })} · ${t('libraryCountShown', { shown, total })}`
+  const base = truncated
+    ? `${t('libraryListed', { listed: visible, matched: shown })} · ${t('libraryCountShown', { shown, total })}`
+    : shown === total
+      ? (language === 'zh' ? `${shown} ${t('scopeResults')}` : englishCount(shown, 'bookmark'))
       : t('libraryCountShown', { shown, total });
   const narrow = truncated ? ` · ${t('libraryNarrow')}` : '';
   return `${base}${narrow}${extra}`;
@@ -851,7 +885,7 @@ function skipSuggestion(id) {
     const row = nextId ? document.querySelector(`#organize-list [data-bookmark-id="${CSS.escape(nextId)}"], #inbox-list [data-bookmark-id="${CSS.escape(nextId)}"]`) : null;
     const landed = row?.querySelector('.bookmark-actions > button') || document.querySelector('[data-view="organize"]');
     landed?.focus();
-  }).catch(()=>toast(t('grantError')));
+  }).catch(error => toast(storageFailureText(error)));
 }
 function englishCount(count, singular, plural = `${singular}s`) {
   const number = Number(count) || 0;
@@ -1123,6 +1157,11 @@ function renderHealth() {
     resumeLine.id = 'health-resume';
     container.append(resumeLine);
   }
+  const unread = scopedBookmarks.filter(bookmark => {
+    const check = checks[bookmark.id];
+    return check != null && !readableHealthCheck(check);
+  }).length;
+  if (unread) container.append(el('div','small', language === 'zh' ? `${unread} 条检查记录读不全，没有算进下面的结果。书签还在，可以再检查一次。` : `${unread} saved checks could not be read, so they are not in the counts below. The bookmarks stay. You can check them again.`));
   if (!summary.total) {
     container.append(el('div','empty',t('noChecks')));
     return;
@@ -1163,11 +1202,14 @@ function activityLine(entry) {
   const when = Number.isFinite(entry.at) ? new Date(entry.at).toLocaleString() : '';
   const removed = entry.action === 'remove';
   const moved = !removed && Boolean(entry.fromPath && entry.toPath);
+  const readable = !entry?.unreadable && Boolean(entry && (entry.title || entry.bookmarkId || entry.url || entry.fromPath || entry.toPath || entry.action));
   const what = removed
     ? t('removed', { title: entry.title || '' })
     : moved
       ? (zh ? `移动了「${entry.title || ''}」` : `Moved “${entry.title || ''}”`)
-      : (zh ? (entry.title || '一次确认过的操作') : (entry.title || 'A confirmed change'));
+      : readable
+        ? (zh ? (entry.title || '一次确认过的操作') : (entry.title || 'A confirmed change'))
+        : (zh ? '一条记录读不全' : 'One record could not be read');
   const where = removed
     ? (zh ? `从 ${entry.fromPath || ''} 删除` : `Removed from ${entry.fromPath || ''}`)
     : moved
@@ -1180,7 +1222,9 @@ function activityLine(entry) {
   else if (['pending','undo-pending'].includes(entry.state)) undo = zh ? '结果还要对一下，先不要撤销。' : 'The result still needs a look, so undo waits.';
   else if (removed) undo = zh ? '如果原来的文件夹还在，可以恢复到原来的位置。' : 'You can restore it to the original place if that folder is still there.';
   else if (moved) undo = zh ? '如果书签之后没被改过，可以撤销。' : 'You can undo this if the bookmark has not changed since.';
-  else undo = zh ? '这条只是记录，不能在这里撤销。' : 'This row is only a record. It cannot be undone here.';
+  else undo = readable
+    ? (zh ? '这条只是记录，不能在这里撤销。' : 'This row is only a record. It cannot be undone here.')
+    : (zh ? '这条记录读不全，所以这里不能撤销。书签没有改动。' : 'This record could not be read, so it cannot be undone here. Bookmarks were not changed.');
   return { what, where, when, undo, moved, removed };
 }
 function renderHistory() {
@@ -1713,6 +1757,12 @@ async function semanticAction(build) {
         : embedFailed
           ? (language === 'zh' ? '搜索请求失败，所以这次没有列出结果。书签没有改动，索引也还在。' : 'The search request failed, so nothing is listed. Bookmarks were not changed and the index is still there.')
           : (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有改动，索引也还在。' : 'This search stopped here, so nothing is listed. Bookmarks were not changed and the index is still there.'));
+    } else if (error?.code === 'STORAGE_CORRUPT') {
+      showSemanticStatus(language === 'zh'
+        ? '这个模型的索引读不全，所以这次没有写入，也没有发送。这里不拿它搜索。书签没有改动。可以删掉这个索引再重建。'
+        : 'This model’s index could not be read, so nothing was written and nothing was sent. It is not searched. Bookmarks were not changed. Delete this index and build it again.');
+    } else if (storageQuotaError(error)) {
+      showSemanticStatus(storageFailureText(error));
     } else {
       showSemanticStatus(language === 'zh'
         ? '索引没有完成。再点「建立或继续索引」。已经写入的还能搜。书签没有改动。'
@@ -2395,7 +2445,11 @@ $('#save-protection').addEventListener('click',async()=>{
     });
     showProtectionStatus(active);
     batchSelection.clear(); render();
-  } catch { toast(language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.'); }
+  } catch (error) {
+    toast(error?.message === 'busy'
+      ? (language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.')
+      : storageFailureText(error));
+  }
 });
 $('#save-profile').addEventListener('click',async()=>{
   const name = $('#profile-name').value.trim(), baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), key = $('#ai-key').value;
@@ -2447,7 +2501,9 @@ $('#save-local-preset').addEventListener('click', async () => {
     renderLocalModelPresets();
     toast(t('localPresetSaved'));
   } catch (error) {
-    toast(error?.message === 'invalid name' ? t('localPresetNameInvalid') : t('localPresetInvalid'));
+    if (error?.message === 'invalid name') toast(t('localPresetNameInvalid'));
+    else if (error?.message === 'invalid preset') toast(t('localPresetInvalid'));
+    else toast(storageFailureText(error));
   }
 });
 $('#rename-local-preset').addEventListener('click', async () => {
@@ -2465,7 +2521,9 @@ $('#rename-local-preset').addEventListener('click', async () => {
     renderLocalModelPresets();
     toast(t('localPresetRenamed'));
   } catch (error) {
-    toast(error?.message === 'builtin' ? t('localPresetBuiltin') : t('localPresetNameInvalid'));
+    if (error?.message === 'builtin') toast(t('localPresetBuiltin'));
+    else if (error?.message === 'invalid name' || error?.message === 'duplicate name' || error?.message === 'missing') toast(t('localPresetNameInvalid'));
+    else toast(storageFailureText(error));
   }
 });
 $('#delete-local-preset').addEventListener('click', async () => {
@@ -2480,8 +2538,8 @@ $('#delete-local-preset').addEventListener('click', async () => {
     activeLocalPresetId = '';
     renderLocalModelPresets();
     toast(t('localPresetDeleted'));
-  } catch {
-    toast(t('localPresetBuiltin'));
+  } catch (error) {
+    toast(error?.message === 'builtin' ? t('localPresetBuiltin') : storageFailureText(error));
   }
 });
 $('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); if (!newBookmarksSince) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); await refresh(); } else { bookmarkAccessDenied = true; toast(t('permissionDenied')); renderLibrary(); await renderPermissionStatus(); } } catch { toast(t('grantError')); } });
@@ -2500,13 +2558,36 @@ $('#search-input').addEventListener('keydown',event=>{
     openSelectedLibraryBookmark();
   }
 });
-$('#new-only').addEventListener('change',()=>{ displayLimit=50; chrome.storage.local.set({ newOnly: $('#new-only').checked }); renderLibrary(); });
-$('#library-sort').addEventListener('change',()=>{ displayLimit=50; chrome.storage.local.set({ librarySort: $('#library-sort').value === 'title' ? 'title' : 'recent' }); renderLibrary(); });
+$('#new-only').addEventListener('change', () => {
+  displayLimit = 50;
+  const checked = $('#new-only').checked;
+  chrome.storage.local.set({ newOnly: checked }).catch(error => {
+    $('#new-only').checked = !checked;
+    toast(storageFailureText(error));
+    renderLibrary();
+  });
+  renderLibrary();
+});
+$('#library-sort').addEventListener('change', () => {
+  displayLimit = 50;
+  const next = $('#library-sort').value === 'title' ? 'title' : 'recent';
+  chrome.storage.local.set({ librarySort: next }).catch(error => {
+    $('#library-sort').value = next === 'title' ? 'recent' : 'title';
+    toast(storageFailureText(error));
+    renderLibrary();
+  });
+  renderLibrary();
+});
 for (const id of ['google','bing','ddg','baidu']) {
   $(`#engine-${id}`).addEventListener('change', () => {
     if (searchReminderActive) return;
+    const box = $(`#engine-${id}`);
     const searchEngines = selectedSearchEngineIds();
-    chrome.storage.local.set({ searchEngines });
+    chrome.storage.local.set({ searchEngines }).catch(error => {
+      box.checked = !box.checked;
+      toast(storageFailureText(error));
+      renderPermissionStatus();
+    });
     renderPermissionStatus();
   });
 }
@@ -2522,8 +2603,12 @@ function applyViewDefaults() {
 }
 $('#restore-defaults').addEventListener('click', async () => {
   if (!(await confirmAction({ title: t('confirmRestore'), body: t('confirmRestoreBody') }))) return;
-  await chrome.storage.local.set(DEFAULT_VIEW);
-  applyViewDefaults();
+  try {
+    await chrome.storage.local.set(DEFAULT_VIEW);
+    applyViewDefaults();
+  } catch (error) {
+    toast(storageFailureText(error));
+  }
   toast(t('restoredDefaults'));
 });
 $('#inbox-template-select').addEventListener('change',()=>{ activeReviewTemplateId = $('#inbox-template-select').value; inboxLimit = 100; renderInbox(); });
@@ -2540,7 +2625,9 @@ $('#save-inbox-template').addEventListener('click',async()=>{
     await persistReviewTemplates(stored, saved.id);
     $('#inbox-template-name').value = '';
     toast(t('inboxTemplateSaved'));
-  } catch { toast(t('inboxTemplateNameInvalid')); }
+  } catch (error) {
+    toast(error?.message === 'invalid name' || error?.message === 'invalid template' ? t('inboxTemplateNameInvalid') : storageFailureText(error));
+  }
 });
 $('#rename-inbox-template').addEventListener('click',async()=>{
   const template = currentInboxTemplate();
@@ -2551,7 +2638,11 @@ $('#rename-inbox-template').addEventListener('click',async()=>{
     await persistReviewTemplates(stored, template.id);
     $('#inbox-template-name').value = '';
     toast(t('inboxTemplateRenamed'));
-  } catch (error) { toast(error?.message === 'builtin' ? t('inboxTemplateBuiltin') : t('inboxTemplateNameInvalid')); }
+  } catch (error) {
+    if (error?.message === 'builtin') toast(t('inboxTemplateBuiltin'));
+    else if (error?.message === 'invalid name' || error?.message === 'duplicate name' || error?.message === 'missing') toast(t('inboxTemplateNameInvalid'));
+    else toast(storageFailureText(error));
+  }
 });
 $('#delete-inbox-template').addEventListener('click',async()=>{
   const template = currentInboxTemplate();
@@ -2560,7 +2651,9 @@ $('#delete-inbox-template').addEventListener('click',async()=>{
     const stored = deleteReviewTemplate(reviewTemplates, template.id);
     await persistReviewTemplates(stored, reviewTemplates[0].id);
     toast(t('inboxTemplateDeleted'));
-  } catch { toast(t('inboxTemplateBuiltin')); }
+  } catch (error) {
+    toast(error?.message === 'builtin' ? t('inboxTemplateBuiltin') : storageFailureText(error));
+  }
 });
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.view)));
 function renderAppVersion() {
@@ -2581,7 +2674,16 @@ function renderAppVersion() {
   node.hidden = false;
 }
 renderAppVersion();
-$('#language-toggle').addEventListener('click',()=>{language=language==='zh'?'en':'zh';chrome.storage.local.set({language});translate();});
+$('#language-toggle').addEventListener('click', () => {
+  const previous = language;
+  language = language === 'zh' ? 'en' : 'zh';
+  translate();
+  chrome.storage.local.set({ language }).catch(error => {
+    language = previous;
+    translate();
+    toast(storageFailureText(error));
+  });
+});
 $('#toggle-search').addEventListener('click',()=>toggleSearch());
 $('#check-links').addEventListener('click',()=>{ if (controller) return toast(t('healthAlreadyRunning')); return checkLinks().catch(()=>{ $('#check-links').disabled=false; $('#stop-check').disabled=true; controller=null; toast(t('checkError')); }); });
 $('#stop-check').addEventListener('click',()=>controller?.abort());
