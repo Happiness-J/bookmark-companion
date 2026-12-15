@@ -171,8 +171,8 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.moveSelectionMissing.includes('这一批都没有移动'), true);
   assert.equal(app.includes('moves.length > maxMoves'), true);
   assert.equal(app.includes('moves.slice(0, previewCount)'), true);
-  assert.equal(strings.en.selectSuggestions, 'Select all suggestions');
-  assert.equal(strings.zh.selectSuggestions, '选择全部建议');
+  assert.equal(strings.en.selectSuggestions, 'Select every suggestion');
+  assert.equal(strings.zh.selectSuggestions, '选择全部建议，含还没列出的');
   assert.equal(app.includes('suggestions().map(item=>item.bookmark.id)'), true);
   assert.equal(app.includes('batchSelection = new Set([...batchSelection].filter(id=>knownIds.has(id)))'), true);
   assert.equal(strings.en.checkLinks, 'Check “{scope}”');
