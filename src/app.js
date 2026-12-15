@@ -149,6 +149,8 @@ function translate() {
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = sortControl.value === 'title' ? 'title' : 'recent';
   updateScopeOptions(); render(); renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
+  const protectionStatus = $('#protection-status');
+  if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
 }
 function showView(name) {
   view = name;
@@ -262,7 +264,7 @@ async function refresh({ reportImport = false } = {}) {
   }
   // semanticIndex is a legacy key (see the declaration above): read only for
   // backward compatibility, never used afterwards.
-  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, language, librarySort: 'recent', newOnly: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
+  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, analysisJob: null, language, librarySort: 'recent', newOnly: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
   metadata = storedObject(data.metadata); checks = storedObject(data.checks); history = storedList(data.history); searchEnabled = storedSearchEnabled(data.searchEnabled); protectionRules = storedRules(data.protectionRules); profiles = storedProfiles(data.profiles); semanticIndex = data.semanticIndex ?? null; emptyFolderActions = storedObject(data.emptyFolderActions);
   reviewTemplates = listReviewTemplates(data[REVIEW_TEMPLATE_KEY]);
   localModelPresets = listLocalModelPresets(data[LOCAL_PRESET_KEY]);
@@ -285,8 +287,7 @@ async function refresh({ reportImport = false } = {}) {
   const reminderWasOn = searchEnabled;
   await syncSearchReminder();
   if (reminderWasOn && !searchReminderActive) toast(t('searchNeedsRestart'));
-  const {analysisJob} = await chrome.storage.local.get({analysisJob:null});
-  renderAnalysisProgress(storedAnalysisJob(analysisJob));
+  if (!analysisController) renderAnalysisProgress(storedAnalysisJob(data.analysisJob));
   rememberSemanticStatus({ external: true }).catch(()=>{});
   if (reportImport) reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
 }
@@ -316,7 +317,10 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   const apiKey = $('#ai-key')?.value || '';
   const gap = semanticSetupGap(baseUrl, model, apiKey);
   if (gap) {
-    $('#semantic-status').textContent = gap;
+    const otherModel = modelChanged
+      ? (language === 'zh' ? '别的模型已经建立的索引还在，不会拿来搜现在这个模型。' : 'An index already built for another model stays, and is not used for this one.')
+      : '';
+    $('#semantic-status').textContent = otherModel ? `${gap} ${otherModel}` : gap;
     return;
   }
   try { validateProvider({ baseUrl, model, apiKey }); } catch {
@@ -2345,8 +2349,23 @@ $('#select-inbox').addEventListener('click',()=>selectInboxSuggestions());
 $('#apply-inbox').addEventListener('click',()=>applyInboxSuggestions());
 $('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions());
 $('#protected-folder').addEventListener('change',renderProtection);
+function protectionStatusMessage(active) {
+  return active
+    ? (language === 'zh'
+      ? '已保存。这里的整理建议已经按新规则重画。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
+      : 'Saved. Folder suggestions on this page now follow the new rule. An open search page still shows the old list until you refresh it.')
+    : (language === 'zh'
+      ? '这个目录的规则已去掉。这里的整理建议已经重画。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
+      : 'This folder has no rule now. Folder suggestions on this page were redrawn. An open search page still shows the old list until you refresh it.');
+}
+function showProtectionStatus(active) {
+  const node = $('#protection-status');
+  if (!node) return;
+  node.dataset.state = active ? 'saved' : 'cleared';
+  node.textContent = protectionStatusMessage(active);
+}
 $('#save-protection').addEventListener('click',async()=>{
-  const id = $('#protected-folder').value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive || controller) return;
+  const id = $('#protected-folder').value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive) return;
   const values = Object.fromEntries(RULES.map(rule=>[rule,$(`#rule-${rule}`).checked]));
   const active = RULES.some(rule => values[rule]);
   try {
@@ -2357,13 +2376,7 @@ $('#save-protection').addEventListener('click',async()=>{
       protectionRules = next;
       await chrome.storage.local.set({protectionRules});
     });
-    $('#protection-status').textContent = active
-      ? (language === 'zh'
-        ? '已保存。这里的整理建议已经按新规则重画。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
-        : 'Saved. Folder suggestions on this page now follow the new rule. An open search page still shows the old list until you refresh it.')
-      : (language === 'zh'
-        ? '这个目录的规则已去掉。这里的整理建议已经重画。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
-        : 'This folder has no rule now. Folder suggestions on this page were redrawn. An open search page still shows the old list until you refresh it.');
+    showProtectionStatus(active);
     batchSelection.clear(); render();
   } catch { toast(language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.'); }
 });
@@ -2378,10 +2391,20 @@ $('#save-profile').addEventListener('click',async()=>{
 $('#profile-select').addEventListener('change',()=>{
   const profile = profiles.find(item=>item.id===$('#profile-select').value); if (!profile) return;
   $('#profile-name').value=profile.name; $('#ai-endpoint').value=profile.baseUrl; $('#ai-model').value=profile.model; $('#embedding-model').value=profile.embeddingModel || ''; $('#ai-key').value='';
+  const status = $('#ai-status');
+  if (status) status.textContent = language === 'zh'
+    ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
+    : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.';
+  if ($('#semantic-status')) delete $('#semantic-status').dataset.hold;
+  rememberSemanticStatus({ modelChanged: true }).catch(()=>{});
 });
 $('#delete-profile').addEventListener('click',async()=>{
   const id = $('#profile-select').value; if (!id) return;
   profiles = (Array.isArray(profiles) ? profiles : []).filter(item=>item.id!==id); await chrome.storage.local.set({profiles}); renderProfiles();
+  const status = $('#ai-status');
+  if (status) status.textContent = language === 'zh'
+    ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
+    : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.';
 });
 $('#local-preset-select').addEventListener('change', () => {
   activeLocalPresetId = $('#local-preset-select').value;
