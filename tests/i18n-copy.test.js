@@ -212,6 +212,10 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.zh.healthRemove, '删除书签');
   assert.match(strings.en.healthRemoveBody, /never deletes/);
   assert.match(strings.zh.healthRemoveBody, /不会删除书签/);
+  assert.match(strings.zh.healthPrivacyText, /单独标成跳转/);
+  assert.match(strings.en.healthPrivacyText, /labeled as a redirect/);
+  assert.equal(strings.zh.healthPrivacyText.includes('标成待复查。发生跳转'), true);
+  assert.equal(strings.en.healthPrivacyText.includes('A login page, a block, or a redirect can look uncertain'), false);
 });
 
 

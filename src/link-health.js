@@ -231,6 +231,7 @@ export function describeHealthCheck(check, language = 'en') {
 export function healthFilterKey(check) {
   const state = check?.kind || check?.status;
   if (state === 'not-checked') return 'not-checked';
+  if (state === 'redirect') return 'redirect';
   if (['not-found', 'gone', 'unreachable'].includes(state)) return 'failed';
   if (['online', 'reachable'].includes(state)) return 'ok';
   return 'review';
@@ -241,7 +242,7 @@ export function healthFilterKey(check) {
  * `notChecked` is a stopped run's leftover marker, not a site response.
  */
 export function summarizeHealthResults(bookmarks, checks) {
-  const summary = { total: 0, shown: 0, ok: 0, failed: 0, review: 0, notChecked: 0 };
+  const summary = { total: 0, shown: 0, ok: 0, failed: 0, review: 0, redirect: 0, notChecked: 0 };
   for (const bookmark of bookmarks || []) {
     const check = checks?.[bookmark.id];
     if (!check) continue;
@@ -249,6 +250,7 @@ export function summarizeHealthResults(bookmarks, checks) {
     const key = healthFilterKey(check);
     if (key === 'ok') summary.ok += 1;
     else if (key === 'failed') summary.failed += 1;
+    else if (key === 'redirect') summary.redirect += 1;
     else if (key === 'not-checked') summary.notChecked += 1;
     else summary.review += 1;
   }
@@ -257,7 +259,7 @@ export function summarizeHealthResults(bookmarks, checks) {
 }
 
 export function filterHealthResults(bookmarks, checks, filter = 'all') {
-  const allowed = new Set(['all', 'failed', 'ok', 'review', 'not-checked']);
+  const allowed = new Set(['all', 'failed', 'ok', 'review', 'redirect', 'not-checked']);
   const selected = allowed.has(filter) ? filter : 'all';
   return (bookmarks || []).filter(bookmark => {
     const check = checks?.[bookmark.id];

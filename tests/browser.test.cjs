@@ -2218,8 +2218,8 @@ test('a large link check shows finished progress, keeps each result, and explain
     assert.match(done, /No bookmarks were deleted/);
     assert.equal((done.match(/\.{2,}/g) || []).length, 0);
     const counts = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
-    const [okCount, failedCount, reviewCount, waitingCount] = counts;
-    assert.equal(okCount + failedCount + reviewCount + waitingCount, 120);
+    const [okCount, failedCount, reviewCount, redirectCount, waitingCount] = counts;
+    assert.equal(okCount + failedCount + reviewCount + redirectCount + waitingCount, 120);
     assert.ok(waitingCount >= 4);
     assert.ok(failedCount >= 1 && reviewCount >= 1);
     await page.getByRole('button', { name: 'Reachable' }).click();
