@@ -2458,3 +2458,182 @@ test('a note and a summary are named apart, and the index count is the rows save
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a second page follows a skip, a note, activity and a cleared index', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Shelf',parentId:'1',children:[
+        {id:'a',title:'Alpha guide',url:'https://alpha.example/guide',parentId:'2',index:0,dateAdded:Date.now()},
+        {id:'b',title:'Alpha notes',url:'https://alpha.example/notes',parentId:'2',index:1,dateAdded:Date.now()}
+      ]},
+      {id:'3',title:'Drawer',parentId:'1',children:[
+        {id:'c',title:'Alpha kept',url:'https://alpha.example/kept',parentId:'3',index:0,dateAdded:Date.now()-1000},
+        {id:'d',title:'Alpha also',url:'https://alpha.example/also',parentId:'3',index:1,dateAdded:Date.now()-1000}
+      ]}
+    ]}]}];
+    const shared = { data: {} };
+    await context.exposeBinding('__bcRead', () => structuredClone(shared.data));
+    await context.exposeBinding('__bcWrite', async (_source, values) => {
+      const before = structuredClone(shared.data);
+      Object.assign(shared.data, structuredClone(values));
+      const changes = {};
+      for (const key of Object.keys(values)) changes[key] = { oldValue: before[key], newValue: shared.data[key] };
+      for (const other of context.pages()) {
+        other.evaluate(next => {
+          for (const listener of window.storageListeners || []) listener(next, 'local');
+        }, changes).catch(() => {});
+      }
+      return true;
+    });
+    await context.addInitScript(() => {
+      const original = window.chrome;
+    });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const local = window.chrome.storage.local;
+      window.chrome.storage.local = {
+        get: async keys => {
+          const source = await window.__bcRead();
+          if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+          if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+          return { ...keys, ...source };
+        },
+        set: async values => { await window.__bcWrite(values); },
+      };
+      window.chrome.storage.local._local = local;
+    });
+    const pageA = await context.newPage();
+    const pageB = await context.newPage();
+    const errors = [];
+    for (const page of [pageA, pageB]) page.on('pageerror', error => errors.push(error.message));
+    const url = `http://127.0.0.1:${server.address().port}/index.html`;
+    await pageA.goto(url);
+    await pageB.goto(url);
+    await pageA.locator('#grant-bookmarks').click();
+    await pageB.locator('#grant-bookmarks').click();
+    await pageA.locator('#workspace').waitFor({ state: 'visible' });
+    await pageB.locator('#workspace').waitFor({ state: 'visible' });
+    await pageA.locator('[data-view="organize"]').click();
+    await pageA.locator('#organize-list .bookmark-row').filter({ hasText: 'Alpha guide' }).getByRole('button', { name: '不用' }).click();
+    await pageB.locator('[data-view="organize"]').click();
+    await pageB.waitForFunction(() => !(document.querySelector('#organize-list')?.textContent || '').includes('Alpha guide'));
+    await pageB.locator('[data-view="inbox"]').click();
+    const inbox = await pageB.locator('#inbox-list').innerText();
+    assert.equal(inbox.includes('Alpha guide'), false);
+    assert.match(await pageB.locator('#inbox-count').textContent(), /条待处理/);
+    await pageA.locator('[data-view="library"]').click();
+    const row = pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' });
+    await row.getByRole('button', { name: '加笔记' }).click();
+    await pageA.locator('.note-editor textarea').fill('只有笔记里有 orchid-mark');
+    await pageA.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
+    await pageB.locator('[data-view="library"]').click();
+    await pageB.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('只有笔记里有 orchid-mark'));
+    await pageA.evaluate(() => window.chrome.storage.local.set({
+      history: [
+        { id: 'h-new', action: 'move', title: 'Alpha notes', bookmarkId: 'b', fromPath: 'Bookmarks bar / Shelf', toPath: 'Bookmarks bar / Drawer', fromId: '2', toId: '3', url: 'https://alpha.example/notes', undone: false, state: 'applied', at: Date.now() },
+        { id: 'h-remove', action: 'remove', title: 'Alpha also', bookmarkId: 'd', fromPath: 'Bookmarks bar / Drawer', fromId: '3', url: 'https://alpha.example/also', undone: false, state: 'applied', at: Date.now() - 10 },
+        { id: 'h-batch', title: 'Alpha kept', bookmarkId: 'c', fromPath: 'Bookmarks bar / Drawer', toPath: 'Bookmarks bar / Shelf', fromId: '3', toId: '2', url: 'https://alpha.example/kept', undone: false, state: 'applied', at: Date.now() - 20 },
+        { id: 'h-ignore', title: '一次确认过的操作', at: Date.now() - 30 },
+        ...Array.from({ length: 101 }, (_, index) => ({ id: `old-${index}`, action: 'move', title: `Older ${index}`, bookmarkId: 'b', fromPath: 'Bookmarks bar / Shelf', toPath: 'Bookmarks bar / Drawer', fromId: '2', toId: '3', url: 'https://alpha.example/notes', undone: true, state: 'undone', at: index })),
+      ],
+    }));
+    await pageB.locator('[data-view="activity"]').click();
+    await pageB.waitForFunction(() => (document.querySelector('#activity-list')?.textContent || '').includes('移动了'));
+    const activity = await pageB.locator('#activity-list').innerText();
+    assert.match(activity, /移动了「Alpha notes」/);
+    assert.match(activity, /从 Bookmarks bar \/ Shelf 到 Bookmarks bar \/ Drawer/);
+    assert.match(activity, /可以撤销/);
+    assert.match(activity, /已删除「Alpha also」/);
+    assert.match(activity, /如果原来的文件夹还在，可以恢复/);
+    assert.match(activity, /这条只是记录，不能在这里撤销/);
+    assert.match(activity, /还有 5 条更早的记录/);
+    assert.match(activity, /最多留下 500 条/);
+    assert.match(await pageB.locator('[data-i18n="activitySubtitle"]').textContent(), /最多留下 500 条/);
+    await pageB.locator('#language-toggle').click();
+    await pageB.waitForFunction(() => (document.querySelector('[data-i18n="activitySubtitle"]')?.textContent || '').includes('At most 500'));
+    const english = await pageB.locator('#activity-list').innerText();
+    assert.match(english, /Moved “Alpha notes”/);
+    assert.match(english, /You can undo this if the bookmark has not changed since/);
+    assert.match(english, /Removed “Alpha also”/);
+    assert.match(english, /You can restore it/);
+    assert.match(english, /This row is only a record/);
+    assert.match(english, /5 older records are not on this page/);
+    await pageB.locator('#language-toggle').click();
+    await pageA.evaluate(() => {
+      const full = Array.from({ length: 500 }, (_, index) => ({ id: `pending-${index}`, state: 'pending', title: '待核对', at: index }));
+      return window.chrome.storage.local.set({ history: full });
+    });
+    await pageA.locator('#language-toggle').click();
+    await pageA.locator('[data-view="library"]').click();
+    await pageA.locator('#search-input').fill('Alpha notes');
+    await pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' }).locator('.move-select').waitFor();
+    await pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' }).locator('.move-select').selectOption('3');
+    await pageA.locator('#action-confirm').getByRole('button', { name: /继续|Continue/ }).click();
+    await pageA.waitForFunction(() => /500/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await pageA.locator('#toast').textContent(), /没有移动|was not moved/);
+    if ((await pageA.locator('h1').textContent()) === 'Your bookmarks, rediscovered.') await pageA.locator('#language-toggle').click();
+    await pageA.waitForFunction(() => (document.querySelector('h1')?.textContent || '').includes('再次被发现'));
+    await pageA.locator('[data-view="settings"]').click();
+    await pageA.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await pageA.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await pageA.locator('#embedding-model').fill('embedding-one');
+    await pageA.locator('#ai-key').fill('fake-key');
+    pageA.once('dialog', dialog => dialog.accept());
+    await pageA.locator('#build-index').click();
+    try {
+      await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('实际保存'));
+    } catch (error) {
+      const dialogs = await pageA.locator('#action-confirm, .confirm-dialog').count();
+      throw new Error(`build status:${await pageA.locator('#semantic-status').textContent()} dialogs:${dialogs} errors:${errors.join('|')}`);
+    }
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await pageB.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await pageB.locator('#embedding-model').fill('embedding-one');
+    await pageB.locator('#ai-key').fill('fake-key');
+    await pageB.locator('#ai-key').dispatchEvent('change');
+    try {
+      await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('实际保存'));
+    } catch (error) {
+      throw new Error(`B status:${await pageB.locator('#semantic-status').textContent()}\nA status:${await pageA.locator('#semantic-status').textContent()}`);
+    }
+    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('实际保存'));
+    pageA.once('dialog', dialog => dialog.accept());
+    await pageA.locator('#clear-index').click();
+    try {
+      await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('已删除'));
+    } catch (error) {
+      throw new Error(`clear A:${await pageA.locator('#semantic-status').textContent()}\ntoast:${await pageA.locator('#toast').textContent()}`);
+    }
+    try {
+      await pageB.waitForFunction(() => {
+        const text = document.querySelector('#semantic-status')?.textContent || '';
+        return text.includes('先点') && !text.includes('实际保存');
+      });
+    } catch (error) {
+      throw new Error(`A:${await pageA.locator('#semantic-status').textContent()}\nB:${await pageB.locator('#semantic-status').textContent()}`);
+    }
+    const cleared = await pageB.locator('#semantic-status').textContent();
+    assert.match(cleared, /先点「建立或继续索引」/);
+    assert.equal(cleared.includes('实际保存'), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

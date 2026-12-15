@@ -195,6 +195,8 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
   assert.equal(strings.zh.duplicatesText.includes('不确认就不会删除'), true);
   assert.equal(strings.en.activitySubtitle.includes('a move or a removal'), true);
+  assert.equal(strings.en.activitySubtitle.includes('At most 500 are kept'), true);
+  assert.equal(strings.zh.activitySubtitle.includes('最多留下 500 条'), true);
   assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
   assert.equal(strings.zh.noActivity.includes('还没有确认过的操作'), true);
   assert.equal(strings.en.noActivity.includes('Nothing confirmed yet'), true);
