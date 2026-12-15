@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runSemanticIndex, listSemanticIndex, getSemanticIndexState, deleteSemanticIndex,
-  createIndexedDBSemanticStore, withSemanticIndexLock } from '../src/semantic-index.js';
+  createIndexedDBSemanticStore, withSemanticIndexLock, semanticProgressLine, semanticSearchLine,
+  semanticFreshness } from '../src/semantic-index.js';
 
 const baseUrl = 'https://api.example.com/v1';
 const model = 'embedding-v1';
@@ -97,6 +98,50 @@ function rejectsCode(promise, code) {
     return true;
   });
 }
+
+
+test('progress copy counts bookmarks walked, newly saved and already saved', () => {
+  const running = semanticProgressLine({ status: 'running', cursor: 32, total: 70, indexed: 30, skipped: 2 }, 'zh');
+  assert.match(running, /正在建立索引/);
+  assert.match(running, /看过 32 \/ 70 条/);
+  assert.match(running, /新写入 30 条/);
+  assert.match(running, /沿用已有 2 条/);
+  assert.match(running, /书签没有改动/);
+  const paused = semanticProgressLine({ status: 'paused', cursor: 32, total: 70, indexed: 32, skipped: 0 }, 'en');
+  assert.match(paused, /Indexing stopped here/);
+  assert.match(paused, /Looked at 32 of 70/);
+  assert.match(paused, /Newly saved 32/);
+  assert.match(paused, /Closing the page does not continue it/);
+  const failed = semanticProgressLine({ status: 'failed', cursor: 32, total: 70, indexed: 32, skipped: 0, failure: 'INVALID_VECTORS' }, 'zh');
+  assert.match(failed, /返回的向量没法用/);
+  assert.match(failed, /这一批没有写入/);
+  const embed = semanticProgressLine({ status: 'failed', cursor: 0, total: 4, indexed: 0, skipped: 0, failure: 'EMBED_FAILED' }, 'en');
+  assert.match(embed, /index request failed/);
+  assert.match(embed, /this batch was not saved/i);
+  const denied = semanticProgressLine({ status: 'failed', cursor: 1, total: 4, indexed: 1, skipped: 0, failure: 'PROTECTION_DENIED' }, 'zh');
+  assert.match(denied, /不允许发送/);
+  const done = semanticProgressLine({ status: 'completed', cursor: 4, total: 4, indexed: 3, skipped: 1 }, 'zh');
+  assert.match(done, /索引建完/);
+  assert.match(done, /不会出现在按意思找的结果里/);
+});
+
+test('search copy says which bookmarks are stale, empty or held back from AI', () => {
+  const fresh = semanticFreshness({ eligible: 4, searchable: 3, heldBack: 1 });
+  assert.deepEqual(fresh, { eligible: 4, searchable: 3, stale: 1, heldBack: 1 });
+  const stale = semanticSearchLine({ language: 'zh', shown: 2, eligible: 4, searchable: 3, heldBack: 1, querySent: true });
+  assert.match(stale, /列出 2 条/);
+  assert.match(stale, /可索引 4 条，其中 3 条向量还对得上/);
+  assert.match(stale, /有 1 条是新建、改过或删过之后还没重建索引/);
+  assert.match(stale, /禁止发送 AI/);
+  assert.match(stale, /搜索词已经发给这个服务/);
+  const empty = semanticSearchLine({ language: 'en', shown: 0, eligible: 2, searchable: 2, heldBack: 0, querySent: true });
+  assert.match(empty, /Showing 0/);
+  assert.match(empty, /The index matches the bookmarks it can include/);
+  assert.doesNotMatch(empty, /do not send to AI/i);
+  const quiet = semanticSearchLine({ language: 'zh', shown: 0, eligible: 0, searchable: 0, heldBack: 2, querySent: false });
+  assert.match(quiet, /这次没有发送搜索词/);
+  assert.match(quiet, /另有 2 条设了「禁止发送 AI」/);
+});
 
 test('builds all 257 entries in bounded serial batches and lists them in pages', async () => {
   const store = memoryStore(), items = makeItems(257), calls = [];

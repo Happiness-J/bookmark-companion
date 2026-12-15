@@ -14,6 +14,90 @@ const STATUS = new Set(['running', 'paused', 'failed', 'completed']);
 const FAILURES = new Set(['PROTECTION_DENIED', 'EMBED_FAILED', 'INVALID_VECTORS']);
 
 function error(code) { const e = new Error(code); e.code = code; return e; }
+
+function count(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : 0;
+}
+
+/**
+ * Say how far an index build got. cursor is bookmarks walked, not bookmarks
+ * newly written: skipped entries already had a matching vector. A stopped
+ * build keeps those vectors and does not continue by itself.
+ */
+export function semanticProgressLine(state = {}, language = 'en') {
+  const zh = language === 'zh';
+  const walked = count(state.cursor);
+  const total = count(state.total);
+  const written = count(state.indexed);
+  const reused = count(state.skipped);
+  const counts = zh
+    ? `看过 ${walked} / ${total} 条，新写入 ${written} 条，沿用已有 ${reused} 条。`
+    : `Looked at ${walked} of ${total}. Newly saved ${written}. Kept ${reused} already saved.`;
+  const failure = state.failure === 'EMBED_FAILED'
+    ? (zh ? '索引请求失败，这一批没有写入。可以再点「建立或继续索引」。' : 'The index request failed, so this batch was not saved. Choose “Build or resume index” to try again.')
+    : state.failure === 'PROTECTION_DENIED'
+      ? (zh ? '这一批里有不允许发送的书签，所以没有写入。' : 'This batch was not saved because a bookmark is not allowed to be sent.')
+      : state.failure === 'INVALID_VECTORS'
+        ? (zh ? '返回的向量没法用，这一批没有写入。' : 'The vectors in the reply could not be used, so this batch was not saved.')
+        : '';
+  if (state.status === 'completed') {
+    return zh
+      ? `索引建完。${counts}没建进去的不会出现在按意思找的结果里。书签没有改动。`
+      : `Index finished. ${counts} Anything not saved here will not appear in search by meaning. Bookmarks were not changed.`;
+  }
+  if (state.status === 'paused') {
+    return zh
+      ? `索引停在这里。${counts}已经写入的还能搜。关掉页面不会自己接着建，再点「建立或继续索引」才继续。书签没有改动。`
+      : `Indexing stopped here. ${counts} What is already saved can still be searched. Closing the page does not continue it. Choose “Build or resume index” to go on. Bookmarks were not changed.`;
+  }
+  if (state.status === 'failed') {
+    return zh
+      ? `索引没有建完。${counts}${failure || '可以再点「建立或继续索引」。'}已经写入的还能搜。书签没有改动。`
+      : `The index did not finish. ${counts} ${failure || 'Choose “Build or resume index” to continue.'} What is already saved can still be searched. Bookmarks were not changed.`;
+  }
+  return zh
+    ? `正在建立索引。${counts}${failure}书签没有改动。`
+    : `Building the index. ${counts} ${failure}Bookmarks were not changed.`.replace('  ', ' ');
+}
+
+/**
+ * Compare the bookmarks offered for search with the vectors still valid for
+ * them. A count of zero means the index is caught up, not that nothing exists.
+ */
+export function semanticFreshness({ eligible = 0, searchable = 0, heldBack = 0 } = {}) {
+  return {
+    eligible: count(eligible),
+    searchable: count(searchable),
+    stale: Math.max(0, count(eligible) - count(searchable)),
+    heldBack: count(heldBack),
+  };
+}
+
+/** Explain a finished search, including bookmarks the index no longer matches. */
+export function semanticSearchLine({ language = 'en', shown = 0, eligible = 0, searchable = 0, heldBack = 0, querySent = false } = {}) {
+  const zh = language === 'zh';
+  const fresh = semanticFreshness({ eligible, searchable, heldBack });
+  const sent = querySent
+    ? (zh ? '搜索词已经发给这个服务。' : 'The search text was sent to this service.')
+    : (zh ? '这次没有发送搜索词。' : 'This search text was not sent.');
+  const listed = zh ? `列出 ${count(shown)} 条。` : `Showing ${count(shown)}.`;
+  const scope = zh
+    ? `可索引 ${fresh.eligible} 条，其中 ${fresh.searchable} 条向量还对得上。`
+    : `${fresh.searchable} of ${fresh.eligible} indexable bookmarks still match their saved vectors.`;
+  const stale = fresh.stale
+    ? (zh
+      ? `有 ${fresh.stale} 条是新建、改过或删过之后还没重建索引，所以不会出现在这次结果里。点「建立或继续索引」才会补上。`
+      : `${fresh.stale} ${fresh.stale === 1 ? 'was' : 'were'} added, edited or removed since the index was built, so ${fresh.stale === 1 ? 'it does' : 'they do'} not appear. Choose “Build or resume index” to include ${fresh.stale === 1 ? 'it' : 'them'}.`)
+    : (zh ? '当前这些书签的索引是新的。' : 'The index matches the bookmarks it can include.');
+  const held = fresh.heldBack
+    ? (zh
+      ? `另有 ${fresh.heldBack} 条设了「禁止发送 AI」，不会进入索引，也不会出现在这里。`
+      : `${fresh.heldBack} more ${fresh.heldBack === 1 ? 'is' : 'are'} marked “do not send to AI”, so ${fresh.heldBack === 1 ? 'it is' : 'they are'} not indexed and not listed here.`)
+    : '';
+  const unchanged = zh ? '书签没有改动。' : 'Bookmarks were not changed.';
+  return zh ? `${listed}${scope}${stale}${held}${sent}${unchanged}` : `${listed} ${scope} ${stale} ${held}${held ? ' ' : ''}${sent} ${unchanged}`;
+}
 function string(value, max, empty = false) {
   return typeof value === 'string' && value.length <= max && (empty || value.trim().length > 0);
 }

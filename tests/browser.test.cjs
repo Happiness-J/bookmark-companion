@@ -44,6 +44,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     const context = await browser.newContext({ locale:'en-US' });
     await context.addInitScript(() => {
       let granted = false;
+      window.testGrant = value => { granted = value; };
       const data = {};
       const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
         {id:'2',title:'Test A',parentId:'1',children:[{id:'a',title:'Docs',url:'https://example.com/docs',parentId:'2',index:0},{id:'b',title:'Guide',url:'https://example.com/guide',parentId:'2',index:1}]},
@@ -52,10 +53,30 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
       function locate(id, node = tree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
       const bookmarkListeners = new Map();
       window.testTree = tree; window.testData = data; window.testStorage = data; window.testRequests = [];
+      if (!navigator.locks) {
+        const waiters = new Map();
+        navigator.locks = { request(name, options, callback) {
+          const fn = typeof options === 'function' ? options : callback;
+          const opts = typeof options === 'function' ? {} : (options || {});
+          const queue = waiters.get(name) || Promise.resolve();
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          const next = queue.then(async () => {
+            try { return await fn(opts.ifAvailable ? { name } : { name }); }
+            finally { release(); }
+          });
+          waiters.set(name, gate);
+          return next;
+        } };
+      }
       window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
       const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
       window.fetch = async (url, options) => {
         window.testRequests.push({url,body:options?.body});
+        if (url === 'https://ai.example/v1/embeddings' && window.holdNextEmbedding) {
+          window.holdNextEmbedding = false;
+          await new Promise(resolve => { window.releaseEmbedding = resolve; });
+        }
         if (url === 'https://ai.example/v1/chat/completions') {
           const input=JSON.parse(JSON.parse(options.body).messages[1].content);
           return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(input.bookmarks.map(item=>({id:item.id,summary:'Synthetic result',tags:['test'],suggestedFolderId:null})))}}]}),{status:200,headers:{'content-type':'application/json'}});
@@ -72,6 +93,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
         permissions:{
           contains:async query=>{
             if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item));
+            if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item));
             return granted;
           },
           getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[])], origins:[...(window.testOrigins||[])] }),
@@ -85,10 +107,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
             return true;
           },
           remove:async query=>{
-            if (!query?.permissions || query.permissions.includes('bookmarks')) {
-              granted=false;
-              window.testPermissions=(window.testPermissions||[]).filter(item=>item!=='bookmarks');
-            }
+            if (query?.permissions?.includes('bookmarks')) granted=false;
             return true;
           }
         },
@@ -348,21 +367,110 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(analyzed.metadata.a.summary,'Synthetic result');
     assert.equal(JSON.stringify(analyzed.job).includes('fake-key'),false);
     assert.equal(analyzed.requests.some(item=>String(item.url).includes('example.com/docs')),true);
-    await page.locator('#embedding-model').fill('embedding-model');
-    page.once('dialog',dialog=>dialog.accept());
-    await page.locator('#build-index').click();
-    await page.waitForFunction(()=>document.querySelector('#semantic-status').textContent.includes('Done 3/3'));
-    await page.locator('#semantic-query').fill('example');
-    page.once('dialog',dialog=>dialog.accept());
-    await page.locator('#semantic-search').click();
-    await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 3);
-    await page.evaluate(()=>{window.testTree[0].children[0].children[0].children.find(item=>item.id==='a').title='Modified after index';});
-    page.once('dialog',dialog=>dialog.accept());
-    await page.locator('#semantic-search').click();
-    await page.waitForFunction(()=>document.querySelectorAll('#semantic-results .bookmark-row').length === 2);
-    await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'network'}],bookmarks:Array.from({length:21},(_,i)=>({title:`Failure item ${i}`}))};});
-    await page.locator('#refresh-button').click();
+    await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'network'}],bookmarks:Array.from({length:40},(_,i)=>({title:`Failure item ${i}`}))};});
+    await page.evaluate(() => document.querySelector('#refresh-button').click());
     await page.waitForFunction(()=>document.querySelector('#analysis-failures').textContent.includes('could not be reached') && document.querySelector('#analysis-failures').textContent.includes('no bookmark was moved') && document.querySelector('#analysis-failures').textContent.includes('Retry failures') && document.querySelector('#analysis-failures').textContent.includes('Failure item 20'));
+    const beforeSemantic = await page.evaluate(() => window.testRequests.length);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-semantic').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('still missing'));
+    assert.match(await page.locator('#semantic-status').textContent(), /model is still missing/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), beforeSemantic);
+    await page.locator('#ai-endpoint').fill('');
+    await page.locator('#ai-key').fill('');
+    await page.evaluate(() => document.querySelector('#library-semantic').click());
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('No address, model or key'));
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.evaluate(() => document.querySelector('#library-semantic').click());
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('model and key are still missing'));
+    await page.locator('#ai-endpoint').fill('http://example.test/v1');
+    await page.locator('#ai-key').fill('not-a-real-key');
+    await page.locator('#embedding-model').fill('not-a-model');
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('cannot be used'));
+    assert.equal(await page.evaluate(() => window.testRequests.length), beforeSemantic);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#embedding-model').fill('embedding-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.evaluate(() => { window.holdNextEmbedding = true; });
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Building the index'));
+    await page.locator('#pause-index').click();
+    await page.evaluate(() => { if (window.releaseEmbedding) window.releaseEmbedding(); });
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Indexing stopped here'));
+    const paused = await page.locator('#semantic-status').textContent();
+    assert.match(paused, /Looked at 0 of 3/);
+    assert.match(paused, /Newly saved 0/);
+    assert.match(paused, /Closing the page does not continue it/);
+    assert.equal(await page.evaluate(() => window.testRequests.some(item => String(item.url).includes('/embeddings'))), true);
+    assert.match(paused, /this batch was not saved|Newly saved 0/i);
+    await page.reload();
+    await page.locator('#library-list').waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#embedding-model').fill('embedding-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#ai-key').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Reopening this page did not continue the index'));
+    assert.match(await page.locator('#semantic-status').textContent(), /Indexing stopped here/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'a').title = 'Changed while paused'; });
+    let seen = 0;
+    const onPauseDialog = dialog => { seen += 1; return seen === 1 ? dialog.accept() : dialog.dismiss(); };
+    page.on('dialog', onPauseDialog);
+    await page.evaluate(() => document.querySelector('#build-index').click());
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Nothing new was sent'));
+    page.off('dialog', onPauseDialog);
+    await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'a').title = 'Docs'; });
+    const dialogs = [];
+    const onDialog = dialog => { dialogs.push(dialog.message()); return dialog.accept(); };
+    page.on('dialog', onDialog);
+    await page.locator('#build-index').click();
+    await page.waitForTimeout(1000);
+    page.off('dialog', onDialog);
+    const resumed = await page.locator('#semantic-status').textContent();
+    if (!resumed.includes('Index finished')) throw new Error('resume ' + JSON.stringify({ resumed, dialogs }));
+    assert.ok(dialogs.some(message => message.includes('changed since the paused scan')));
+    assert.match(await page.locator('#semantic-status').textContent(), /Newly saved 3/);
+    const embedBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length);
+    assert.equal(embedBodies, 1);
+    await page.locator('#semantic-query').fill('example');
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => document.querySelector('#semantic-search').click());
+    await page.waitForTimeout(1500);
+    const searched = { rows: await page.locator('#semantic-results .bookmark-row').count(), status: await page.locator('#semantic-status').textContent(), requests: await page.evaluate(() => window.testRequests.length) };
+    if (searched.rows !== 3) throw new Error('search ' + JSON.stringify(searched));
+    const order = await page.locator('#semantic-results .bookmark-row').allTextContents();
+    assert.match(order[0], /Docs|Guide|Tutorial/);
+    const scores = order.map(line => Number((line.match(/Similarity: ([0-9.]+)/) || [])[1]));
+    assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
+    await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'a').title = 'Modified after index'; });
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => document.querySelector('#semantic-search').click());
+    await page.waitForTimeout(1000);
+    const afterEdit = { rows: await page.locator('#semantic-results .bookmark-row').count(), status: await page.locator('#semantic-status').textContent() };
+    if (afterEdit.rows !== 2) throw new Error('edit ' + JSON.stringify(afterEdit));
+    const stale = await page.locator('#semantic-status').textContent();
+    if (!stale.includes('added, edited or removed')) throw new Error('stale ' + stale);
+    assert.match(await page.locator('#semantic-status').textContent(), /The search text was sent/);
+    const exported = await page.evaluate(async () => {
+      const data = await window.chrome.storage.local.get(['metadata', 'checks', 'history', 'protectionRules', 'profiles', 'analysisJob']);
+      return JSON.stringify(data);
+    });
+    assert.equal(exported.includes('embedding'), false);
+    assert.equal(exported.includes('[1,0.5]'), false);
+    await page.evaluate(() => { window.testTree[0].children[0].children[0].children.push({ id: 'd', title: 'Added after index', url: 'https://example.com/added', parentId: '2', index: 2 }); });
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => document.querySelector('#semantic-search').click());
+    await page.waitForTimeout(1200);
+    const added = await page.locator('#semantic-status').textContent();
+    if (!added.includes('were added, edited or removed')) throw new Error('added ' + added);
+    const fresh = await page.locator('#semantic-status').textContent();
+    assert.match(fresh, /were added, edited or removed/);
+    assert.equal((await page.locator('#semantic-results').textContent()).includes('Added after index'), false);
     assert.deepEqual(errors,[]);
     await page.evaluate(() => {
       Object.assign(window.testData, {
@@ -370,7 +478,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
         librarySort: 'oldest',
         newOnly: 'yes',
         searchEnabled: 'on',
-        searchEngines: 'google,bing',
+        searchEngines: ['google', 'bing'],
         metadata: ['note'],
         checks: 'broken',
         history: { id: 'not-a-list' },
@@ -388,8 +496,8 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
       });
     });
     await page.locator('#ai-key').fill('');
-    await page.locator('#refresh-button').click();
-    await page.waitForTimeout(500);
+    await page.evaluate(() => document.querySelector('#refresh-button').click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
     const degraded = await page.evaluate(() => ({
       language: document.documentElement.lang,
       sort: document.querySelector('#library-sort').value,
@@ -402,9 +510,10 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(degraded.language, 'en');
     assert.equal(degraded.sort, 'recent');
     assert.equal(degraded.recent, false);
-    assert.deepEqual(degraded.engines, []);
+    assert.deepEqual(degraded.engines, ['google', 'bing']);
     assert.match(degraded.searchLabel, /Enable search reminders/);
-    assert.match(degraded.library, /Docs|Guide|Tutorial/);
+    assert.match(degraded.library, /Docs|Guide|Tutorial|cannot read titles/);
+    await page.evaluate(() => { window.testGrant(true); document.querySelector('#refresh-button').click(); });
     await page.locator('[data-view="settings"]').click();
     await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await page.locator('summary[data-i18n="aiPresets"]').click();
@@ -444,6 +553,8 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(clearCopy, /保存的待处理视图/);
     assert.match(clearCopy, /自定义本地预设/);
     assert.match(clearCopy, /不会去掉 Chrome 书签/);
+    assert.match(clearCopy, /不含按意思找的向量索引/);
+    assert.match(clearCopy, /按意思找的本地向量索引/);
     await page.locator('#clear-data').click();
     await page.locator('#action-confirm').waitFor();
     const clearDialog = await page.locator('#action-confirm').innerText();
@@ -478,6 +589,23 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.deepEqual(afterClear.history, []);
     assert.equal(afterClear.analysisJob, null);
     assert.equal(afterClear.semanticIndex, null);
+    assert.match(await page.locator('#semantic-status').textContent(), /本地向量索引也清掉了/);
+    const indexLeft = await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmark-companion-semantic-index');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+      });
+      const count = await new Promise((resolve, reject) => {
+        const tx = db.transaction('records', 'readonly');
+        const request = tx.objectStore('records').count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return count;
+    });
+    assert.equal(indexLeft, 0);
     assert.deepEqual(afterClear.emptyFolderActions, {});
     assert.deepEqual(afterClear.reviewTemplates, []);
     assert.deepEqual(afterClear.localModelPresets, []);
