@@ -364,15 +364,15 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await reverse.getByRole('button', { name: 'Change folder' }).click();
     await reverse.locator('select').selectOption('2');
     await reverse.locator('input[type="checkbox"]').check();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected · 1 listed');
     await page.locator('#clear-suggestions').click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 1 selected');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 1 selected · 1 listed');
     await page.locator('#select-suggestions').click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected · 1 listed');
     assert.equal(await page.locator('#apply-suggestions').textContent(), 'Confirm and move selected');
     await page.locator('#apply-suggestions').click();
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 0 selected');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 0 selected · 0 listed');
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a'));
     await page.waitForFunction(()=>window.testData.history?.some(item=>item.bookmarkId==='a' && item.state==='applied'));
     await page.locator('[data-view="activity"]').click();
@@ -2060,7 +2060,7 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     await page.locator('#organize-list').getByText('Skip me').waitFor();
     const before = await page.locator('#organize-list').innerText();
     assert.match(before, /Put it in Bookmarks bar \/ Notes/);
-    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected · 2 listed/);
     const skipRow = page.locator('#organize-list .bookmark-row', { hasText: 'Skip me' });
     await skipRow.getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
@@ -2072,7 +2072,7 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     await page.locator('#apply-suggestions').click();
     const batch = page.locator('#action-confirm');
     await batch.waitFor();
-    assert.match(await batch.innerText(), /Move 1 bookmarks\?/);
+    assert.match(await batch.innerText(), /Move 1 bookmark\?/);
     await batch.getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was changed'));
     await moveRow.getByRole('button', { name: 'Move' }).click();
@@ -3076,5 +3076,137 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('batch selection keeps unlisted rows and says what a stopped move did', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const home = [];
+    for (let i = 1; i <= 102; i++) {
+      home.push({ id: `h${i}a`, title: `Kept ${i}a`, url: `https://batch.example/item/${i}`, parentId: '2', index: home.length });
+      home.push({ id: `h${i}b`, title: `Kept ${i}b`, url: `https://batch.example/item/${i}`, parentId: '2', index: home.length });
+    }
+    const loose = [];
+    for (let i = 1; i <= 102; i++) loose.push({ id: `b${i}`, title: `Batch ${i}`, url: `https://batch.example/item/${i}`, parentId: '3', index: i - 1 });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Home', parentId: '1', children: home },
+      { id: '3', title: 'Loose', parentId: '1', children: loose },
+      { id: '4', title: 'Other', parentId: '1', children: [{ id: 'o1', title: 'Other site', url: 'https://other.example/only', parentId: '4', index: 0 }] },
+    ] }] }];
+    const open = async locale => {
+      const context = await browser.newContext({ locale });
+      await context.addInitScript(chromeMock, structuredClone(tree));
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+      await page.locator('#grant-bookmarks').click();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      return { context, page, errors };
+    };
+    const english = await open('en-US');
+    const page = english.page;
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByRole('link', { name: 'Batch 1', exact: true }).waitFor();
+    assert.equal(await page.locator('#select-suggestions').textContent(), 'Select every suggestion, including ones not listed');
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 100);
+    await page.locator('#select-suggestions').click();
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '102 of 102 selected · 100 listed');
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 100);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('[data-view="organize"]').click();
+    assert.equal(await page.locator('#suggestion-selection').textContent(), '102 of 102 selected · 100 listed');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.querySelector('#select-suggestions').textContent.includes('含还没列出的'));
+    assert.equal(await page.locator('#suggestion-selection').textContent(), '已选 102 / 共 102 条建议 · 已列出 100');
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    assert.equal(await page.locator('#suggestion-selection').textContent(), '已选 102 / 共 102 条建议 · 已列出 100');
+    await page.locator('#scope-select').selectOption('4');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent.startsWith('已选 0'));
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#select-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /移动这 102 条？/);
+    assert.match(confirmText, /下面列出 8 条/);
+    assert.match(confirmText, /还有 94 条没列出来/);
+    assert.match(confirmText, /一次最多 500 条/);
+    await confirm.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有进行任何修改'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.length), 102);
+    await page.evaluate(() => {
+      const loose = window.testTree[0].children[0].children[1];
+      const other = window.testTree[0].children[0].children[2];
+      const moved = loose.children.find(item => item.id === 'b1');
+      loose.children = loose.children.filter(item => item.id !== 'b1');
+      loose.children.forEach((item, index) => { item.index = index; });
+      moved.parentId = '4';
+      other.children.push(moved);
+      other.children.forEach((item, index) => { item.index = index; });
+    });
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这一批都没有移动'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.some(item => item.id === 'b1')), false);
+    await page.locator('#clear-suggestions').click();
+    const boxes = page.locator('#organize-list input[type="checkbox"]');
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await boxes.nth(2).check();
+    await page.evaluate(() => {
+      const original = window.chrome.bookmarks.move;
+      let moved = 0;
+      window.chrome.bookmarks.move = async (id, dest) => {
+        moved += 1;
+        if (moved === 2) throw new Error('browser rejected the move');
+        return original(id, dest);
+      };
+    });
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForTimeout(200);
+    const snap = await page.evaluate(() => ({
+      strong: document.querySelector('#organize-result strong')?.textContent || '',
+      toast: document.querySelector('#toast')?.textContent || '',
+      hidden: document.querySelector('#organize-result')?.hidden
+    }));
+    if (!snap.strong.includes('没有开始')) throw new Error(JSON.stringify(snap) + ' ERR ' + english.errors.join('|'));
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /已移动 1 条/);
+    assert.match(result, /跳过 0 条/);
+    assert.match(result, /后面 1 条没有开始，也没有移动/);
+    assert.match(result, /还要对一下/);
+    assert.match(result, /没有开始/);
+    assert.equal(result.includes('not-started'), false);
+    assert.equal(result.includes('uncertain'), false);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /撤销/);
+    assert.match(activity, /可以撤销/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.equal(await page.locator('#select-suggestions').textContent(), 'Select every suggestion, including ones not listed');
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(english.errors, []);
+    await english.context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
   }
 });
