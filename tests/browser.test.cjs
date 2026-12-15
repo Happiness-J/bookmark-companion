@@ -112,7 +112,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
           }
         },
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
-        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length};if(props.url) node.url=props.url; else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
         scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}}
       };
     });
@@ -739,7 +739,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length};if(props.url) node.url=props.url; else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ if (window.testDownloads!==undefined) return window.testDownloads; return [{filename:'export.bin', state:'complete'}]; }}
   };
@@ -3588,6 +3588,138 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     assert.match(hint, /摘要还在/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('access baseline counts only bookmarks added after it', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'old', title: 'Already here', url: 'https://example.test/old', parentId: '1', index: 0, dateAdded: 1 },
+      { id: 'undated', title: 'No date', url: 'https://example.test/undated', parentId: '1', index: 1 },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => document.querySelector('#toast') && document.querySelector('#toast').textContent.includes('already here are not new'));
+    const baseline = await page.evaluate(() => window.testData.newBookmarksSince);
+    assert.equal(typeof baseline, 'number');
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('Showing 0 of 2'));
+    assert.match(await page.locator('#library-list').textContent(), /Nothing here was added after bookmark access/);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://example.test/fresh', parentId: '1', index: bar.children.length, dateAdded: Date.now() });
+      window.emitBookmark('created');
+    });
+    await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('Fresh page'));
+    assert.equal(await page.getByText('Already here', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('No date', { exact: true }).count(), 0);
+    await page.locator('#search-input').fill('Fresh');
+    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
+    assert.match(await page.locator('#library-count').textContent(), /Added since access/);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Fresh page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list').getByText('Already here', { exact: true }).count(), 0);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const folder = { id: 'shelf', title: 'Shelf', parentId: '1', index: bar.children.length, children: [], dateAdded: 1 };
+      bar.children.push(folder);
+      folder.children.push({ id: 'brought', title: 'Imported page', url: 'https://example.test/imported', parentId: 'shelf', index: 0, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    try {
+      await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Import finished'), { timeout: 4000 });
+    } catch (error) {
+      const state = await page.evaluate(() => ({
+        toast: document.querySelector('#toast')?.textContent || '',
+        inbox: document.querySelector('#inbox-list')?.textContent || '',
+        count: document.querySelector('#inbox-count')?.textContent || '',
+      }));
+      throw new Error(`import toast missing ${JSON.stringify(state)}`);
+    }
+    assert.match(await page.locator('#toast').textContent(), /1 added/);
+    await page.locator('#inbox-list').getByText('Imported page', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      const node = (function find(current) { if (current.id === 'fresh') return current; for (const child of current.children || []) { const found = find(child); if (found) return found; } })(window.testTree[0]);
+      node.title = 'Renamed page';
+      window.emitBookmark('changed');
+    });
+    await page.locator('#inbox-list').getByText('Renamed page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list').getByText('Already here', { exact: true }).count(), 0);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const node = bar.children.find(item => item.id === 'fresh');
+      const shelf = bar.children.find(item => item.id === 'shelf');
+      bar.children = bar.children.filter(item => item.id !== 'fresh');
+      node.parentId = 'shelf';
+      shelf.children.push(node);
+      window.emitBookmark('moved');
+    });
+    await page.waitForFunction(() => document.querySelector('#inbox-list').textContent.includes('Shelf'));
+    assert.equal(await page.locator('#inbox-list').getByText('Already here', { exact: true }).count(), 0);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('local-mock');
+    await page.locator('#ai-key').fill('local-mock-key');
+    let confirm = '';
+    page.once('dialog', async dialog => { confirm = dialog.message(); await dialog.dismiss(); });
+    await page.locator('#run-ai').click();
+    assert.match(confirm, /these 4 bookmarks/);
+    assert.match(confirm, /Renamed page/);
+    assert.match(confirm, /Imported page/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#revoke-bookmarks').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    const kept = await page.evaluate(() => window.testData.newBookmarksSince);
+    assert.equal(kept, baseline);
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('earlier start still stands'));
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince), baseline);
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-filter-new').uncheck();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.waitForFunction(() => document.querySelector('#inbox-list').textContent.includes('Nothing matches this view'));
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: 'later', title: 'Later page', url: 'https://example.test/later', parentId: '1', index: bar.children.length, dateAdded: Date.now() });
+      window.emitBookmark('created');
+    });
+    await page.locator('#inbox-filter-new').check();
+    await page.locator('#inbox-list').getByText('Later page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list').getByText('Already here', { exact: true }).count(), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => document.querySelector('#library-count').textContent.includes('授权后新添加'));
+    assert.match(await page.locator('#library-count').textContent(), /显示 3 \/ 共 5/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

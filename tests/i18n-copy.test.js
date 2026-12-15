@@ -68,6 +68,16 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.equal(shown('en', 'librarySemantic'), 'AI semantic search');
   assert.equal(shown('en', 'newOnly'), 'Added since access');
   assert.equal(shown('zh', 'newOnly'), '授权后新添加');
+  assert.match(shown('en', 'accessBaseline'), /already here are not new/);
+  assert.match(shown('en', 'accessBaseline'), /imported later/);
+  assert.match(shown('en', 'accessBaseline'), /Moving or renaming/);
+  assert.match(shown('zh', 'accessBaseline'), /已经在这里的书签不算新添加/);
+  assert.match(shown('zh', 'accessBaseline'), /后来导入的也算/);
+  assert.match(shown('zh', 'accessBaseline'), /移动或改名不会/);
+  assert.match(shown('en', 'accessBaselineKept'), /earlier start still stands/);
+  assert.match(shown('zh', 'accessBaselineKept'), /上次记下的起点还在/);
+  assert.match(app, /function bookmarksAddedSince/);
+  assert.equal(app.includes('item.dateAdded >= data.newBookmarksSince'), false);
   assert.match(shown('en', 'semanticPrivacy'), /nothing is sent/i);
   assert.match(shown('en', 'semanticPrivacy'), /not notes you wrote/);
   assert.match(shown('en', 'semanticPrivacy'), /Another model keeps its own index/);

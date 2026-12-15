@@ -126,6 +126,10 @@ strings.en.saveRule = 'Save rule'; strings.zh.saveRule = '保存规则';
 strings.en.profileSelect = 'Saved address and model'; strings.zh.profileSelect = '已保存的地址和模型';
 strings.en.folder = 'Folder'; strings.zh.folder = '文件夹';
 strings.en.permissionGranted = 'Bookmark access granted'; strings.zh.permissionGranted = '书签权限：已授予';
+strings.en.accessBaseline = 'Access starts here. Bookmarks already here are not new. Added since access only counts bookmarks added after this, including ones imported later. Moving or renaming one does not make it new. Nothing was moved.';
+strings.zh.accessBaseline = '从这次允许开始记。已经在这里的书签不算新添加。授权后新添加只算这次之后新加的，后来导入的也算。移动或改名不会把它算成新添加。没有移动任何书签。';
+strings.en.accessBaselineKept = 'Access is allowed again. The earlier start still stands, so bookmarks already here are not new. Added since access still counts only what was added after that start. Nothing was moved.';
+strings.zh.accessBaselineKept = '又允许访问了。上次记下的起点还在，已经在这里的书签仍不算新添加。授权后新添加仍只算那个起点之后新加的。没有移动任何书签。';
 strings.en.permissionNotGranted = 'Bookmark access not granted'; strings.zh.permissionNotGranted = '书签权限：未授予';
 strings.en.permissionUnknown = 'Permission status unavailable'; strings.zh.permissionUnknown = '权限状态不可用';
 const t = (key, values) => {
@@ -179,6 +183,11 @@ function showView(name) {
 }
 
 
+function bookmarksAddedSince(items, since) {
+  const start = Number(since);
+  if (!Number.isFinite(start) || start <= 0) return [];
+  return (items || []).filter(item => Number.isFinite(Number(item?.dateAdded)) && Number(item.dateAdded) >= start);
+}
 function recentBookmarks(items) {
   return items.map((item, index) => ({ item, index }))
     .sort((a, b) => (b.item.dateAdded || 0) - (a.item.dateAdded || 0) || b.index - a.index)
@@ -322,7 +331,7 @@ async function refresh({ reportImport = false } = {}) {
   if (language !== previousLanguage) translate();
   bookmarkTree = await chrome.bookmarks.getTree();
   ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
-  newBookmarkIds = allBookmarks.filter(item => data.newBookmarksSince && item.dateAdded >= data.newBookmarksSince).map(item => item.id);
+  newBookmarkIds = bookmarksAddedSince(allBookmarks, data.newBookmarksSince).map(item => item.id);
   newBookmarkSet = new Set(newBookmarkIds);
   folderIndex = buildFolderIndex(allBookmarks, allFolders); folderMap = new Map(allFolders.map(folder => [folder.id,folder]));
   updateScopeOptions(); renderProfiles(); renderLocalModelPresets(); await updateScope({reset:false});
@@ -2715,7 +2724,7 @@ $('#delete-local-preset').addEventListener('click', async () => {
     toast(error?.message === 'builtin' ? t('localPresetBuiltin') : storageFailureText(error));
   }
 });
-$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); if (!newBookmarksSince) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); await refresh(); } else { bookmarkAccessDenied = true; toast(t('permissionDenied')); renderLibrary(); await renderPermissionStatus(); } } catch { toast(t('grantError')); } });
+$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); await refresh(); toast(t(kept ? 'accessBaselineKept' : 'accessBaseline')); } else { bookmarkAccessDenied = true; toast(t('permissionDenied')); renderLibrary(); await renderPermissionStatus(); } } catch { toast(t('grantError')); } });
 $('#decline-bookmarks').addEventListener('click',()=>toast(t('welcomeDeclined')));
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
 $('#scope-select').addEventListener('change',()=>{ aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); updateScope().catch(()=>toast(t('permissionMissing'))); });
