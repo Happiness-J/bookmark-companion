@@ -201,7 +201,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
       window.emitBookmark('created');
     });
     await page.locator('#search-input').fill('linux');
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('55 Folders'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('55 folders'));
     assert.equal(await page.locator('#library-list').getByRole('button',{name:'Open folder'}).count(),50);
     await page.locator('#library-list').getByRole('button',{name:/Show more folders/}).click();
     assert.equal(await page.locator('#library-list').getByRole('button',{name:'Open folder'}).count(),55);
@@ -1985,6 +1985,7 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     const skipRow = page.locator('#organize-list .bookmark-row', { hasText: 'Skip me' });
     await skipRow.getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), 'Move here');
     assert.equal(await page.locator('#organize-list').getByText('Skip me').count(), 0);
     assert.match(await page.locator('#organize-list').innerText(), /Move me/);
     const moveRow = page.locator('#organize-list .bookmark-row', { hasText: 'Move me' });

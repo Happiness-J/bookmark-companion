@@ -297,3 +297,15 @@ test('plugin data export names history titles and says it is not the whole libra
   assert.equal(app.includes('、语义索引、'), false);
   assert.equal(app.includes('the semantic index,'), false);
 });
+
+test('one English suggestion or bookmark is singular and the Chinese count stays the same', () => {
+  const count = new Function(`${app.slice(app.indexOf('function englishCount'), app.indexOf('function updateSuggestionSelectionCount'))}return englishCount;`)();
+  assert.equal(count(1, 'suggestion'), '1 suggestion');
+  assert.equal(count(2, 'suggestion'), '2 suggestions');
+  assert.equal(count(1, 'bookmark'), '1 bookmark');
+  assert.equal(count(0, 'folder'), '0 folders');
+  assert.equal(strings.zh.results, '条建议');
+  assert.equal(strings.zh.scopeResults, '条书签');
+  assert.match(app, /language === 'zh' \? `\$\{list\.length\} \$\{t\('results'\)\}` : englishCount\(list\.length, 'suggestion'\)/);
+  assert.match(app, /language === 'zh' \? `\$\{shown\} \$\{t\('scopeResults'\)\}` : englishCount\(shown, 'bookmark'\)/);
+});

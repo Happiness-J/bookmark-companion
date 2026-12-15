@@ -129,7 +129,7 @@ function sayAnalysisNeedsSetup() {
   toast(message);
   $('#ai-endpoint').focus();
 }
-function toast(message) { const node = $('#toast'); node.textContent = message; node.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { node.hidden = true; }, 4000); }
+function toast(message) { const node = $('#toast'); node.textContent = message; node.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { if (node.textContent === message) node.hidden = true; }, 4000); }
 function syncBookmarkDenial() {
   const note = $('#bookmark-permission-note');
   if (!note) return;
@@ -329,7 +329,7 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   try {
     store = await createIndexedDBSemanticStore();
     const saved = await getSemanticIndexState({ store, baseUrl, model });
-    if (semanticActive || (!modelChanged && !external && $('#semantic-status').dataset.live === '1')) return;
+    if (semanticActive || $('#semantic-status').dataset.hold === '1' || (!modelChanged && !external && $('#semantic-status').dataset.live === '1')) return;
     if (!saved.state) {
       const query = $('#semantic-query')?.value.trim();
       const missing = language === 'zh'
@@ -631,7 +631,7 @@ function libraryCountText(shown, total, extra, listed) {
   const visible = Number.isInteger(listed) ? Math.min(listed, shown) : shown;
   const truncated = visible < shown;
   const base = !truncated && shown === total
-    ? `${shown} ${t('scopeResults')}`
+    ? (language === 'zh' ? `${shown} ${t('scopeResults')}` : englishCount(shown, 'bookmark'))
     : truncated
       ? `${t('libraryListed', { listed: visible, matched: shown })} · ${t('libraryCountShown', { shown, total })}`
       : t('libraryCountShown', { shown, total });
@@ -681,7 +681,8 @@ function renderLibrary() {
       ? `只搜索「${scopeName}」和它里面的目录。再改一次关键词会回到全部书签。`
       : `Only “${scopeName}” and the folders inside it. Edit the search to look through everything again.`;
   }
-  const countExtra = `${matchedFolders.length ? ` · ${matchedFolders.length} ${t('folders')}` : ''}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('libraryKeyboardHint')}` : ''}`;
+  const folderCount = matchedFolders.length ? (language === 'zh' ? `${matchedFolders.length} ${t('folders')}` : englishCount(matchedFolders.length, 'folder')) : '';
+  const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('libraryKeyboardHint')}` : ''}`;
   const listed = Math.min(list.length, displayLimit);
   $('#library-count').textContent = libraryCountText(list.length, countTotal, countExtra, listed);
   const container = $('#library-list');
@@ -783,12 +784,14 @@ function emptyFolderSuggestions() {
     return folder.id === scope.id || folder.path === scope.path || folder.path.startsWith(scope.path + ' / ');
   });
 }
-async function recordEmptyFolderAction(id, action) {
+async function recordEmptyFolderAction(id, action, returnFocus) {
   const next = { ...emptyFolderActions, [id]: { action, at: Date.now() } };
   await chrome.storage.local.set({ emptyFolderActions: next });
   emptyFolderActions = next;
   toast(t('emptyFolderConfirmed'));
   render();
+  const landed = returnFocus && returnFocus.isConnected ? returnFocus : document.querySelector('[data-view="organize"]');
+  landed?.focus();
 }
 function renderEmptyFolders(container) {
   const list = emptyFolderSuggestions();
@@ -802,9 +805,9 @@ function renderEmptyFolders(container) {
     row.append(main);
     const actions = el('div','bookmark-actions');
     const dismissButton = el('button','button primary small-button',t('emptyDismiss'));
-    dismissButton.addEventListener('click', () => recordEmptyFolderAction(folder.id, 'ignored'));
+    dismissButton.addEventListener('click', () => recordEmptyFolderAction(folder.id, 'ignored', dismissButton.closest('.bookmark-row')?.nextElementSibling?.querySelector('.bookmark-actions button')));
     const keepButton = el('button','button subtle small-button',t('emptyFolderIgnore'));
-    keepButton.addEventListener('click', () => recordEmptyFolderAction(folder.id, 'confirmed'));
+    keepButton.addEventListener('click', () => recordEmptyFolderAction(folder.id, 'confirmed', keepButton.closest('.bookmark-row')?.nextElementSibling?.querySelector('.bookmark-actions button')));
     actions.append(dismissButton, keepButton);
     row.append(actions);
     container.append(row);
@@ -819,8 +822,23 @@ function renderEmptyFolders(container) {
 }
 
 function skipSuggestion(id) {
+  const rows = [...document.querySelectorAll('#organize-list .bookmark-row, #inbox-list .bookmark-row')];
+  const current = rows.find(row => row.dataset.bookmarkId === id);
+  const nextId = current?.nextElementSibling?.dataset?.bookmarkId || '';
   const next = { ...emptyFolderActions, ['bookmark:'+id]: { action: 'skipped', at: Date.now() } };
-  chrome.storage.local.set({ emptyFolderActions: next }).then(()=>{ emptyFolderActions = next; batchSelection.delete(id); toast(t('suggestionSkipped')); render(); }).catch(()=>toast(t('grantError')));
+  chrome.storage.local.set({ emptyFolderActions: next }).then(()=>{
+    emptyFolderActions = next;
+    batchSelection.delete(id);
+    toast(t('suggestionSkipped'));
+    render();
+    const row = nextId ? document.querySelector(`#organize-list [data-bookmark-id="${CSS.escape(nextId)}"], #inbox-list [data-bookmark-id="${CSS.escape(nextId)}"]`) : null;
+    const landed = row?.querySelector('.bookmark-actions > button') || document.querySelector('[data-view="organize"]');
+    landed?.focus();
+  }).catch(()=>toast(t('grantError')));
+}
+function englishCount(count, singular, plural = `${singular}s`) {
+  const number = Number(count) || 0;
+  return `${number} ${number === 1 ? singular : plural}`;
 }
 function updateSuggestionSelectionCount(shown) {
   const node = $('#suggestion-selection');
@@ -835,7 +853,7 @@ function renderOrganize() {
     if (empties) empty(empties, t('permissionBlockedOrganize'));
     return;
   }
-  const list = suggestions(); $('#suggestion-count').textContent = String(list.length); $('#organize-count').textContent = `${list.length} ${t('results')}`;
+  const list = suggestions(); $('#suggestion-count').textContent = String(list.length); $('#organize-count').textContent = language === 'zh' ? `${list.length} ${t('results')}` : englishCount(list.length, 'suggestion');
   const moves = $('#organize-list');
   moves.replaceChildren();
   renderSuggestionMoves(moves, list);
@@ -849,6 +867,7 @@ function renderSuggestionMoves(container, list) {
   batchSelection = new Set([...batchSelection].filter(id=>knownIds.has(id)));
   for (const suggestion of display) {
     const { row, main } = bookmarkRow(suggestion.bookmark);
+    row.dataset.bookmarkId = suggestion.bookmark.id;
     main.append(el('div','suggestion-lead',`${t('suggestionLead')} ${suggestion.folder.path}`));
     main.append(el('div','bookmark-description',suggestion.reason));
     if (newBookmarkSet.has(suggestion.bookmark.id)) main.append(el('span','tag',language === 'zh' ? '新书签' : 'New bookmark'));
@@ -1002,6 +1021,7 @@ function renderInbox() {
   inboxSelection = new Set([...inboxSelection].filter(id => shown.some(item => item.id === id) && suggested.has(id)));
   for (const bookmark of shown) {
     const {row,main} = bookmarkRow(bookmark);
+    row.dataset.bookmarkId = bookmark.id;
     if (newBookmarkSet.has(bookmark.id)) main.append(el('span','tag',language === 'zh' ? '新书签' : 'New'));
     const suggestion = suggested.get(bookmark.id);
     if (suggestion) main.append(el('span','tag',language === 'zh' ? '目录建议' : 'Folder suggestion'));
@@ -1546,6 +1566,7 @@ function showSemanticStatus(text) {
   const node = $('#semantic-status');
   if (!node) return;
   node.dataset.live = '1';
+  node.dataset.hold = '1';
   node.textContent = text;
 }
 function semanticProgressText(state) {
@@ -1846,7 +1867,7 @@ function paintSearchToggle() {
   button.textContent = t(searchEnabled && searchReminderActive ? 'enabled' : 'disabled');
   for (const id of ['google','bing','ddg','baidu']) {
     const box = $(`#engine-${id}`);
-    if (box) box.disabled = searchEnabled && searchReminderActive;
+    if (box) box.disabled = Boolean(searchReminderActive);
   }
 }
 async function syncSearchReminder() {
@@ -2255,7 +2276,7 @@ $('#build-index').addEventListener('click',()=>semanticAction(true).catch(()=>to
 $('#pause-index').addEventListener('click',()=>semanticController?.abort());
 $('#semantic-search').addEventListener('click',()=>semanticAction(false).catch(()=>toast(t('aiError'))));
 for (const id of ['#ai-endpoint', '#embedding-model', '#ai-key']) {
-  $(id)?.addEventListener('change', () => { if (!semanticActive) rememberSemanticStatus({ modelChanged: id === '#embedding-model' }).catch(()=>{}); });
+  $(id)?.addEventListener('change', () => { if ($('#semantic-status')) delete $('#semantic-status').dataset.hold; if (!semanticActive) rememberSemanticStatus({ modelChanged: id === '#embedding-model' }).catch(()=>{}); });
 }
 $('#test-provider').addEventListener('click',async()=>{
   const baseUrl=$('#ai-endpoint').value.trim(), model=$('#ai-model').value.trim(), apiKey=$('#ai-key').value;
@@ -2443,7 +2464,7 @@ $('#new-only').addEventListener('change',()=>{ displayLimit=50; chrome.storage.l
 $('#library-sort').addEventListener('change',()=>{ displayLimit=50; chrome.storage.local.set({ librarySort: $('#library-sort').value === 'title' ? 'title' : 'recent' }); renderLibrary(); });
 for (const id of ['google','bing','ddg','baidu']) {
   $(`#engine-${id}`).addEventListener('change', () => {
-    if (searchEnabled) return;
+    if (searchReminderActive) return;
     const searchEngines = selectedSearchEngineIds();
     chrome.storage.local.set({ searchEngines });
     renderPermissionStatus();
