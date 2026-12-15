@@ -106,7 +106,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {};
 let bookmarkTree = [];
 let batchSelection = new Set(), inboxSelection = new Set(), duplicateKeep = new Map(), duplicateLimit = 100, analysisController = null, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
-let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
@@ -160,7 +160,7 @@ function translate() {
   const checkButton = $('#check-links');
   if (checkButton && !controller) checkButton.textContent = t('checkLinks', { scope: libraryScopeName() });
   paintSearchToggle();
-  if (aiTargetId) $('#run-ai').textContent = language === 'zh' ? '分析已选择的书签' : 'Analyze selected bookmark';
+  paintRunAiLabel();
   // Rewriting option labels clears a select that is not on its first option.
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = sortControl.value === 'title' ? 'title' : 'recent';
@@ -172,10 +172,34 @@ function translate() {
 function showView(name) {
   view = name;
   if (name !== 'settings') { aiTargetId = null; $('#ai-status').textContent = ''; }
-  $('#run-ai').textContent = aiTargetId ? (language === 'zh' ? '分析已选择的书签' : 'Analyze selected bookmark') : t('runAi');
+  paintRunAiLabel();
   document.querySelectorAll('[data-view]').forEach(node => node.classList.toggle('active', node.dataset.view === name));
   document.querySelectorAll('[data-panel]').forEach(node => { node.hidden = node.dataset.panel !== name; });
   render();
+}
+
+
+function recentBookmarks(items) {
+  return items.map((item, index) => ({ item, index }))
+    .sort((a, b) => (b.item.dateAdded || 0) - (a.item.dateAdded || 0) || b.index - a.index)
+    .map(entry => entry.item);
+}
+function paintRunAiLabel() {
+  const button = $('#run-ai');
+  if (!button) return;
+  if (aiTargetId) {
+    button.textContent = language === 'zh' ? '分析已选择的书签' : 'Analyze selected bookmark';
+    return;
+  }
+  if (!hasBookmarkPermission) {
+    button.textContent = t('runAi');
+    return;
+  }
+  const count = scopedBookmarks.filter(item => !hasRule(item, 'noCloud')).length;
+  const send = Math.min(20, count);
+  button.textContent = language === 'zh'
+    ? (count > 20 ? '分析范围内前 20 条' : `分析范围内这 ${send} 条`)
+    : (count > 20 ? 'Analyze the first 20 in scope' : `Analyze these ${send} in scope`);
 }
 function updateScopeOptions() {
   const select = $('#scope-select'); const selected = select.value || 'all';
@@ -223,6 +247,7 @@ async function updateScope({reset = true} = {}) {
   const progress = $('#check-progress');
   if (progress && !controller) progress.textContent = '';
   render();
+  paintRunAiLabel();
 }
 function selectedSearchEngineIds() {
   return ['google', 'bing', 'ddg', 'baidu'].filter(id => $(`#engine-${id}`)?.checked);
@@ -306,6 +331,7 @@ async function refresh({ reportImport = false } = {}) {
   if (reminderWasOn && !searchReminderActive && Date.now() - toastShownAt > 4000) toast(t('searchNeedsRestart'));
   analysisJobUnreadable = data.analysisJob != null && !storedAnalysisJob(data.analysisJob);
   if (!analysisController) renderAnalysisProgress(data.analysisJob);
+  else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   rememberSemanticStatus({ external: true }).catch(()=>{});
   if (reportImport) reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
 }
@@ -430,6 +456,25 @@ function singleAnalysisFailure(error) {
   if (code === 'network') return t('aiFailNetwork');
   return t('aiError');
 }
+
+function analysisScopeTitle(scopeId) {
+  if (!scopeId || scopeId === 'all') return t('all');
+  const folder = folderMap.get(scopeId);
+  return folder?.path || folder?.title || (language === 'zh' ? '原来的范围' : 'the original scope');
+}
+function analysisProgressLine(job) {
+  const total = job.bookmarks?.length || 0;
+  const counts = `${language === 'zh' ? '已完成' : 'Done'} ${job.complete.length} · ${language === 'zh' ? '还没分析' : 'Not started'} ${job.pending.length} · ${language === 'zh' ? '没完成' : 'Not finished'} ${job.processing.length + job.failed.length}`;
+  const looking = $('#scope-select')?.value || 'all';
+  const same = (job.scopeId || 'all') === looking;
+  const scope = language === 'zh'
+    ? `这是「${analysisScopeTitle(job.scopeId)}」里的 ${total} 条，不是现在下拉框里的范围。`
+    : `This is the ${total} from “${analysisScopeTitle(job.scopeId)}”, not whatever the folder menu shows now.`;
+  const match = language === 'zh'
+    ? `这次分析的是「${analysisScopeTitle(job.scopeId)}」里的 ${total} 条。`
+    : `This run is the ${total} from “${analysisScopeTitle(job.scopeId)}”.`;
+  return `${counts} · ${same ? match : scope}`;
+}
 function renderAnalysisProgress(job) {
   const readable = storedAnalysisJob(job);
   const progress = $('#analysis-progress');
@@ -441,7 +486,7 @@ function renderAnalysisProgress(job) {
     container.replaceChildren();
     return;
   }
-  progress.textContent = readable ? `${language === 'zh' ? '已完成' : 'Done'} ${readable.complete.length} · ${language === 'zh' ? '还没分析' : 'Not started'} ${readable.pending.length} · ${language === 'zh' ? '没完成' : 'Not finished'} ${readable.processing.length + readable.failed.length}` : '';
+  progress.textContent = readable ? analysisProgressLine(readable) : '';
   job = readable;
   container.replaceChildren();
   if (!job) return;
@@ -1039,7 +1084,9 @@ function renderInbox() {
     $('#inbox-filter-links').checked = storedTemplate.filters.linkReview === true;
     select.dataset.applied = storedTemplate.id;
   }
-  const template = { ...storedTemplate, scope: storedTemplate.scope, filters: inboxFiltersFromForm(storedTemplate) };
+  const formFilters = inboxFiltersFromForm(storedTemplate);
+  const filtersDiffer = JSON.stringify(formFilters) !== JSON.stringify(storedTemplate.filters);
+  const template = { ...storedTemplate, scope: storedTemplate.scope, filters: formFilters };
   const recommended = new Set(suggestions().map(item=>item.bookmark.id));
   const items = filterInboxItems(scopedBookmarks, { template, newIds: newBookmarkSet, suggestionIds: recommended, checks, ancestorsOf: ancestorIdsOf });
   const bar = $('#inbox-templates');
@@ -1064,6 +1111,17 @@ function renderInbox() {
     const builtin = storedTemplate.builtin === true;
     $('#rename-inbox-template').disabled = builtin;
     $('#delete-inbox-template').disabled = builtin;
+    let note = bar.querySelector('#inbox-template-note');
+    if (filtersDiffer) {
+      if (!note) {
+        note = el('p', 'small');
+        note.id = 'inbox-template-note';
+        bar.append(note);
+      }
+      note.textContent = language === 'zh'
+        ? `下面按现在勾选的筛选显示，和「${inboxTemplateLabel(storedTemplate)}」保存的不一样。要点「保存当前筛选」才会改这个模板。`
+        : `The list uses the filters checked now, not the ones saved in “${inboxTemplateLabel(storedTemplate)}”. Save current view to change that view.`;
+    } else note?.remove();
   }
   const count = $('#inbox-count');
   if (count) count.textContent = `${items.length} ${t('inboxCount')}`;
@@ -1845,7 +1903,7 @@ async function runBatchAnalysis(mode) {
   if (mode === 'start') {
     if (apiKey && scopedBookmarks.some(item=>[item.title,item.url,item.path].some(value=>value.includes(apiKey)))) { releaseAnalysisBusy(); return toast(language === 'zh' ? '书签内容包含当前 API 密钥，已停止任务。' : 'A bookmark contains the current API key. Job stopped.'); }
     if (job && (job.pending?.length || job.processing?.length || job.failed?.length) && !confirm(language === 'zh' ? '当前有未完成任务。替换将丢失进度，确定继续？' : 'Replace the unfinished job and its progress?')) { releaseAnalysisBusy(); return; }
-    const items = scopedBookmarks.filter(item=>!hasRule(item,'noCloud') && (!$('#analysis-page-content').checked || !hasRule(item,'noCheck')) && !metadata[item.id]?.summary?.trim());
+    const items = recentBookmarks(scopedBookmarks.filter(item=>!hasRule(item,'noCloud') && (!$('#analysis-page-content').checked || !hasRule(item,'noCheck')) && !metadata[item.id]?.summary?.trim()));
     if (!items.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前范围没有可分析的新书签。' : 'No eligible unanalyzed bookmarks in scope.'); }
     try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl]),includePageContent:$('#analysis-page-content').checked}); }
     catch { releaseAnalysisBusy(); return toast(language === 'zh' ? '任务过大或书签信息无效；请缩小目录范围。' : 'Job too large or invalid. Narrow the scope.'); }
@@ -1890,7 +1948,7 @@ async function runBatchAnalysis(mode) {
       else if (JSON.stringify(saved.analysisJob) !== observedJobSnapshot) throw new Error('changed');
       const finished = await runAnalysisJob({job,signal:analysisController.signal,
         saveState:state=>chrome.storage.local.set({analysisJob:state}),
-        onProgress:state=>renderAnalysisProgress(state),
+        onProgress:state=>{ analysisJobLive = state; renderAnalysisProgress(state); },
         processBatch:async ({bookmarks,includePageContent,signal})=>{
           const state = await chrome.storage.local.get({protectionRules:{}}); const live = flattenBookmarks(await chrome.bookmarks.getTree()); const map = new Map(live.bookmarks.map(item=>[item.id,item])); const folders = new Map(live.folders.map(item=>[item.id,item]));
           for (const item of bookmarks) { const actual=map.get(item.id); const rules=actual && effectiveRules(actual,folders,state.protectionRules); if (!actual || actual.url!==item.url || actual.parentId!==item.parentId || actual.title!==item.title || actual.path!==item.path || rules.noCloud || (includePageContent && rules.noCheck)) throw new Error('changed'); }
@@ -1953,7 +2011,7 @@ async function runBatchAnalysis(mode) {
     });
     await refresh();
   } catch { toast(language === 'zh' ? '任务未运行或保存失败，请核对进度后重试。' : 'Job could not run or save. Review its progress before retrying.'); }
-  finally { analysisController=null; setAnalysisBusy(false); }
+  finally { analysisController=null; analysisJobLive = null; setAnalysisBusy(false); }
 }
 async function searchReminderRegistered() {
   try {
@@ -2302,15 +2360,28 @@ async function runAi() {
   const live = flattenBookmarks(await chrome.bookmarks.getTree()); folderMap = new Map(live.folders.map(item=>[item.id,item]));
   const scopeIds = new Set(scopedBookmarks.map(item=>item.id));
   const eligible = live.bookmarks.filter(item => !hasRule(item,'noCloud'));
-  const selected = aiTargetId ? eligible.filter(item => item.id === aiTargetId) : eligible.filter(item=>scopeIds.has(item.id)).slice(0,20);
+  const inScope = eligible.filter(item => scopeIds.has(item.id));
+  const recentFirst = recentBookmarks(inScope);
+  const selected = aiTargetId ? eligible.filter(item => item.id === aiTargetId) : recentFirst.slice(0, 20);
   if (!selected.length) { releaseSingleBusy(); return toast(t('aiNone')); }
   const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
   const folderChoices = live.folders.filter(item => !item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000).map(item => ({id:item.id,path:item.path}));
   if (!baseUrl || !model || !apiKey) { releaseSingleBusy(); return sayAnalysisNeedsSetup(); }
   try { validateProvider({baseUrl,model,apiKey}); } catch { $('#ai-status').textContent = t('aiError'); releaseSingleBusy(); return; }
-  const scopeCount = aiTargetId ? selected.length : eligible.filter(item=>scopeIds.has(item.id)).length;
-  const limitNote = !aiTargetId && scopeCount > selected.length ? (language === 'zh' ? `当前范围 ${scopeCount} 条，这次只发送前 ${selected.length} 条。其余 ${scopeCount - selected.length} 条这次不发送，也不会保存结果。` : `This scope has ${scopeCount}. Only the first ${selected.length} are sent. The other ${scopeCount - selected.length} stay unsent and unsaved.`) : '';
-  const confirmLead = aiTargetId ? (language === 'zh' ? '只发送这一条书签和可选目录名称。不发送网页正文。' : 'Only this one bookmark and the available folder names are sent. Page content is not sent.') : t('aiConfirm');
+  const scopeCount = aiTargetId ? selected.length : inScope.length;
+  const orderNote = aiTargetId ? '' : (language === 'zh' ? '按最近添加，和书签库默认排序一样。' : 'Ordered by most recently added, the same order as the library.');
+  const limitNote = !aiTargetId && scopeCount > selected.length
+    ? (language === 'zh'
+      ? `当前范围 ${scopeCount} 条。${orderNote}这次只发送这 ${selected.length} 条。其余 ${scopeCount - selected.length} 条这次不发送，也不会保存结果。`
+      : `This scope has ${scopeCount}. ${orderNote} Only these ${selected.length} are sent. The other ${scopeCount - selected.length} stay unsent and unsaved.`)
+    : (aiTargetId ? '' : orderNote);
+  const confirmLead = aiTargetId
+    ? (language === 'zh' ? '只发送这一条书签和可选目录名称。不发送网页正文。' : 'Only this one bookmark and the available folder names are sent. Page content is not sent.')
+    : (selected.length < 20
+      ? (language === 'zh'
+        ? `发送当前范围里这 ${selected.length} 条书签和可选目录名称？不发送网页正文。`
+        : `Send these ${selected.length} bookmarks in this scope, plus the available folder names? Page content is not sent.`)
+      : t('aiConfirm'));
   if (!confirm(`${confirmLead}\n\n${language === 'zh' ? '服务地址' : 'Provider'}: ${baseUrl}\n${selected.length} ${t('scopeResults')}${limitNote ? `\n${limitNote}` : ''}\n${selected.map(item => `• ${item.title} — ${item.url}`).join('\n')}\n\n${language === 'zh' ? '可选目录' : 'Available folders'} (${folderChoices.length}):\n${folderChoices.map(folder => `• ${folder.path}`).join('\n')}`)) { releaseSingleBusy(); return; }
   const providerUrl = new URL(baseUrl);
   const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
@@ -2336,7 +2407,7 @@ async function runAi() {
     for (const item of usable) { const before=selected.find(bookmark=>bookmark.id===item.id), now=currentMap.get(item.id); if (before && now && now.url===before.url && now.title===before.title && now.path===before.path && !effectiveRules(now,currentFolders,currentRules).noCloud) { updated[item.id] = {summary:item.summary,tags:item.tags,suggestedFolderId:item.suggestedFolderId,basis:'title-url',evidenceQuote:'',evidenceStatus:'not-requested',evidenceAt:Date.now(),updatedAt:Date.now()}; savedCount++; } }
     await chrome.storage.local.set({metadata:updated}); metadata=updated;
     });
-    aiTargetId = null; $('#run-ai').textContent = t('runAi');
+    aiTargetId = null; paintRunAiLabel();
     const emptyCount = results.length - usable.length;
     const changedCount = usable.length - savedCount;
     if (!usable.length) $('#ai-status').textContent = t('aiFailEmpty');

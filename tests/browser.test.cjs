@@ -1738,9 +1738,12 @@ test('analysis scope names the first 20 and a failed reply says bookmarks stay',
     await page.waitForTimeout(300);
     assert.match(dialogs.at(-1) || '', /first 20/);
     assert.match(dialogs.at(-1) || '', /This scope has 21/);
+    assert.match(dialogs.at(-1) || '', /most recently added/);
     assert.match(dialogs.at(-1) || '', /not sent this time/);
     assert.equal((dialogs.at(-1).match(/• Scope /g) || []).length, 20);
     assert.match(dialogs.at(-1), /The other 1 stay unsent/);
+    assert.match(dialogs.at(-1), /Scope 21/);
+    assert.doesNotMatch(dialogs.at(-1), /• Scope 1 —/);
     await page.evaluate(() => {
       window.fetch = async () => new Response(JSON.stringify({ choices:[{ message:{ content:'not-json' } }] }), { status:200, headers:{ 'content-type':'application/json' } });
     });
@@ -3205,6 +3208,184 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(english.errors, []);
     await english.context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('scope counts, the first 20, and review templates stay in step', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const added = Date.now();
+    const shelf = [];
+    for (let i = 1; i <= 21; i += 1) {
+      shelf.push({ id: `s${i}`, title: `Scope ${i}`, url: `https://scope.example/item/${i}`, parentId: '2', index: i - 1, dateAdded: added + i });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Shelf', parentId: '1', children: shelf },
+      { id: '3', title: 'Later', parentId: '1', children: [
+        { id: 'fresh', title: 'Fresh page', url: 'https://scope.example/fresh', parentId: '3', index: 0, dateAdded: added + 100 },
+        { id: 'old', title: 'Old page', url: 'https://scope.example/old', parentId: '3', index: 1, dateAdded: added - 100 },
+      ] },
+      { id: '4', title: 'Empty', parentId: '1', children: [] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    await context.addInitScript(() => {
+      window.testData.checks = { old: { status: 'not-found', kind: 'not-found' } };
+    });
+    const page = await context.newPage();
+    const dialogs = [];
+    await page.exposeFunction('recordDialog', message => { dialogs.push(message); });
+    page.on('dialog', dialog => {
+      const message = dialog.message();
+      dialogs.push(message);
+      return message.includes('full bookmark snapshots') ? dialog.accept() : dialog.dismiss();
+    });
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number')?.textContent === '23');
+    assert.match(await page.locator('#library-count').textContent(), /23 bookmarks/);
+    assert.equal(await page.locator('#run-ai').textContent(), 'Analyze the first 20 in scope');
+    await page.evaluate(() => {
+      const later = window.testTree[0].children[0].children.find(item => item.id === '3');
+      const added = { id: 'added', title: 'Added after', url: 'https://scope.example/added', parentId: '3', index: later.children.length, dateAdded: Date.now() + 1000 };
+      later.children.push(added);
+      window.emitBookmark('created');
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number')?.textContent === '24');
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 24'));
+    assert.match(await page.locator('#library-count').textContent(), /Added since access/);
+    assert.equal(await page.locator('#library-list').getByText('Added after', { exact: true }).count(), 1);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(() => document.querySelector('#summary .stat-number')?.textContent === '3');
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 24/);
+    assert.equal(await page.locator('#run-ai').textContent(), 'Analyze these 3 in scope');
+    await page.locator('#new-only').uncheck();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 24'));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(200);
+    if (dialogs.length < 1) throw new Error('no dialog');
+    assert.match(dialogs[0], /these 3 bookmarks/);
+    assert.match(dialogs[0], /Fresh page/);
+    assert.match(dialogs[0], /Old page/);
+    assert.doesNotMatch(dialogs[0], /Scope 21/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => document.querySelector('#run-ai').textContent === 'Analyze the first 20 in scope');
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(200);
+    if (dialogs.length < 2) throw new Error('no second dialog ' + dialogs.length);
+    assert.match(dialogs[1], /This scope has 24/);
+    assert.match(dialogs[1], /most recently added/);
+    assert.match(dialogs[1], /Only these 20 are sent/);
+    assert.match(dialogs[1], /The other 4 stay unsent/);
+    assert.match(dialogs[1], /Added after/);
+    assert.match(dialogs[1], /Scope 21/);
+    assert.doesNotMatch(dialogs[1], /• Old page/);
+    assert.doesNotMatch(dialogs[1], /• Scope 1 —/);
+    await page.locator('#scope-select').selectOption('2');
+    await page.evaluate(() => {
+      window.fetch = async (url, options) => {
+        window.testRequests.push({ url, body: options?.body });
+        if (String(url).includes('/chat/completions')) {
+          await new Promise((resolveHold, rejectHold) => {
+            const timer = setTimeout(() => rejectHold(new Error('held too long')), 25000);
+            window.releaseAnalysis = () => { clearTimeout(timer); resolveHold(); };
+          });
+          const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+          return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'Synthetic result', tags: ['test'], suggestedFolderId: null }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        throw new Error('unexpected');
+      };
+    });
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Shelf'));
+    const running = await page.locator('#analysis-progress').textContent();
+    assert.match(running, /21 from “Bookmarks bar \/ Shelf”/);
+    await page.locator('#scope-select').selectOption('4');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('not whatever the folder menu shows now'));
+    assert.match(await page.locator('#analysis-progress').textContent(), /21 from “Bookmarks bar \/ Shelf”/);
+    assert.match(await page.locator('#summary').textContent(), /Bookmarks0/);
+    const sent = await page.evaluate(() => {
+      const body = window.testRequests.find(item => String(item.url).includes('/chat/completions'))?.body || '';
+      return JSON.parse(JSON.parse(body).messages[1].content).bookmarks.map(item => item.title);
+    });
+    assert.equal(sent.length, 20);
+    assert.equal(sent.includes('Scope 1'), false);
+    assert.equal(sent[0], 'Scope 21');
+    await page.evaluate(() => window.releaseAnalysis?.());
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Old page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-count').textContent(), '3 to review');
+    await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('not the ones saved'));
+    assert.equal(await page.locator('#inbox-template-select option:checked').textContent(), 'All to review');
+    await page.locator('#inbox-filter-new').uncheck();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.waitForFunction(() => !document.querySelector('#inbox-list').textContent.includes('Old page'));
+    await page.locator('#inbox-template-name').fill('Only new');
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'Only new');
+    assert.equal(await page.locator('#inbox-template-note').count(), 0);
+    await page.locator('#inbox-template-name').fill('New ones');
+    await page.locator('#rename-inbox-template').click();
+    await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'New ones');
+    await page.evaluate(() => { window.testData.reviewTemplates = { broken: true }; });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'All to review');
+    assert.equal(await page.locator('#inbox-list').getByText('Old page', { exact: true }).count(), 1);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('#run-ai').textContent(), '分析范围内前 20 条');
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(() => document.querySelector('#run-ai').textContent === '分析范围内这 3 条');
+    assert.match(await page.locator('#library-count').textContent(), /显示 3 \/ 共 24/);
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 1 / 共 24'));
+    assert.match(await page.locator('#library-count').textContent(), /授权后新添加/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    dialogs.length = 0;
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(300);
+    if (!dialogs.length) throw new Error('no zh dialog');
+    assert.match(dialogs.at(-1), /这 3 条书签/);
+    assert.match(dialogs[0], /按最近添加/);
+    assert.doesNotMatch(dialogs[0], /前 20/);
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
