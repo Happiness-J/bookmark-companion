@@ -167,6 +167,8 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.batchMoveBody.includes('一次最多'), true);
   assert.equal(strings.en.batchMoveTooMany.includes('Nothing was moved'), true);
   assert.equal(strings.zh.batchMoveTooMany.includes('没有移动'), true);
+  assert.equal(strings.en.moveSelectionMissing.includes('Nothing in this batch was moved'), true);
+  assert.equal(strings.zh.moveSelectionMissing.includes('这一批都没有移动'), true);
   assert.equal(app.includes('moves.length > maxMoves'), true);
   assert.equal(app.includes('moves.slice(0, previewCount)'), true);
   assert.equal(strings.en.selectSuggestions, 'Select all suggestions');

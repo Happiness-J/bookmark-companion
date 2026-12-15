@@ -112,7 +112,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
           }
         },
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
-        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'restored-'+Math.random().toString(16).slice(2),title:props.title,url:props.url,parentId:props.parentId,index:props.index ?? (parent.children||[]).length};parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length};if(props.url) node.url=props.url; else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
         scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}}
       };
     });
@@ -739,7 +739,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'restored-'+Math.random().toString(16).slice(2),title:props.title,url:props.url,parentId:props.parentId,index:props.index ?? (parent.children||[]).length};parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length};if(props.url) node.url=props.url; else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ if (window.testDownloads!==undefined) return window.testDownloads; return [{filename:'export.bin', state:'complete'}]; }}
   };
@@ -2650,7 +2650,7 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     assert.match(english, /Moved “Alpha notes”/);
     assert.match(english, /You can undo this if the bookmark has not changed since/);
     assert.match(english, /Removed “Alpha also”/);
-    assert.match(english, /You can restore it/);
+    assert.match(english, /You can restore this bookmark if that folder is still there/);
     assert.match(english, /This row is only a record/);
     assert.match(english, /5 older records are not on this page/);
     await pageB.locator('#language-toggle').click();
@@ -2865,6 +2865,214 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('[data-view="activity"]').click();
     assert.match(await page.locator('#activity-list').innerText(), /还没有确认过的操作/);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('folder moves follow a rename and refuse a missing or nested target', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'src', title:'出发', parentId:'1', children:[
+        { id:'one', title:'一条笔记', url:'https://notes.example/one', parentId:'src', index:0 },
+        { id:'two', title:'两条笔记', url:'https://notes.example/two', parentId:'src', index:1 },
+        { id:'three', title:'三条笔记', url:'https://notes.example/three', parentId:'src', index:2 },
+        { id:'lone', title:'单独一条', url:'https://other.example/lone', parentId:'src', index:3 }
+      ]},
+      { id:'dst', title:'到达', parentId:'1', children:[
+        { id:'keep', title:'留在到达', url:'https://notes.example/keep', parentId:'dst', index:0 },
+        { id:'keep2', title:'也留在到达', url:'https://notes.example/keep-two', parentId:'dst', index:1 }
+      ]},
+      { id:'nest', title:'外层', parentId:'1', children:[
+        { id:'mid', title:'中层', parentId:'nest', children:[
+          { id:'deep', title:'内层', parentId:'mid', children:[
+            { id:'buried', title:'深层一条', url:'https://deep.example/item', parentId:'deep', index:0 }
+          ]}
+        ]}
+      ]},
+      { id:'emptybox', title:'空盒', parentId:'1', children:[] }
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state:'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+
+    const parentOf = () => page.evaluate(() => {
+      const found = {};
+      function visit(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) visit(child);
+      }
+      visit(window.testTree[0]);
+      return found;
+    });
+
+    await page.locator('#search-input').fill('单独一条');
+    await page.getByText('单独一条', { exact:true }).first().waitFor({ timeout: 8000 }).catch(async error => {
+      const body = await page.locator('body').innerText();
+      throw new Error(error.message + '\nPAGE\n' + body.slice(0, 1200));
+    });
+    assert.match(await page.locator('#library-list').innerText(), /书签栏 \/ 出发/);
+    await page.locator('#library-list .move-select').first().selectOption('dst');
+    await page.getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
+    assert.equal((await parentOf()).lone, 'dst');
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /从 书签栏 \/ 出发 到 书签栏 \/ 到达/);
+    assert.match(await page.locator('#activity-list').innerText(), /可以撤销/);
+
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.create({ parentId:'1', title:'新建柜' });
+      const created = window.testTree[0].children[0].children.find(item => item.title === '新建柜');
+      await window.chrome.bookmarks.move('two', { parentId: created.id });
+      window.emitBookmark('created');
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('两条笔记');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('书签栏 / 新建柜'));
+
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const folder = bar.children.find(item => item.id === 'dst');
+      folder.title = '到达改名';
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#refresh-button').click();
+    await page.locator('#search-input').fill('单独一条');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('书签栏 / 到达改名'), { timeout: 8000 }).catch(async error => {
+      throw new Error(error.message + '\nLIB\n' + (await page.locator('#library-list').innerText()).slice(0, 800));
+    });
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /从 书签栏 \/ 出发 到 书签栏 \/ 到达/);
+    assert.match(await page.locator('#activity-list').innerText(), /目录改名后/);
+    await page.locator('#activity-list').getByRole('button', { name:'撤销' }).click();
+    await page.waitForFunction(() => {
+      const found = {};
+      function visit(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) visit(child);
+      }
+      visit(window.testTree[0]);
+      return found.lone === 'src';
+    });
+    assert.match(await page.locator('#activity-list').innerText(), /已经撤销/);
+
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings > summary').click();
+    await page.locator('#protected-folder').selectOption('dst');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('已保存'), { timeout: 8000 }).catch(async error => {
+      throw new Error(error.message + '\nSTATUS\n' + (await page.locator('#protection-status').innerText()) + '\nTOAST\n' + (await page.locator('#toast').innerText()));
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('一条笔记');
+    const options = await page.locator('#library-list .move-select option').allTextContents();
+    assert.equal(options.some(item => item.includes('到达改名')), false);
+    await page.evaluate(() => { delete window.testData.protectionRules['dst']; });
+    await page.locator('#refresh-button').click();
+
+    await page.locator('#search-input').fill('一条笔记');
+    await page.waitForFunction(() => document.querySelector('#library-list .bookmark-row[data-bookmark-id="one"] button'));
+    await page.waitForTimeout(300);
+    const noteRow = page.locator('#library-list .bookmark-row[data-bookmark-id="one"]');
+    await noteRow.getByRole('button', { name:'加笔记' }).click();
+    await noteRow.locator('textarea').fill('跟着走的笔记');
+    await noteRow.getByRole('button', { name:'保存笔记' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已保存'));
+    await page.locator('#library-list .move-select').first().selectOption('dst');
+    await page.getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
+    await page.locator('#search-input').fill('一条笔记');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('跟着走的笔记') && (document.querySelector('#library-list')?.innerText || '').includes('到达改名'));
+
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.innerText || '').includes('三条笔记'));
+    assert.match(await page.locator('#organize-list').innerText(), /书签栏 \/ 到达改名/);
+    await page.locator('#organize-list input[type="checkbox"]').first().check();
+    const gone = page.locator('#organize-list input[type="checkbox"]').nth(1);
+    if (await gone.count()) await gone.check();
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const src = bar.children.find(item => item.id === 'src');
+      src.children = src.children.filter(item => item.id !== 'three');
+    });
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已经不在原来的位置'), { timeout: 8000 }).catch(async error => {
+      throw new Error(error.message + '\nORG\n' + (await page.locator('#organize-list').innerText()).slice(0, 700) + '\nTOAST\n' + (await page.locator('#toast').innerText()));
+    });
+    assert.equal((await parentOf()).three, undefined);
+
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const src = bar.children.find(item => item.id === 'src');
+      src.children.push({ id:'three', title:'三条笔记', url:'https://notes.example/three', parentId:'src', index:src.children.length });
+      window.emitBookmark('created');
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#organize-list input[type="checkbox"]').first().check();
+    await page.evaluate(async () => { await window.chrome.bookmarks.removeTree('dst'); });
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个目录已经不在'));
+    assert.equal((await parentOf()).three, 'src');
+
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('深层一条');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('书签栏 / 外层 / 中层 / 内层'));
+    await page.locator('#scope-select').selectOption('deep');
+    await page.waitForFunction(() => (document.querySelector('#scope-select')?.selectedOptions?.[0]?.textContent || '').includes('书签栏 / 外层 / 中层 / 内层'));
+
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.create({ parentId:'1', title:'将删' });
+      const folder = window.testTree[0].children[0].children.find(item => item.title === '将删');
+      await window.chrome.bookmarks.create({ parentId: folder.id, title:'目录里的一条', url:'https://folder.example/inside' });
+      window.testData.history = [{ id:'folder-remove', action:'remove', bookmarkId:'inside-gone', title:'目录里的一条', url:'https://folder.example/inside', fromId: folder.id, fromPath:'书签栏 / 将删', fromIndex:0, at: Date.now(), undone:false, state:'applied', folderRemoved:true }];
+      await window.chrome.bookmarks.removeTree(folder.id);
+      window.emitBookmark('removed');
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    await page.waitForFunction(() => (document.querySelector('#activity-list')?.innerText || '').includes('连同这个目录一起删掉'));
+    assert.match(await page.locator('#activity-list').innerText(), /不会把删掉的目录建回来/);
+    await page.locator('#activity-list').getByRole('button', { name:'恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('无法撤销'));
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /does not recreate a deleted folder/);
+    assert.match(activity, /The folder went with it/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#search-input').fill('深层一条');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('外层 / 中层 / 内层'));
+    assert.equal((await page.locator('#library-list').innerText()).includes('Bookmarks bar'), false);
+    assert.match(await page.locator('#library-list .move-select option').first().innerText(), /Move to another folder/);
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
