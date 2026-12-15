@@ -3164,8 +3164,26 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
       other.children.push(moved);
       other.children.forEach((item, index) => { item.index = index; });
     });
+    await page.locator('#action-confirm').evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => {});
+    await page.evaluate(() => {
+      window.toastLog = [];
+      const toast = document.querySelector('#toast');
+      if (!toast) return;
+      new MutationObserver(() => {
+        const text = toast.textContent || '';
+        if (text) window.toastLog.push(text);
+      }).observe(toast, { childList: true, characterData: true, subtree: true, attributes: true });
+    });
     await page.locator('#apply-suggestions').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这一批都没有移动'));
+    let missingToast = '';
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      missingToast = await page.evaluate(() => (window.toastLog || []).join('\n'));
+      const confirmOpen = await page.locator('#action-confirm').count();
+      if (missingToast.includes('这一批都没有移动')) break;
+      if (confirmOpen) throw new Error(`confirm opened: ${missingToast}`);
+      await page.waitForTimeout(250);
+    }
+    if (!missingToast.includes('这一批都没有移动')) throw new Error(missingToast || 'no toast');
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.some(item => item.id === 'b1')), false);
     await page.locator('#clear-suggestions').click();
     const boxes = page.locator('#organize-list input[type="checkbox"]');
@@ -3386,6 +3404,191 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     assert.doesNotMatch(dialogs[0], /前 20/);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('tags and summaries stay visible through search, edit, move, restore, export and clear', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    if (res.headersSent) return;
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Later', parentId: '1', children: [
+        { id: 't1', title: 'Plain title', url: 'https://example.test/one', parentId: '2', index: 0 },
+        { id: 't2', title: 'Other page', url: 'https://example.test/two', parentId: '2', index: 1 },
+      ] },
+      { id: '3', title: 'Archive', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        t1: { note: 'handwritten oak-note', summary: 'old brief', tags: ['stale'] },
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.evaluate(() => {
+      window.failNextAnalysis = false;
+      const six = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+      window.fetch = async (url, options) => {
+        window.testRequests = window.testRequests || [];
+        window.testRequests.push({ url, body: options?.body });
+        if (window.failNextAnalysis) {
+          window.failNextAnalysis = false;
+          return new Response(JSON.stringify({ choices: [{ message: { content: 'not-json' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        let bookmarks = [{ id: 't1' }];
+        try { bookmarks = JSON.parse(JSON.parse(options.body).messages[1].content).bookmarks; } catch { /* keep default */ }
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(bookmarks.map(item => ({
+          id: item.id,
+          summary: item.id === 't1' ? 'cedar brief about ponds' : 'other brief',
+          tags: item.id === 't1' ? six : ['other-tag'],
+          suggestedFolderId: null,
+        }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#run-ai').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('inferences'));
+    const saved = await page.evaluate(() => window.testData.metadata.t1);
+    assert.equal(saved.note, 'handwritten oak-note');
+    assert.equal(saved.summary, 'cedar brief about ponds');
+    assert.deepEqual(saved.tags, ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']);
+    await page.locator('[data-view="library"]').click();
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Plain title' });
+    await row.waitFor();
+    const shown = await row.innerText();
+    assert.match(shown, /AI inference from title and URL/);
+    assert.match(shown, /cedar brief about ponds/);
+    for (const tag of ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']) assert.match(shown, new RegExp(tag));
+    await page.locator('#search-input').fill('foxtrot');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('tag'));
+    const why = await page.locator('#library-list .bookmark-why').first().textContent();
+    assert.match(why, /tag/);
+    assert.equal(/\bnote\b/.test(why), false);
+    assert.equal(why.includes('summary'), false);
+    await page.locator('#search-input').fill('ponds');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('summary'));
+    assert.equal((await page.locator('#library-list .bookmark-why').first().textContent()).includes('tag'), false);
+    await page.locator('#search-input').fill('');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Edit tags' }).click();
+    await page.locator('[data-tag-editor] input').fill('maple, cedar');
+    await page.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags saved'));
+    const edited = await page.evaluate(() => window.testData.metadata.t1);
+    assert.deepEqual(edited.tags, ['maple', 'cedar']);
+    assert.equal(edited.summary, 'cedar brief about ponds');
+    assert.equal(edited.note, 'handwritten oak-note');
+    await page.evaluate(() => { window.failNextAnalysis = true; });
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#run-ai').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('not usable'));
+    const failedStatus = await page.locator('#ai-status').textContent();
+    assert.match(failedStatus, /Nothing was saved/);
+    assert.match(failedStatus, /no bookmarks were changed/i);
+    assert.equal((await page.evaluate(() => window.testData.metadata.t1.summary)), 'cedar brief about ponds');
+    assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['maple', 'cedar']);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Plain title');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').waitFor();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').selectOption('3');
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('moved'));
+    assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['maple', 'cedar']);
+    await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children.find(item => item.id === '3');
+      folder.children.push({ id: 't3', title: 'Plain title', url: 'https://example.test/one', parentId: '3', index: folder.children.length });
+      window.emitBookmark('created');
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    await page.locator('.duplicate-group').getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await page.locator('.duplicate-group').getByRole('button', { name: /Remove the other/ }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed'));
+    assert.equal((await page.evaluate(() => window.testData.metadata.t1.summary)), 'cedar brief about ponds');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    const carried = await page.evaluate(() => window.testData.metadata);
+    assert.equal(carried.t1, undefined);
+    assert.equal(Object.values(carried).some(item => item.summary === 'cedar brief about ponds' && item.tags.join() === 'maple,cedar' && item.note === 'handwritten oak-note'), true);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.exportedFiles = [];
+      const original = URL.createObjectURL;
+      URL.createObjectURL = function (blob) {
+        blob.text().then(text => window.exportedFiles.push(text));
+        return original.call(URL, blob);
+      };
+    });
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => window.exportedFiles.length >= 1);
+    await page.waitForTimeout(1200);
+    const exportToast = await page.locator('#toast').textContent();
+    const exportCount = await page.evaluate(() => window.exportedFiles?.length || 0);
+    if (!exportToast.includes('AI summaries and tags')) throw new Error(`export toast=${exportToast} files=${exportCount}`);
+    await page.waitForFunction(() => window.exportedFiles.length >= 1);
+    const dataFile = await page.evaluate(() => window.exportedFiles[0]);
+    assert.match(dataFile, /cedar brief about ponds/);
+    assert.match(dataFile, /maple/);
+    assert.match(dataFile, /handwritten oak-note/);
+    await page.locator('#export-bookmarks').click();
+    await page.waitForTimeout(1500);
+    const htmlToast = await page.locator('#toast').textContent();
+    const htmlCount = await page.evaluate(() => window.exportedFiles.length);
+    if (!htmlToast.includes('does not contain notes')) throw new Error(`html toast=${htmlToast} files=${htmlCount}`);
+    const htmlFile = await page.evaluate(() => window.exportedFiles[1]);
+    assert.match(htmlFile, /Plain title/);
+    assert.equal(htmlFile.includes('cedar brief'), false);
+    assert.equal(htmlFile.includes('maple'), false);
+    await page.locator('#clear-data').click();
+    const clearBody = await page.locator('#action-confirm .confirm-body').textContent();
+    assert.match(clearBody, /AI summaries and tags/);
+    assert.match(clearBody, /Leaves Chrome bookmarks/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.testData.metadata && Object.keys(window.testData.metadata).length === 0);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata), {});
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-list .bookmark-row').first().getByRole('button', { name: '加标签' }).click();
+    const hint = await page.locator('[data-tag-editor] .small').textContent();
+    assert.match(hint, /最多 8 个/);
+    assert.match(hint, /摘要还在/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

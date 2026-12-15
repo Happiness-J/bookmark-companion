@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyUserNote, hasNote, noteText, reattachMetadata, NOTE_MAX_LENGTH } from '../src/bookmark-notes.js';
+import { applyUserNote, applyUserTags, hasNote, mergeAnalysisResult, noteText, reattachMetadata, NOTE_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
 import { searchBookmarks } from '../src/core.js';
 import { fuzzySearchBookmarks, matchReasons } from '../src/fuzzy-search.js';
 
@@ -43,4 +43,29 @@ test('restoring a deleted bookmark carries the note onto the new id', () => {
   const blocked = reattachMetadata({ old: { note: 'first' }, neu: { note: 'already' } }, 'old', 'neu');
   assert.equal(blocked.neu.note, 'already');
   assert.equal(blocked.old, undefined);
+});
+
+test('a new analysis keeps the note and a tag edit keeps the summary', () => {
+  const analyzed = mergeAnalysisResult(
+    { note: 'handwritten oak-note', summary: 'old brief', tags: ['old'] },
+    { summary: 'new brief', tags: ['one', 'two', 'three', 'four', 'five', 'six'], suggestedFolderId: 'f2', basis: 'title-url' }
+  );
+  assert.equal(analyzed.note, 'handwritten oak-note');
+  assert.equal(analyzed.summary, 'new brief');
+  assert.equal(analyzed.tags.length, 6);
+  const edited = applyUserTags(analyzed, 'maple,  , cedar');
+  assert.equal(edited.ok, true);
+  assert.deepEqual(edited.entry.tags, ['maple', 'cedar']);
+  assert.equal(edited.entry.summary, 'new brief');
+  assert.equal(edited.entry.note, 'handwritten oak-note');
+  const cleared = applyUserTags(edited.entry, ' , ');
+  assert.equal(cleared.removed, true);
+  assert.equal(cleared.entry.tags, undefined);
+  assert.equal(cleared.entry.summary, 'new brief');
+  const tooMany = applyUserTags(analyzed, Array(TAG_MAX_COUNT + 1).fill('tag').join(','));
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.reason, 'too-many');
+  const tooLong = applyUserTags(analyzed, 'x'.repeat(41));
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.reason, 'too-long');
 });

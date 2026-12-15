@@ -321,7 +321,10 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, language === 'zh' ? /移动记录里有当时的标题和网址/ : /Move history includes the title and address/);
     assert.match(copy, language === 'zh' ? /没有整份书签库/ : /not the whole bookmark library/);
     assert.match(copy, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
+    assert.match(copy, language === 'zh' ? /摘要和标签/ : /summaries and tags/);
     assert.doesNotMatch(copy, language === 'zh' ? /书签元数据/ : /bookmark metadata/);
+    const html = shown(language, 'metaBookmarkExport');
+    assert.match(html, language === 'zh' ? /不含笔记、AI 摘要和标签/ : /does not contain notes, AI summaries or tags/);
     const data = shown(language, 'dataText');
     assert.match(data, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
     assert.match(data, language === 'zh' ? /按意思找的本地向量索引/ : /local search-by-meaning index/);

@@ -33,6 +33,45 @@ export function applyUserNote(entry, value) {
   return { ok: true, removed: false, entry: current };
 }
 
+export const TAG_MAX_COUNT = 8;
+
+// A fresh analysis replaces the summary, tags and folder guess.
+// A note the person already wrote stays on the same entry.
+export function mergeAnalysisResult(entry, result) {
+  const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
+  const incoming = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
+  current.summary = typeof incoming.summary === 'string' ? incoming.summary : '';
+  current.tags = Array.isArray(incoming.tags) ? incoming.tags.slice(0, TAG_MAX_COUNT) : [];
+  current.suggestedFolderId = incoming.suggestedFolderId ?? null;
+  current.basis = incoming.basis || 'title-url';
+  current.evidenceQuote = typeof incoming.evidenceQuote === 'string' ? incoming.evidenceQuote : '';
+  current.evidenceStatus = incoming.evidenceStatus || 'not-requested';
+  current.evidenceAt = incoming.evidenceAt || Date.now();
+  current.updatedAt = incoming.updatedAt || Date.now();
+  return current;
+}
+
+// Empty text clears every tag. A blank item is dropped. More than eight,
+// or one tag over 40 characters, is refused so nothing is silently cut off.
+export function applyUserTags(entry, value) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
+  const tags = [];
+  for (const item of raw) {
+    const tag = String(item ?? '').trim();
+    if (!tag) continue;
+    if (tag.length > 40) return { ok: false, reason: 'too-long' };
+    if (tags.length >= TAG_MAX_COUNT) return { ok: false, reason: 'too-many' };
+    tags.push(tag);
+  }
+  const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
+  if (!tags.length) {
+    delete current.tags;
+    return { ok: true, removed: true, entry: Object.keys(current).length ? current : null };
+  }
+  current.tags = tags;
+  return { ok: true, removed: false, entry: current };
+}
+
 // After undo creates a new bookmark, keep the old note and summary on that
 // new id and drop the old id. A note already on the new id is left alone.
 export function reattachMetadata(metadata, fromId, toId) {
