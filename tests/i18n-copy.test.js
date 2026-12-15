@@ -139,6 +139,11 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.aiOriginDenied.includes('没有发送'), true);
   assert.equal(strings.zh.aiOriginDenied.includes('同一个按钮'), true);
   assert.equal(app.includes("toast(t('welcomeDeclined'))"), true);
+  assert.equal(app.includes('function bookmarkAccessRequired()'), true);
+  assert.equal(app.includes('if (bookmarkAccessRequired()) return;'), true);
+  assert.match(app, /library-semantic[\s\S]{0,500}permissionBlockedLibrary/);
+  assert.match(app, /empty\(empties, t\('permissionBlockedOrganize'\)\)/);
+
   assert.equal(strings.en.libraryListed, 'Listed {listed} of {matched}');
   assert.equal(strings.zh.libraryListed, '已列出 {listed} / 匹配 {matched}');
   assert.equal(strings.en.libraryNarrow.includes('Search or pick a folder'), true);

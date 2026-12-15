@@ -817,7 +817,7 @@ function renderOrganize() {
     $('#suggestion-count').textContent = '0'; $('#organize-count').textContent = '';
     empty($('#organize-list'), t('permissionBlockedOrganize'));
     const empties = $('#empty-folder-list');
-    if (empties) empties.replaceChildren();
+    if (empties) empty(empties, t('permissionBlockedOrganize'));
     return;
   }
   const list = suggestions(); $('#suggestion-count').textContent = String(list.length); $('#organize-count').textContent = `${list.length} ${t('results')}`;
@@ -1631,8 +1631,17 @@ function setAnalysisBusy(busy) {
     if (button) button.disabled = busy;
   }
 }
+function bookmarkAccessRequired() {
+  if (hasBookmarkPermission) return false;
+  const message = t('permissionBlockedSettings');
+  const status = $('#ai-status');
+  if (status) status.textContent = message;
+  toast(message);
+  return true;
+}
 async function runBatchAnalysis(mode) {
   if (analysisController || semanticActive || aiSingleActive) return;
+  if (bookmarkAccessRequired()) return;
   setAnalysisBusy(true);
   let analysisAccepted = false;
   const releaseAnalysisBusy = () => { if (!analysisAccepted) setAnalysisBusy(false); };
@@ -2080,6 +2089,7 @@ async function removeCheckedBookmark(bookmark, button) {
 }
 async function runAi() {
   if (analysisController || semanticActive || aiSingleActive) return;
+  if (bookmarkAccessRequired()) return;
   setAnalysisBusy(true);
   let singleAccepted = false;
   const releaseSingleBusy = () => { if (!singleAccepted) setAnalysisBusy(false); };
@@ -2146,6 +2156,10 @@ $('#library-semantic').addEventListener('click',()=>{
   showView('settings');
   const advanced = $('#advanced-settings');
   if (advanced) advanced.open = true;
+  if (!hasBookmarkPermission) {
+    showSemanticStatus(t('permissionBlockedLibrary'));
+    return;
+  }
   const baseUrl = $('#ai-endpoint').value.trim();
   const model = $('#embedding-model').value.trim();
   const apiKey = $('#ai-key').value;
