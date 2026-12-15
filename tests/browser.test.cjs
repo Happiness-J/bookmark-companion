@@ -559,6 +559,8 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#action-confirm').waitFor();
     const clearDialog = await page.locator('#action-confirm').innerText();
     assert.match(clearDialog, /会清掉：你写的笔记、AI 摘要和标签/);
+    assert.match(clearDialog, /按意思找的本地向量索引/);
+    assert.equal(clearDialog.includes('语义索引'), false);
     assert.match(clearDialog, /已记下的空目录/);
     assert.match(clearDialog, /不会清掉：Chrome 书签/);
     await page.locator('#action-confirm .button.subtle').click();

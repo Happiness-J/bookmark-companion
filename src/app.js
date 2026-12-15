@@ -2230,8 +2230,8 @@ $('#clear-data').addEventListener('click',async()=>{
   if (!(await confirmAction({
     title: language === 'zh' ? '清除这些插件数据？' : 'Delete this extension data?',
     body: language === 'zh'
-      ? '会清掉：你写的笔记、AI 摘要和标签、链接检查结果、操作记录、AI 任务、语义索引、已记下的空目录、保存的待处理视图、自定义本地预设。\n不会清掉：Chrome 书签、保护规则、已保存的服务配置（不含密钥）、语言、排序、搜索设置。密钥本来就不会被保存。'
-      : 'Removes notes you wrote, AI summaries and tags, link-check results, activity, the analysis job, the semantic index, dismissed empty-folder rows, saved review views and custom local presets.\nLeaves Chrome bookmarks, protection rules, saved provider profiles (never the key), language, sort and search settings. The key is never stored.',
+      ? '会清掉：你写的笔记、AI 摘要和标签、链接检查结果、操作记录、AI 任务、按意思找的本地向量索引、已记下的空目录、保存的待处理视图、自定义本地预设。\n不会清掉：Chrome 书签、保护规则、已保存的服务配置（不含密钥）、语言、排序、搜索设置。密钥本来就不会被保存。'
+      : 'Removes notes you wrote, AI summaries and tags, link-check results, activity, the analysis job, the local search-by-meaning index, dismissed empty-folder rows, saved review views and custom local presets.\nLeaves Chrome bookmarks, protection rules, saved provider profiles (never the key), language, sort and search settings. The key is never stored.',
   }))) return;
   if (operationActive || analysisController || semanticActive || aiSingleActive || controller) return;
   if (!navigator.locks?.request) return toast(t('grantError'));

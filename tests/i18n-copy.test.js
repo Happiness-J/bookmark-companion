@@ -286,4 +286,8 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(data, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
     assert.match(data, language === 'zh' ? /按意思找的本地向量索引/ : /local search-by-meaning index/);
   }
+  assert.match(app, /按意思找的本地向量索引/);
+  assert.match(app, /the local search-by-meaning index/);
+  assert.equal(app.includes('、语义索引、'), false);
+  assert.equal(app.includes('the semantic index,'), false);
 });
