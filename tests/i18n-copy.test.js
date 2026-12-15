@@ -225,6 +225,25 @@ test('link check, duplicates and activity say the same thing in HTML and both la
 });
 
 
+test('empty folder copy names both buttons in both languages', () => {
+  assert.equal(strings.en.emptyFolderText.includes('Hide this and Not empty'), true);
+  assert.equal(strings.en.emptyFolderText.includes('Nothing is deleted'), true);
+  assert.equal(strings.zh.emptyFolderText.includes('不再提示'), true);
+  assert.equal(strings.zh.emptyFolderText.includes('其实有内容'), true);
+  assert.equal(strings.zh.emptyFolderText.includes('不会删除'), true);
+  assert.equal(html.includes('data-i18n="emptyFolderText">' + strings.en.emptyFolderText), true);
+  assert.equal(strings.en.emptyDismiss, 'Hide this');
+  assert.equal(strings.zh.emptyDismiss, '不再提示');
+  assert.equal(strings.en.emptyFolderIgnore, 'Not empty');
+  assert.equal(strings.zh.emptyFolderIgnore, '其实有内容');
+  assert.equal(strings.en.emptyHideShown, 'Hide the folders shown here');
+  assert.equal(strings.zh.emptyHideShown, '藏起这里列出的');
+  assert.equal(strings.en.emptyFolderBatchConfirmed.includes('{count}'), true);
+  assert.equal(strings.en.emptyFolderBatchConfirmed.includes('Nothing was deleted'), true);
+  assert.equal(strings.zh.emptyFolderBatchConfirmed.includes('没有删除'), true);
+  assert.equal(app.includes('recordEmptyFolderActions(list.slice(0, emptyFolderLimit)'), true);
+});
+
 test('search reminder and revoke copy name what the page can read', () => {
   for (const lang of ['en', 'zh']) {
     assert.equal(strings[lang].confirmSearch.includes('Google and Bing'), false);
