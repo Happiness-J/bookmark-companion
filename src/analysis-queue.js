@@ -42,11 +42,17 @@ function size(value) {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }
 function definition(job) {
-  return JSON.stringify([job.version, job.jobId, job.scopeId, job.modelId, job.includePageContent, job.bookmarks]);
+  return JSON.stringify([job.version, job.jobId, job.scopeId, job.includePageContent, job.bookmarks]);
+}
+async function digestOf(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 async function fingerprint(job) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(definition(job)));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return digestOf(definition(job));
+}
+async function legacyFingerprint(job) {
+  return digestOf(JSON.stringify([job.version, job.jobId, job.scopeId, job.modelId, job.includePageContent, job.bookmarks]));
 }
 function bookmarkSnapshot(item, exact = false) {
   const keys = ['id', 'title', 'url', 'parentId', 'path'];
@@ -140,13 +146,18 @@ export function resetFailed(job, options = {}) {
   try {
     const copy = copyJob(job);
     if (options == null || typeof options !== 'object' || Array.isArray(options) ||
-        Object.keys(options).some(key => key !== 'batchIndex')) throw fail('INVALID_JOB');
+        Object.keys(options).some(key => key !== 'batchIndex' && key !== 'codes')) throw fail('INVALID_JOB');
     const chosen = options.batchIndex;
     if (chosen !== undefined && (!Number.isInteger(chosen) || !copy.failed.some(entry => entry.batchIndex === chosen))) {
       throw fail('INVALID_JOB');
     }
-    const retry = copy.failed.filter(entry => chosen === undefined || entry.batchIndex === chosen);
-    copy.failed = copy.failed.filter(entry => chosen !== undefined && entry.batchIndex !== chosen);
+    const codes = options.codes;
+    if (codes !== undefined && (!Array.isArray(codes) || codes.some(code => typeof code !== 'string' || !FAILURE_CODES.has(code)))) {
+      throw fail('INVALID_JOB');
+    }
+    const retry = copy.failed.filter(entry => (chosen === undefined || entry.batchIndex === chosen) && (codes === undefined || codes.includes(entry.code)));
+    if (!retry.length) throw fail('INVALID_JOB');
+    copy.failed = copy.failed.filter(entry => !retry.some(item => item.batchIndex === entry.batchIndex));
     copy.pending.push(...retry.map(entry => entry.batchIndex));
     copy.pending.sort((a, b) => a - b);
     return copy;
@@ -213,7 +224,7 @@ export async function runAnalysisJob({ job, processBatch, persistResults, saveSt
       // An unsealed fresh job cannot legitimately contain work in flight or done.
       if (state.processing.length || state.complete.length || state.failed.length) throw fail('INVALID_JOB');
       state.definitionHash = hash;
-    } else if (state.definitionHash !== hash) {
+    } else if (state.definitionHash !== hash && state.definitionHash !== await legacyFingerprint(state)) {
       throw fail('JOB_CHANGED');
     }
     // A crash can happen at any point after the processing checkpoint, including

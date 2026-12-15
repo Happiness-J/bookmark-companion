@@ -136,6 +136,13 @@ test('a rejected in-flight cancellation records a generic failure without auto r
   assert.deepEqual(reset.pending, [0]);
   assert.deepEqual(reset.failed, []);
   assert.deepEqual((await run(reset, storage)).complete, [1, 0]);
+  const mixed = JSON.parse(JSON.stringify(next));
+  mixed.failed = [{ batchIndex: 0, code: 'cancelled' }, { batchIndex: 1, code: 'http-error' }];
+  mixed.complete = [];
+  mixed.pending = [];
+  const resumed = resetFailed(mixed, { codes: ['cancelled'] });
+  assert.deepEqual(resumed.pending, [0]);
+  assert.deepEqual(resumed.failed, [{ batchIndex: 1, code: 'http-error' }]);
 });
 
 test('provider failure codes stay specific so the next run can explain them', async () => {
@@ -318,7 +325,6 @@ test('rejects changes to a persisted job definition before any callback', async 
   assert.match(partial.definitionHash, /^[0-9a-f]{64}$/);
   for (const mutate of [
     state => { state.scopeId = 'other-scope'; },
-    state => { state.modelId = 'other-model'; },
     state => { state.includePageContent = true; },
     state => { state.bookmarks[0].url = 'https://other.test/'; },
     state => { state.bookmarks[0].title = 'changed'; },
@@ -330,6 +336,15 @@ test('rejects changes to a persisted job definition before any callback', async 
       processBatch: () => assert.fail('must not run modified job'),
     }), { code: 'JOB_CHANGED' });
   }
+  const renamed = structuredClone(partial);
+  renamed.modelId = 'other-model';
+  const renamedStorage = stored();
+  const renamedRun = await run(renamed, renamedStorage, { processBatch: async ctx => {
+    assert.equal(ctx.modelId, 'other-model');
+    return resultsFor(ctx);
+  } });
+  assert.deepEqual(renamedRun.complete, [0, 1]);
+  assert.deepEqual(renamedRun.pending, []);
   const unsealed = structuredClone(partial);
   unsealed.definitionHash = null;
   unsealed.pending.shift();

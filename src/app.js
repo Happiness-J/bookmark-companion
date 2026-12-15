@@ -368,7 +368,7 @@ function analysisFailureReason(code) {
   if (code === 'http-error') return zh ? '服务返回了错误。这一批没有保存，书签没有移动。可以点「重试失败项」。' : 'The service returned an error. This batch was not saved and no bookmark was moved. Use “Retry failures”.';
   if (code === 'network') return zh ? '连不上这个服务。这一批没有保存，书签没有移动。核对地址后，可以点「重试失败项」。' : 'The service could not be reached. This batch was not saved and no bookmark was moved. Check the address, then use “Retry failures”.';
   if (code === 'invalid-results') return zh ? '返回的不是可用结果。这一批没有保存，书签没有移动。可以点「重试失败项」。' : 'The reply was not a usable result. This batch was not saved and no bookmark was moved. Use “Retry failures”.';
-  if (code === 'cancelled') return zh ? '你取消了这一批。已完成的还在。书签没有移动。可以点「继续任务」。' : 'You cancelled this batch. Finished results stay. No bookmark was moved. Use “Resume”.';
+  if (code === 'cancelled') return zh ? '你停了这一批。已完成的还在。书签没有移动。可以点「继续任务」。' : 'You stopped this batch. Finished results stay. No bookmark was moved. Use “Resume”.';
   if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在。书签没有移动。可以点「重试失败项」。' : 'This batch was interrupted. Finished results stay. No bookmark was moved. Use “Retry failures”.';
   if (code === 'results-save-failed') return zh ? '结果没能保存。书签没有移动。可以点「重试失败项」。' : 'The result could not be saved. No bookmark was moved. Use “Retry failures”.';
   return zh ? '这一批没有完成。书签没有移动。可以点「重试失败项」。' : 'This batch did not finish. No bookmark was moved. Use “Retry failures”.';
@@ -407,10 +407,13 @@ function renderAnalysisProgress(job) {
   for (const index of job.processing || []) {
     const bookmarks = job.bookmarks.slice(index*20,(index+1)*20);
     const names = bookmarks.map(item=>item.title).join(language === 'zh' ? '、' : ', ');
-    const line = language === 'zh'
+    const running = language === 'zh'
+      ? `第${index+1}批正在分析。这一批还没保存，书签没有移动。${names}`
+      : `Batch ${index+1} is running. This batch is not saved yet and no bookmark was moved. ${names}`;
+    const paused = language === 'zh'
       ? `第${index+1}批还停在分析中。重新打开不会自动继续。点「继续任务」会把它标成中断，已完成的还在。这一批没有保存，书签没有移动。${names}`
       : `Batch ${index+1} was still running. Reopening does not continue it. Resume marks it interrupted. Finished results stay. This batch was not saved and no bookmark was moved. ${names}`;
-    container.append(el('p','', line));
+    container.append(el('p','', analysisController ? running : paused));
   }
   for (const failure of job.failed || []) {
     const bookmarks = job.bookmarks.slice(failure.batchIndex*20,(failure.batchIndex+1)*20);
@@ -1645,7 +1648,8 @@ async function runBatchAnalysis(mode) {
   setAnalysisBusy(true);
   let analysisAccepted = false;
   const releaseAnalysisBusy = () => { if (!analysisAccepted) setAnalysisBusy(false); };
-  const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
+  const baseUrl = $('#ai-endpoint').value.trim(), apiKey = $('#ai-key').value;
+  let model = $('#ai-model').value.trim();
   if (!baseUrl || !model || !apiKey) { releaseAnalysisBusy(); return sayAnalysisNeedsSetup(); }
   try { validateProvider({baseUrl,model,apiKey}); } catch { releaseAnalysisBusy(); return toast(t('aiError')); }
   const latest = await chrome.storage.local.get({analysisJob:null,protectionRules:{}}); protectionRules = storedRules(latest.protectionRules);
@@ -1658,11 +1662,20 @@ async function runBatchAnalysis(mode) {
     if (job && (job.pending?.length || job.processing?.length || job.failed?.length) && !confirm(language === 'zh' ? '当前有未完成任务。替换将丢失进度，确定继续？' : 'Replace the unfinished job and its progress?')) { releaseAnalysisBusy(); return; }
     const items = scopedBookmarks.filter(item=>!hasRule(item,'noCloud') && (!$('#analysis-page-content').checked || !hasRule(item,'noCheck')) && !metadata[item.id]?.summary?.trim());
     if (!items.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前范围没有可分析的新书签。' : 'No eligible unanalyzed bookmarks in scope.'); }
-    try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl, model]),includePageContent:$('#analysis-page-content').checked}); }
+    try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl]),includePageContent:$('#analysis-page-content').checked}); }
     catch { releaseAnalysisBusy(); return toast(language === 'zh' ? '任务过大或书签信息无效；请缩小目录范围。' : 'Job too large or invalid. Narrow the scope.'); }
   } else if (!job) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有可恢复的任务。' : 'No saved analysis job.'); }
+  else if (mode === 'resume' && !job.pending?.length && !job.processing?.length) {
+    const paused = (job.failed || []).filter(entry => entry.code === 'cancelled');
+    if (!paused.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有可继续的批次。失败的批次要点「重试失败项」。' : 'Nothing left to resume. Failed batches use “Retry failures”.'); }
+    try { job = resetFailed(job, { codes: ['cancelled'] }); } catch { releaseAnalysisBusy(); return toast(t('aiError')); }
+  }
   const currentModelId = JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl, model]);
-  if (job.modelId !== currentModelId && job.modelId !== JSON.stringify([baseUrl,model])) { releaseAnalysisBusy(); return toast(language === 'zh' ? '恢复时必须使用任务原来的服务地址和模型。' : 'Resume with the original provider and model.'); }
+  const endpointModelId = JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl]);
+  if (mode !== 'start' && job.modelId !== currentModelId && job.modelId !== JSON.stringify([baseUrl,model]) && job.modelId !== endpointModelId && job.modelId !== JSON.stringify([baseUrl])) {
+    releaseAnalysisBusy();
+    return toast(language === 'zh' ? '恢复时必须使用任务原来的服务地址和模型。' : 'Resume with the original provider and model.');
+  }
   if (mode === 'retry') {
     if (job.processing?.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '请先点击继续以标记中断批次，核对后再重试。' : 'Resume once to mark interrupted work, then review before retrying.'); }
     if (!job.failed?.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有失败批次。' : 'No failed batches.'); }
@@ -1686,6 +1699,8 @@ async function runBatchAnalysis(mode) {
       if (mode === 'retry') {
         if (JSON.stringify(saved.analysisJob) !== observedJobSnapshot || saved.analysisJob.processing?.length || !saved.analysisJob.failed?.length) throw new Error('changed');
         job = resetFailed(saved.analysisJob);
+      } else if (mode === 'resume' && !saved.analysisJob?.pending?.length && !saved.analysisJob?.processing?.length) {
+        job = resetFailed(saved.analysisJob, { codes: ['cancelled'] });
       } else if (mode !== 'start') job = saved.analysisJob;
       else if (JSON.stringify(saved.analysisJob) !== observedJobSnapshot) throw new Error('changed');
       const finished = await runAnalysisJob({job,signal:analysisController.signal,
