@@ -22,7 +22,7 @@
 
 不配置 AI 也可以搜索、整理和检查链接。填写的 API Key 只留在当前打开的页面里，不写入扩展存储，不放进导出文件，也不写进仓库。测试连接只发送一条固定的模拟书签。
 
-真正分析前会再问一次。确认后，扩展只向你填写的那个地址申请主机权限，并发送你选中范围内最多 20 条书签的标题、完整 URL 和目录，以及可选目录名称。若你另外勾选抓取网页正文，还会先向这些网站发请求，再把提取到的标题、描述和最多 6000 字正文发给该 AI 服务。服务商按其自己的政策处理和保存数据。语义搜索同样只在你配置并确认后，把书签文本发到你填写的 embedding 地址；向量存在本地。
+真正分析前会再问一次。确认后，扩展只向你填写的那个地址申请主机权限，并发送你选中范围内最多 20 条书签的标题、完整 URL 和目录，以及可选目录名称。若你另外勾选抓取网页正文，还会先向这些网站发请求，再把提取到的标题、描述和最多 6000 字正文发给该 AI 服务。服务商按其自己的政策处理和保存数据。语义搜索同样只在你配置并确认后，把标题、完整网址和已保存的摘要发到你填写的 embedding 地址，不发送你写的笔记；向量存在本地。换一个模型不会删掉上一个模型的向量。
 
 ### 链接检查会让网站看到你的 IP
 
@@ -60,7 +60,7 @@ Nothing reads your bookmarks until you allow it from the welcome screen or Setti
 
 Search, tidy-up, and link check work without AI. The API key stays in the open page. It is not written to extension storage, export files, or the repository. Test connection sends one fixed fake bookmark.
 
-A real analysis asks again before sending. After you confirm, the extension requests host access only for the address you entered, then sends titles, full URLs, and folders for up to 20 bookmarks in scope, plus available folder names. If you also choose to fetch page text, it first requests those sites and then sends the extracted title, description, and up to 6,000 characters to that AI service. The provider handles data under its own policy. Semantic search likewise sends bookmark text to the embedding address you entered, and only after you set it up and confirm. Vectors stay local.
+A real analysis asks again before sending. After you confirm, the extension requests host access only for the address you entered, then sends titles, full URLs, and folders for up to 20 bookmarks in scope, plus available folder names. If you also choose to fetch page text, it first requests those sites and then sends the extracted title, description, and up to 6,000 characters to that AI service. The provider handles data under its own policy. Semantic search likewise sends the title, full URL and saved summary to the embedding address you entered, and only after you set it up and confirm. A note you wrote is not sent. Vectors stay local. Switching models does not delete the previous model's vectors.
 
 ### Link check lets the site see your IP
 

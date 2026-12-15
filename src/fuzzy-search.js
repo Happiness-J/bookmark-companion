@@ -92,16 +92,17 @@ export function fuzzyFieldScore(needle, text) {
 }
 
 function bookmarkFields(bookmark, metadataEntry = {}) {
-  const notes = [
-    metadataEntry.note,
-    metadataEntry.summary,
-    ...(Array.isArray(metadataEntry.tags) ? metadataEntry.tags : [])
-  ].filter(value => typeof value === 'string' && value.trim()).join(' ');
+  const tags = (Array.isArray(metadataEntry.tags) ? metadataEntry.tags : [])
+    .filter(value => typeof value === 'string' && value.trim()).join(' ');
   return {
     title: bookmark.title || '',
     url: bookmark.url || '',
     path: bookmark.path || '',
-    notes
+    // Kept as one field for ranking. The reason line splits them again.
+    notes: [metadataEntry.note, metadataEntry.summary, tags].filter(value => typeof value === 'string' && value.trim()).join(' '),
+    note: typeof metadataEntry.note === 'string' ? metadataEntry.note : '',
+    summary: typeof metadataEntry.summary === 'string' ? metadataEntry.summary : '',
+    tags,
   };
 }
 
@@ -120,20 +121,21 @@ export function scoreTokenForBookmark(token, bookmark, metadataEntry = {}) {
 }
 
 const MATCH_LABELS = Object.freeze({
-  en: { title: 'title', url: 'address', path: 'folder', notes: 'note' },
-  zh: { title: '标题', url: '网址', path: '目录', notes: '笔记' }
+  en: { title: 'title', url: 'address', path: 'folder', note: 'note', summary: 'summary', tags: 'tag' },
+  zh: { title: '标题', url: '网址', path: '目录', note: '笔记', summary: '摘要', tags: '标签' }
 });
+const REASON_FIELDS = Object.freeze(['title', 'url', 'path', 'note', 'summary', 'tags']);
 
-// Which fields a query actually hit, in reading order (title, address,
-// folder, note). Used only to explain a result; ranking stays in
-// fuzzySearchBookmarks. Language picks the words, not the fields.
+// Which fields a query actually hit, in reading order. A note the person
+// wrote, an AI summary and tags are named separately. Ranking still treats
+// them as one notes field. Language picks the words, not the fields.
 export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en') {
   const tokens = searchTokens(query);
   if (!tokens.length || !bookmark) return [];
   const fields = bookmarkFields(bookmark, metadataEntry);
   const labels = MATCH_LABELS[language] || MATCH_LABELS.en;
   const hits = [];
-  for (const field of Object.keys(FIELD_WEIGHTS)) {
+  for (const field of REASON_FIELDS) {
     if (tokens.every(token => exactFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
   }
   return hits;

@@ -678,7 +678,7 @@ function chromeMock(tree) {
   };
   window.chrome = {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
-    permissions:{contains:async()=>granted,request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; granted=true; return true; },remove:async()=>{granted=false;return true;}},
+    permissions:{contains:async query=>{ if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);const target=locate(dest.parentId);node.parentId=dest.parentId;target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);return structuredClone(node);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'restored-'+Math.random().toString(16).slice(2),title:props.title,url:props.url,parentId:props.parentId,index:props.index ?? (parent.children||[]).length};parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
@@ -2334,6 +2334,124 @@ test('a written note is edited, searched, kept across a move, and restored with 
     await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('violet-token');
     await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('violet-token'));
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
+test('a note and a summary are named apart, and the index count is the rows saved', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    if (res.headersSent) return;
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: '书签栏', parentId: '0', children: [
+      { id: '2', title: '稍后', parentId: '1', children: [
+        { id: 's1', title: '普通标题', url: 'https://example.test/one', parentId: '2', index: 0 },
+        { id: 's2', title: '另一条', url: 'https://example.test/two', parentId: '2', index: 1 },
+      ] },
+      { id: '3', title: '归档', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
+    await page.route('https://ai.example/**', route => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }] }),
+    }));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        s1: { note: '只有笔记里有 orchid-mark', summary: '摘要里有 cedar-brief', tags: ['标签里有 birch-tag'] },
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#search-input').fill('orchid-mark');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('笔记'));
+    const noteWhy = await page.locator('#library-list .bookmark-why').first().textContent();
+    assert.match(noteWhy, /笔记/);
+    assert.equal(noteWhy.includes('摘要'), false);
+    await page.locator('#search-input').fill('cedar-brief');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('摘要'));
+    const summaryWhy = await page.locator('#library-list .bookmark-why').first().textContent();
+    assert.match(summaryWhy, /摘要/);
+    assert.equal(summaryWhy.includes('笔记'), false);
+    await page.locator('#search-input').fill('birch-tag');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('标签'));
+    await page.locator('#library-list').getByRole('button', { name: '编辑笔记' }).first().click();
+    assert.match(await page.locator('.note-editor').innerText(), /按意思找不含这篇笔记/);
+    await page.locator('.note-editor textarea').fill('只有笔记里有 orchid-mark');
+    await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不用为此重建'));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const privacy = await page.locator('[data-i18n="semanticPrivacy"]').textContent();
+    assert.match(privacy, /不发送你写的笔记/);
+    assert.match(privacy, /原来的索引还在/);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#embedding-model').fill('embedding-one');
+    await page.locator('#ai-key').fill('fake-key');
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('实际保存 2 条'));
+    const built = await page.locator('#semantic-status').textContent();
+    assert.match(built, /不含你写的笔记/);
+    assert.match(built, /移动书签不会让这条向量失效/);
+    const sent = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).map(item => item.body || ''));
+    assert.equal(sent.some(body => body.includes('orchid-mark')), false);
+    assert.equal(sent.some(body => body.includes('cedar-brief')), true);
+    await page.locator('#embedding-model').fill('embedding-two');
+    await page.locator('#embedding-model').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('这个模型还没有索引'));
+    assert.match(await page.locator('#semantic-status').textContent(), /别的模型已经建立的索引还在/);
+    await page.locator('#embedding-model').fill('embedding-one');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#ai-key').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('实际保存 2 条'));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('普通标题');
+    await page.waitForFunction(() => document.querySelector('#library-list .move-select'));
+    const move = page.locator('#library-list .bookmark-row').filter({ hasText: '普通标题' }).locator('.move-select');
+    await move.selectOption('3');
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list .index-after-change')?.textContent || '').includes('不用为这次移动重建'));
+    assert.match(await page.locator('#library-list .index-after-change').textContent(), /实际保存 2 条/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('');
+    await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children.find(item => item.id === '3');
+      folder.children.push({ id: 's3', title: '普通标题', url: 'https://example.test/one', parentId: '3', index: 1 });
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    await page.locator('.duplicate-group').getByRole('button', { name: /删掉其余/ }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list .index-after-change')?.textContent || '').includes('刚删除了'));
+    const removed = await page.locator('#duplicates-list .index-after-change').textContent();
+    assert.match(removed, /不会再出现在按意思找的结果里/);
+    assert.match(removed, /实际保存的条数要等下次建立索引才减少/);
+    assert.match(removed, /实际保存 2 条/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

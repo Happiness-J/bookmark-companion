@@ -4,7 +4,7 @@ import { effectiveRules, expandedRules, RULES } from './protection.js';
 import { findDuplicateGroups } from './duplicates.js';
 import { applyBulkMoves } from './bulk-organize.js';
 import { embedTexts, rankSemantic } from './semantic.js';
-import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexState, listSemanticIndex, runSemanticIndex, semanticProgressLine, semanticSearchLine, withSemanticIndexLock } from './semantic-index.js';
+import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexState, listSemanticIndex, runSemanticIndex, semanticInventoryLine, semanticProgressLine, semanticSearchLine, withSemanticIndexLock } from './semantic-index.js';
 import { createAnalysisJob, runAnalysisJob, resetFailed } from './analysis-queue.js';
 import { fetchPageEvidence } from './page-analysis.js';
 import { deriveSummaryEvidence } from './summary-evidence.js';
@@ -100,8 +100,8 @@ const selectedDestinations = new Map();
 let hasBookmarkPermission = false;
 let bookmarkAccessDenied = false;
 let recentActivityId = '';
-Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'DUPLICATES',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Same address, or the same address once tracking tags are ignored. Choose what stays, then confirm before anything else is removed. Nothing is removed until you confirm, and nothing is merged for you.',selectSuggestions:'Select all suggestions', clearSuggestions:'Clear selection', suggestionSelection:'{selected} of {shown} selected',applySuggestions:'Confirm and move selected',selectInbox:'Select shown suggestions',applyInbox:'Move selected',inboxMove:'Move here',inboxSkip:'Not now',inboxEmpty:'Nothing matches this view. New bookmarks stay until you move them out of recently added. A skipped suggestion stays here, without its move button. A link leaves this list when its check says it opened. Folder suggestions and search still work without AI.',inboxCount:'to review', justNow:'Just now', duplicateGroupCount:'Showing {shown} of {total} groups', duplicatesHow:'Choose the one to keep in each group. Processing lists the titles and original folders of the ones that would be removed. Nothing is removed until you confirm.', duplicateKeep:'Keep this one', duplicateRemoveOthers:'Remove the other {count}', duplicateRemoveTitle:'Remove the bookmarks you did not keep?', duplicateKept:'Keep', duplicateRemoved:'Remove', duplicateWhere:'Original folder', duplicateRemovedToast:'Removed {count}. The one you kept stays where it was.', duplicateRemoveError:'Nothing was removed. A bookmark or folder may have changed. Refresh and look again.', duplicateNoneSelected:'Choose one to keep before processing this group.', duplicateBusy:'This group is still being removed. Wait for it to finish before starting another.', duplicateMore:'{rest} more groups are not on this page. Use Load more below to see them. Nothing was removed.', duplicateOneAtATime:'One group at a time. Each removal asks you to confirm which bookmark stays.', duplicateRemoveBlocked:'This group has a bookmark that cannot be changed, so nothing in it is removed.',protectionTitle:'Keep a folder alone',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions. A protected bookmark is not suggested for a move or a removal. Saving updates this page now. An open search page keeps its old list until you refresh it.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',localPresetTitle:'Local model presets',localPresetText:'Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted and nothing is saved until you save settings or a custom preset.',localPresetSelect:'Preset',localPresetName:'Custom preset name',applyLocalPreset:'Use this preset',saveLocalPreset:'Save current as preset',renameLocalPreset:'Rename',deleteLocalPreset:'Delete preset',localPresetApplied:'Endpoint and model filled. The API key was cleared. Save settings yourself if you want to keep them. No request was sent.',localPresetSaved:'Preset saved locally. Bookmarks were not changed and no request was sent.',localPresetRenamed:'Preset renamed.',localPresetDeleted:'Preset deleted.',localPresetBuiltin:'Built-in presets cannot be renamed or deleted.',localPresetNameInvalid:'Enter a preset name (80 characters or fewer).',localPresetInvalid:'Enter an http(s) endpoint and a model name before saving a preset.',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Search by meaning',semanticPrivacy:'This is not the library search above. It needs an embedding address, model and key. With nothing filled in, or with a saved address that has no key, nothing is sent. Building an index sends titles, full URLs and summaries. A later query sends the search text too. Vectors stay on this device and can be deleted.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build or resume index',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data', restoreDefaults:'Restore view defaults', confirmRestore:'Restore the view defaults?', confirmRestoreBody:'Puts language back to Chinese, sort back to recently added, and search engines back to Google and Bing.\nLeaves bookmarks, notes, rules, saved profiles and the API key alone. The key is never stored.', restoredDefaults:'View defaults restored. Bookmarks were not changed.'});
-Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'重复项',duplicatesTitle:'重复书签',duplicatesText:'网址完全一样，或去掉追踪参数后一样。先选留下哪一条，再确认才会删掉其余的。不确认就不会删除，也不会合并。',selectSuggestions:'选择全部建议', clearSuggestions:'清空选择', suggestionSelection:'已选 {selected} / {shown}',applySuggestions:'确认并移动所选',selectInbox:'选择显示中的建议',applyInbox:'移动所选',inboxMove:'移到这里',inboxSkip:'先不处理',inboxEmpty:'当前这个视图里没有待处理。新书签会一直留着，直到不再算新添加。跳过的建议还在这里，只是没有移动按钮。链接检查显示打开过之后，才会从这里消失。不用 AI，整理建议和搜索仍然可用。',inboxCount:'条待处理',protectionTitle:'让某个文件夹不被打扰',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。设了禁止移动的书签，不会出现在移动或删除建议里。保存后这一页马上按新规则重画。已经打开的搜索页还是旧的，要刷新那一页。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',localPresetTitle:'本地模型预设',localPresetText:'把本机 OpenAI 兼容服务的地址和模型名填进下面的输入框。不会连接模型，也不会自动保存；需要保留时再点保存。',localPresetSelect:'预设',localPresetName:'自定义预设名称',applyLocalPreset:'使用此预设',saveLocalPreset:'把当前设置存为预设',renameLocalPreset:'改名',deleteLocalPreset:'删除预设',localPresetApplied:'已填入地址和模型，并清空密钥。若要保留，请再点保存。没有发送任何请求。',localPresetSaved:'预设已保存在本机。没有改动书签，也没有发送请求。',localPresetRenamed:'已改名。',localPresetDeleted:'已删除预设。',localPresetBuiltin:'内置预设不能改名或删除。',localPresetNameInvalid:'请填写不超过 80 字的预设名称。',localPresetInvalid:'保存预设前请填写 http(s) 地址和模型名。',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'按意思找',semanticPrivacy:'这不是上面的书签搜索。需要填写向量地址、模型和密钥。什么都没填，或只保存了地址却没有密钥时，不会发送任何内容。建立索引会发送标题、完整网址和摘要。之后的查询也会发送搜索词。向量留在这台电脑上，可以删除。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'建立或继续索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据', restoreDefaults:'恢复默认显示', confirmRestore:'恢复默认显示？', confirmRestoreBody:'语言回到中文，排序回到最近添加，搜索引擎回到 Google 和 Bing。\n不改书签、笔记、目录规则和已保存的配置。密钥本来就不会被保存。', restoredDefaults:'已恢复默认显示。没有改动书签。'});
+Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'DUPLICATES',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Same address, or the same address once tracking tags are ignored. Choose what stays, then confirm before anything else is removed. Nothing is removed until you confirm, and nothing is merged for you.',selectSuggestions:'Select all suggestions', clearSuggestions:'Clear selection', suggestionSelection:'{selected} of {shown} selected',applySuggestions:'Confirm and move selected',selectInbox:'Select shown suggestions',applyInbox:'Move selected',inboxMove:'Move here',inboxSkip:'Not now',inboxEmpty:'Nothing matches this view. New bookmarks stay until you move them out of recently added. A skipped suggestion stays here, without its move button. A link leaves this list when its check says it opened. Folder suggestions and search still work without AI.',inboxCount:'to review', justNow:'Just now', duplicateGroupCount:'Showing {shown} of {total} groups', duplicatesHow:'Choose the one to keep in each group. Processing lists the titles and original folders of the ones that would be removed. Nothing is removed until you confirm.', duplicateKeep:'Keep this one', duplicateRemoveOthers:'Remove the other {count}', duplicateRemoveTitle:'Remove the bookmarks you did not keep?', duplicateKept:'Keep', duplicateRemoved:'Remove', duplicateWhere:'Original folder', duplicateRemovedToast:'Removed {count}. The one you kept stays where it was.', duplicateRemoveError:'Nothing was removed. A bookmark or folder may have changed. Refresh and look again.', duplicateNoneSelected:'Choose one to keep before processing this group.', duplicateBusy:'This group is still being removed. Wait for it to finish before starting another.', duplicateMore:'{rest} more groups are not on this page. Use Load more below to see them. Nothing was removed.', duplicateOneAtATime:'One group at a time. Each removal asks you to confirm which bookmark stays.', duplicateRemoveBlocked:'This group has a bookmark that cannot be changed, so nothing in it is removed.',protectionTitle:'Keep a folder alone',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions. A protected bookmark is not suggested for a move or a removal. Saving updates this page now. An open search page keeps its old list until you refresh it.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',localPresetTitle:'Local model presets',localPresetText:'Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted and nothing is saved until you save settings or a custom preset.',localPresetSelect:'Preset',localPresetName:'Custom preset name',applyLocalPreset:'Use this preset',saveLocalPreset:'Save current as preset',renameLocalPreset:'Rename',deleteLocalPreset:'Delete preset',localPresetApplied:'Endpoint and model filled. The API key was cleared. Save settings yourself if you want to keep them. No request was sent.',localPresetSaved:'Preset saved locally. Bookmarks were not changed and no request was sent.',localPresetRenamed:'Preset renamed.',localPresetDeleted:'Preset deleted.',localPresetBuiltin:'Built-in presets cannot be renamed or deleted.',localPresetNameInvalid:'Enter a preset name (80 characters or fewer).',localPresetInvalid:'Enter an http(s) endpoint and a model name before saving a preset.',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Search by meaning',semanticPrivacy:'This is not the library search above. It needs an embedding address, model and key. With nothing filled in, or with a saved address that has no key, nothing is sent. Building an index sends titles, full URLs and summaries, not notes you wrote. A later query sends the search text too. Vectors stay on this device and can be deleted. Another model keeps its own index until you build that one.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build or resume index',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data', restoreDefaults:'Restore view defaults', confirmRestore:'Restore the view defaults?', confirmRestoreBody:'Puts language back to Chinese, sort back to recently added, and search engines back to Google and Bing.\nLeaves bookmarks, notes, rules, saved profiles and the API key alone. The key is never stored.', restoredDefaults:'View defaults restored. Bookmarks were not changed.'});
+Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'重复项',duplicatesTitle:'重复书签',duplicatesText:'网址完全一样，或去掉追踪参数后一样。先选留下哪一条，再确认才会删掉其余的。不确认就不会删除，也不会合并。',selectSuggestions:'选择全部建议', clearSuggestions:'清空选择', suggestionSelection:'已选 {selected} / {shown}',applySuggestions:'确认并移动所选',selectInbox:'选择显示中的建议',applyInbox:'移动所选',inboxMove:'移到这里',inboxSkip:'先不处理',inboxEmpty:'当前这个视图里没有待处理。新书签会一直留着，直到不再算新添加。跳过的建议还在这里，只是没有移动按钮。链接检查显示打开过之后，才会从这里消失。不用 AI，整理建议和搜索仍然可用。',inboxCount:'条待处理',protectionTitle:'让某个文件夹不被打扰',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。设了禁止移动的书签，不会出现在移动或删除建议里。保存后这一页马上按新规则重画。已经打开的搜索页还是旧的，要刷新那一页。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',localPresetTitle:'本地模型预设',localPresetText:'把本机 OpenAI 兼容服务的地址和模型名填进下面的输入框。不会连接模型，也不会自动保存；需要保留时再点保存。',localPresetSelect:'预设',localPresetName:'自定义预设名称',applyLocalPreset:'使用此预设',saveLocalPreset:'把当前设置存为预设',renameLocalPreset:'改名',deleteLocalPreset:'删除预设',localPresetApplied:'已填入地址和模型，并清空密钥。若要保留，请再点保存。没有发送任何请求。',localPresetSaved:'预设已保存在本机。没有改动书签，也没有发送请求。',localPresetRenamed:'已改名。',localPresetDeleted:'已删除预设。',localPresetBuiltin:'内置预设不能改名或删除。',localPresetNameInvalid:'请填写不超过 80 字的预设名称。',localPresetInvalid:'保存预设前请填写 http(s) 地址和模型名。',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'按意思找',semanticPrivacy:'这不是上面的书签搜索。需要填写向量地址、模型和密钥。什么都没填，或只保存了地址却没有密钥时，不会发送任何内容。建立索引会发送标题、完整网址和摘要，不发送你写的笔记。之后的查询也会发送搜索词。向量留在这台电脑上，可以删除。换一个模型时，原来的索引还在，要为新模型另外建立。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'建立或继续索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据', restoreDefaults:'恢复默认显示', confirmRestore:'恢复默认显示？', confirmRestoreBody:'语言回到中文，排序回到最近添加，搜索引擎回到 Google 和 Bing。\n不改书签、笔记、目录规则和已保存的配置。密钥本来就不会被保存。', restoredDefaults:'已恢复默认显示。没有改动书签。'});
 strings.en.testProvider = 'Test connection'; strings.zh.testProvider = '测试连接';
 strings.en.librarySemantic = 'AI semantic search'; strings.zh.librarySemantic = 'AI 语义搜索';
 strings.en.buildIndex = 'Build or resume index'; strings.zh.buildIndex = '建立或继续索引';
@@ -309,7 +309,7 @@ function semanticSetupGap(baseUrl, model, apiKey) {
     ? `还缺${list}。按意思找不会开始，也没有发送任何内容。三个都填好后，再点「建立或继续索引」。书签没有改动。`
     : `The ${list} ${missing.length === 1 ? 'is' : 'are'} still missing. Search by meaning does not start and nothing is sent. Fill in all three, then choose “Build or resume index”. Bookmarks were not changed.`;
 }
-async function rememberSemanticStatus() {
+async function rememberSemanticStatus({ modelChanged = false } = {}) {
   if (semanticActive || !$('#semantic-status')) return;
   const baseUrl = $('#ai-endpoint')?.value.trim() || '';
   const model = $('#embedding-model')?.value.trim() || '';
@@ -329,19 +329,31 @@ async function rememberSemanticStatus() {
   try {
     store = await createIndexedDBSemanticStore();
     const saved = await getSemanticIndexState({ store, baseUrl, model });
-    if (semanticActive || $('#semantic-status').dataset.live === '1') return;
+    if (semanticActive || (!modelChanged && $('#semantic-status').dataset.live === '1')) return;
     if (!saved.state) {
       const query = $('#semantic-query')?.value.trim();
-      $('#semantic-status').textContent = language === 'zh'
+      const missing = language === 'zh'
         ? (query ? '搜索词已带到这里，还没有发送。先点「建立或继续索引」。索引没建好时，点「搜索索引」也不会发送这个词。书签没有改动。' : '按意思找还没有开始。先点「建立或继续索引」。索引没建好时不会发送搜索词。书签没有改动。')
         : (query ? 'The search text is here and has not been sent. Choose “Build or resume index” first. “Search index” does not send it until an index exists. Bookmarks were not changed.' : 'Search by meaning has not started. Choose “Build or resume index” first. Nothing is sent until an index exists. Bookmarks were not changed.');
+      const otherModel = modelChanged
+        ? (language === 'zh' ? '这个模型还没有索引。别的模型已经建立的索引还在，不会拿来搜这个模型。' : 'This model has no index. An index already built for another model stays, and is not used for this one.')
+        : '';
+      $('#semantic-status').textContent = otherModel ? `${missing} ${otherModel}` : missing;
+      if (modelChanged) delete $('#semantic-status').dataset.live;
       return;
     }
     const line = semanticProgressLine(saved.state, language);
+    const inventory = semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension });
     const resume = saved.state.status === 'completed' ? '' : (language === 'zh'
       ? '重新打开这一页没有继续建立索引。'
       : 'Reopening this page did not continue the index. ');
-    $('#semantic-status').textContent = `${resume}${line}`;
+    const otherModel = modelChanged
+      ? (language === 'zh'
+        ? '换了模型。上一个模型的索引还留在这台电脑上，这里只显示现在这个模型。要搜新模型，先为它建立索引。'
+        : 'The model changed. The previous model’s index is still on this device. This line is only the model filled in now. Build an index for the new model before searching it.')
+      : '';
+    $('#semantic-status').textContent = `${resume}${line} ${inventory}${otherModel ? ` ${otherModel}` : ''}`;
+    if (modelChanged) delete $('#semantic-status').dataset.live;
   } catch {
     if (!$('#semantic-status').dataset.live) {
       $('#semantic-status').textContent = language === 'zh'
@@ -519,7 +531,7 @@ function openNoteEditor(bookmark) {
   field.rows = 4;
   field.value = noteText(metadata[bookmark.id]);
   field.setAttribute('aria-label', language === 'zh' ? '笔记' : 'Note');
-  const hint = el('p', 'small', language === 'zh' ? '留空再保存会去掉笔记。摘要还在。最多 4000 字。' : 'Saving an empty note removes it. A summary stays. 4,000 characters at most.');
+  const hint = el('p', 'small', language === 'zh' ? '留空再保存会去掉笔记。摘要还在。最多 4000 字。按意思找不含这篇笔记；改笔记不会让已有向量失效。' : 'Saving an empty note removes it. A summary stays. 4,000 characters at most. Search by meaning does not include this note, and editing it does not make a saved vector stale.');
   const save = el('button', 'button primary small-button', language === 'zh' ? '保存笔记' : 'Save note');
   save.type = 'submit';
   const cancel = el('button', 'button subtle small-button', language === 'zh' ? '取消' : 'Cancel');
@@ -549,7 +561,7 @@ async function saveUserNote(bookmark, value, button) {
       await chrome.storage.local.set({ metadata: next });
       metadata = next;
     });
-    toast(result.removed ? (language === 'zh' ? '笔记已去掉。书签还在。' : 'Note removed. The bookmark is still there.') : (language === 'zh' ? '笔记已保存。没有改动书签。' : 'Note saved. The bookmark was not changed.'));
+    toast(result.removed ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.') : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.'));
     render();
   } catch {
     button.disabled = false;
@@ -1270,6 +1282,7 @@ async function moveBookmark(bookmark, folderId, button) {
       await refresh(); return;
     }
     recentActivityId = entry.id; toast(t('moved')); await refresh();
+    await noteIndexAfterChange('move', 1, '#library-list');
     });
   } catch { toast(moveAttempted ? (language === 'zh' ? '操作结果待核对，请检查书签和操作记录。' : 'Move status is uncertain. Please check the bookmark and activity log.') : t('moveError')); button.disabled = false; await refresh(); }
   finally { operationActive = false; }
@@ -1323,6 +1336,7 @@ async function removeDuplicateGroup(group, keepId, button) {
       recentActivityId = entries[0]?.id || '';
       toast(t('duplicateRemovedToast', { count: removed }));
       await refresh();
+      await noteIndexAfterChange('remove', removed, '#duplicates-list');
     });
   } catch {
     toast(removed ? (language === 'zh' ? `已删除 ${removed} 条，其余结果还要对一下。请看操作记录。` : `Removed ${removed}. The rest still needs a look. Check the activity log.`) : t('duplicateRemoveError'));
@@ -1479,9 +1493,37 @@ async function applySelectedSuggestions() {
     recentActivityId = appliedDetail?.journalId || '';
     toast(`${language === 'zh' ? '已移动' : 'Moved'}: ${result.applied} · ${language === 'zh' ? '跳过' : 'Skipped'}: ${result.skipped} · ${language === 'zh' ? '待核对' : 'Uncertain'}: ${result.uncertain}`);
     await refresh();
+    await noteIndexAfterChange('move', result.applied, '#organize-result');
     });
   } catch { toast(language === 'zh' ? '批量操作失败，请核对操作记录。' : 'Batch failed. Review the activity log.'); }
   finally { operationActive = false; }
+}
+
+async function noteIndexAfterChange(kind, count, target) {
+  const node = typeof target === 'string' ? $(target) : target;
+  if (!node || count < 1) return;
+  const baseUrl = $('#ai-endpoint')?.value.trim() || '';
+  const model = $('#embedding-model')?.value.trim() || '';
+  const apiKey = $('#ai-key')?.value || '';
+  if (!baseUrl || !model || semanticSetupGap(baseUrl, model, apiKey)) return;
+  let store;
+  try {
+    store = await createIndexedDBSemanticStore();
+    const saved = await getSemanticIndexState({ store, baseUrl, model });
+    if (!saved.state) return;
+    const inventory = semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension });
+    const line = kind === 'move'
+      ? (language === 'zh'
+        ? `刚移动了 ${count} 条。移动不改变标题、网址和摘要，所以这些向量仍然对得上，不用为这次移动重建。`
+        : `Moved ${count}. A move does not change the title, address or summary, so those vectors still match and do not need a rebuild for the move.`)
+      : (language === 'zh'
+        ? `刚删除了 ${count} 条。删掉的书签不会再出现在按意思找的结果里。这个模型实际保存的条数要等下次建立索引才减少。`
+        : `Removed ${count}. A removed bookmark no longer appears in search by meaning. This model’s saved row count goes down the next time you build the index.`);
+    const note = el('p', 'small index-after-change', `${line} ${inventory}`);
+    node.hidden = false;
+    node.append(note);
+  } catch { /* the action already finished; the index line is only an explanation */ }
+  finally { store?.close(); }
 }
 async function stoppedIndexLine(store, baseUrl, model) {
   if (!store) return '';
@@ -1571,7 +1613,8 @@ async function semanticAction(build) {
         if (error.code !== 'DATA_CHANGED' || !confirm(language === 'zh' ? '暂停后的书签内容已变化。重新扫描不会删除旧索引，但可能再次调用模型；继续吗？' : 'Bookmarks changed since the paused scan. Restart without deleting old records?')) throw error;
         restart = true; state = await runSemanticIndex({...options,restart});
       }
-      progress(state);
+      const saved = await getSemanticIndexState({ store, baseUrl, model });
+      showSemanticStatus(`${semanticProgressLine(state, language)} ${semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension })}`);
     } else {
       $('#semantic-results').replaceChildren();
       const indexState = await getSemanticIndexState({store,baseUrl,model});
@@ -1598,7 +1641,8 @@ async function semanticAction(build) {
       const unfinished = indexState.state.status === 'completed' ? '' : (language === 'zh'
         ? `索引还没建完。${semanticProgressLine(indexState.state, language)}`
         : `The index is not finished. ${semanticProgressLine(indexState.state, language)} `);
-      showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true })}`);
+      const inventory = semanticInventoryLine({ language, stored: indexState.records, dimension: indexState.dimension });
+      showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true })} ${inventory}`);
     }
   } catch (error) {
     const failed = error?.name === 'AbortError' || error?.code === 'DATA_CHANGED';
@@ -2095,6 +2139,7 @@ async function removeCheckedBookmark(bookmark, button) {
       recentActivityId = entry.id;
       toast(t('healthRemoved'));
       await refresh();
+      await noteIndexAfterChange('remove', removed ? 1 : 0, '#health-list');
     });
   } catch {
     toast(removed ? (language === 'zh' ? '书签已删除，但记录可能没写上。请看操作记录。' : 'Removed, but the activity log may not have saved. Check activity.') : t('healthRemoveBlocked'));
@@ -2192,7 +2237,7 @@ $('#build-index').addEventListener('click',()=>semanticAction(true).catch(()=>to
 $('#pause-index').addEventListener('click',()=>semanticController?.abort());
 $('#semantic-search').addEventListener('click',()=>semanticAction(false).catch(()=>toast(t('aiError'))));
 for (const id of ['#ai-endpoint', '#embedding-model', '#ai-key']) {
-  $(id)?.addEventListener('change', () => { if (!semanticActive) rememberSemanticStatus().catch(()=>{}); });
+  $(id)?.addEventListener('change', () => { if (!semanticActive) rememberSemanticStatus({ modelChanged: id === '#embedding-model' }).catch(()=>{}); });
 }
 $('#test-provider').addEventListener('click',async()=>{
   const baseUrl=$('#ai-endpoint').value.trim(), model=$('#ai-model').value.trim(), apiKey=$('#ai-key').value;

@@ -247,6 +247,27 @@ export async function withSemanticIndexLock(namespace, callback) {
  * state, optional dimension and records, and deleteNamespace(namespace).
  * The adapter must not log arguments and must reject on any write failure.
  */
+/**
+ * Say what this model currently has saved, counted from storage.
+ * written is how many vectors this build says it saved. stored is how many
+ * rows are actually in this model namespace, including rows from an earlier
+ * build. Null stored means the store cannot count, so do not invent a number.
+ * A note is not part of a vector. Moving a bookmark does not change its vector.
+ */
+export function semanticInventoryLine({ language = 'en', stored = null, dimension = null } = {}) {
+  const zh = language === 'zh';
+  const width = Number.isInteger(dimension) && dimension > 0
+    ? (zh ? `每条 ${dimension} 个数。` : `Each vector has ${dimension} numbers. `)
+    : '';
+  const rows = stored == null
+    ? (zh ? '这一页读不出这个模型实际保存了多少条。' : 'This page cannot count how many rows this model has saved.')
+    : (zh ? `这个模型实际保存 ${count(stored)} 条。` : `This model has ${count(stored)} saved rows.`);
+  const note = zh
+    ? '上面的新写入和沿用已有是这一轮的进度，不是库存。向量只含标题、网址和摘要，不含你写的笔记。移动书签不会让这条向量失效。'
+    : 'Newly saved and kept above are this pass, not the number of rows. A vector uses the title, address and summary, not a note you wrote. Moving a bookmark does not make its vector stale.';
+  return `${rows}${width}${note}`;
+}
+
 export async function runSemanticIndex(options = {}) {
   const { store, bookmarks, baseUrl, model, apiKey, confirmed, checkBatch, embedBatch,
     withLock, signal, onProgress, restart = false, batchSize = SEMANTIC_LIMITS.batchSize } = options;
@@ -345,7 +366,14 @@ export async function getSemanticIndexState({ store, baseUrl, model } = {}) {
   const state = await storage(() => store.readState(namespace));
   const meta = await storage(() => store.readMeta(namespace));
   if ((state != null && !stateValid(state, namespace)) || (meta != null && !metaValid(meta, namespace))) throw error('STORAGE_CORRUPT');
-  return { state: state == null ? null : copy(state), dimension: meta?.dimension ?? null };
+  // Optional. Missing means the caller cannot claim a stored count.
+  let records = null;
+  if (typeof store.countRecords === 'function') {
+    const counted = await storage(() => store.countRecords(namespace));
+    if (!Number.isSafeInteger(counted) || counted < 0) throw error('STORAGE_CORRUPT');
+    records = counted;
+  }
+  return { state: state == null ? null : copy(state), dimension: meta?.dimension ?? null, records };
 }
 
 /**
@@ -455,6 +483,10 @@ export async function createIndexedDBSemanticStore({ indexedDB = globalThis.inde
         const req = tx.objectStore('records').get([namespace, id]);
         req.onsuccess = () => { results[i] = req.result; };
       });
+    }),
+    countRecords: namespace => transaction(['records'], 'readonly', (tx, done) => {
+      const req = tx.objectStore('records').index('namespace').count(namespace);
+      req.onsuccess = () => done(req.result);
     }),
     commit: (namespace, { state, dimension, records }) => transaction(['records', 'states', 'meta'], 'readwrite', tx => {
       const objectStore = tx.objectStore('records');

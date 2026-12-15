@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runSemanticIndex, listSemanticIndex, getSemanticIndexState, deleteSemanticIndex,
   createIndexedDBSemanticStore, withSemanticIndexLock, semanticProgressLine, semanticSearchLine,
-  semanticFreshness } from '../src/semantic-index.js';
+  semanticFreshness, semanticInventoryLine } from '../src/semantic-index.js';
 
 const baseUrl = 'https://api.example.com/v1';
 const model = 'embedding-v1';
@@ -62,6 +62,12 @@ function memoryStore() {
       check('deleteNamespace');
       states.delete(ns); metas.delete(ns);
       for (const [key, value] of records) if (value.namespace === ns) records.delete(key);
+    },
+    async countRecords(ns) {
+      check('countRecords');
+      let count = 0;
+      for (const value of records.values()) if (value.namespace === ns) count += 1;
+      return count;
     },
   };
 }
@@ -179,6 +185,42 @@ test('incremental scan skips unchanged records, updates title, URL and summary i
   calls.length = 0;
   const again = await runSemanticIndex(buildOptions(store, edited, { embedBatch }));
   assert.equal(again.indexed, 0); assert.equal(again.skipped, 40); assert.equal(calls.length, 0);
+});
+
+test('inventory names stored rows and does not invent a count', () => {
+  const known = semanticInventoryLine({ language: 'zh', stored: 4, dimension: 2 });
+  assert.match(known, /实际保存 4 条/);
+  assert.match(known, /每条 2 个数/);
+  assert.match(known, /不含你写的笔记/);
+  assert.match(known, /移动书签不会让这条向量失效/);
+  assert.equal(known.includes('进度里记了'), false);
+  const missing = semanticInventoryLine({ language: 'en', stored: null, dimension: null });
+  assert.match(missing, /cannot count/);
+  assert.equal(/\d+ saved rows/.test(missing), false);
+});
+
+test('a changed note is outside the fingerprint, a changed summary is not', async () => {
+  const store = memoryStore(), items = makeItems(1);
+  await runSemanticIndex(buildOptions(store, items));
+  const noted = clone(items);
+  noted[0].note = 'a note the person wrote';
+  assert.equal((await collect({ store, bookmarks: noted })).length, 1);
+  const summarized = clone(items);
+  summarized[0].summary = 'rewritten summary';
+  assert.equal((await collect({ store, bookmarks: summarized })).length, 0);
+});
+
+test('a moved bookmark still matches and a removed id stays stored until that namespace is deleted', async () => {
+  const store = memoryStore(), items = makeItems(3);
+  const state = await runSemanticIndex(buildOptions(store, items));
+  assert.equal(state.indexed, 3);
+  assert.equal((await getSemanticIndexState({ store, baseUrl, model })).records, 3);
+  assert.equal((await collect({ store, bookmarks: clone(items) })).length, 3);
+  const removed = items.slice(1);
+  const again = await runSemanticIndex(buildOptions(store, removed));
+  assert.equal(again.skipped, 2);
+  assert.equal((await collect({ store, bookmarks: removed })).length, 2);
+  assert.equal((await getSemanticIndexState({ store, baseUrl, model })).records, 3);
 });
 
 test('fingerprint includes untruncated bookmark fields', async () => {

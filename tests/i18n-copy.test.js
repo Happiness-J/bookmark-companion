@@ -69,7 +69,11 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.equal(shown('en', 'newOnly'), 'Added since access');
   assert.equal(shown('zh', 'newOnly'), '授权后新添加');
   assert.match(shown('en', 'semanticPrivacy'), /nothing is sent/i);
+  assert.match(shown('en', 'semanticPrivacy'), /not notes you wrote/);
+  assert.match(shown('en', 'semanticPrivacy'), /Another model keeps its own index/);
   assert.match(shown('zh', 'semanticPrivacy'), /不会发送任何内容/);
+  assert.match(shown('zh', 'semanticPrivacy'), /不发送你写的笔记/);
+  assert.match(shown('zh', 'semanticPrivacy'), /原来的索引还在/);
   assert.match(shown('en', 'recentHint'), /not the same as sorting/);
   assert.equal(shown('zh', 'folder'), '文件夹');
   assert.equal(shown('en', 'folder'), 'Folder');
