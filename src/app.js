@@ -107,7 +107,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {};
 let bookmarkTree = [];
 let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
-let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
@@ -258,16 +258,28 @@ function updateScopeOptions() {
   if ([...protectedSelect.options].some(option => option.value === protectedId)) protectedSelect.value = protectedId;
   renderProtection();
 }
+function scopeFromLoadedTree(id) {
+  if (!id || id === 'all') return { bookmarks: allBookmarks, folders: allFolders };
+  if (!folderMap.has(id)) return { bookmarks: [], folders: [] };
+  const folderIds = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const folder of allFolders) {
+      if (folderIds.has(folder.id) || !folderIds.has(folder.parentId)) continue;
+      folderIds.add(folder.id);
+      grew = true;
+    }
+  }
+  return {
+    bookmarks: allBookmarks.filter(item => folderIds.has(item.parentId)),
+    folders: allFolders.filter(item => folderIds.has(item.id)),
+  };
+}
 async function updateScope({reset = true} = {}) {
   const id = $('#scope-select').value, generation = ++scopeGeneration;
-  let bookmarks = allBookmarks, folders = allFolders;
-  if (id !== 'all') {
-    try {
-      const subtree = flattenBookmarks(await chrome.bookmarks.getSubTree(id));
-      const ids = new Set(subtree.bookmarks.map(item => item.id)), folderIds = new Set(subtree.folders.map(item => item.id));
-      bookmarks = allBookmarks.filter(item => ids.has(item.id)); folders = allFolders.filter(item => folderIds.has(item.id));
-    } catch { bookmarks = []; folders = []; }
-  }
+  const scoped = scopeFromLoadedTree(id);
+  let bookmarks = scoped.bookmarks, folders = scoped.folders;
   if (generation !== scopeGeneration || id !== $('#scope-select').value) return;
   scopedBookmarks = bookmarks; scopedFolders = folders;
   if (reset) { displayLimit = 50; folderLimit = 50; organizeLimit = 100; emptyFolderLimit = 50; inboxLimit = 100; duplicateLimit = 100; historyLimit = 100; batchSelection.clear(); suggestionSources.clear(); batchMoveResult = null; inboxSelection.clear(); selectedDestinations.clear(); }
@@ -377,7 +389,9 @@ async function refresh({ reportImport = false } = {}) {
   newBookmarkIds = bookmarksAddedSince(allBookmarks, data.newBookmarksSince).map(item => item.id);
   newBookmarkSet = new Set(newBookmarkIds);
   folderIndex = buildFolderIndex(allBookmarks, allFolders); folderMap = new Map(allFolders.map(folder => [folder.id,folder]));
-  updateScopeOptions(); renderProfiles(); renderLocalModelPresets(); await updateScope({reset:false});
+  updateScopeOptions();
+  ({ bookmarks: scopedBookmarks, folders: scopedFolders } = scopeFromLoadedTree($('#scope-select').value));
+  renderProfiles(); renderLocalModelPresets(); await updateScope({reset:false});
   const reminderWasOn = searchEnabled;
   await syncSearchReminder();
   if (reminderWasOn && !searchReminderActive && Date.now() - toastShownAt > 4000) toast(t('searchNeedsRestart'));
@@ -473,15 +487,34 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   }
   finally { store?.close(); }
 }
+function bookmarkImportCopy(change, marked) {
+  const review = change.added === 0
+    ? (language === 'zh'
+      ? '这次没有新增，待处理里不标成新书签。「授权后新添加」里也看不到。'
+      : 'Nothing was added, so Review does not mark anything New. Added since access does not show one either.')
+    : (language === 'zh'
+      ? (marked
+        ? `待处理里这 ${marked} 条标成新书签。勾选「授权后新添加」也能看到。`
+        : '这些书签的添加时间早于这次允许访问，待处理里不标成新书签。「授权后新添加」里也看不到。')
+      : (marked
+        ? `${marked === 1 ? 'That bookmark is marked New in Review' : `Those ${marked} are marked New in Review`}. Added since access shows them too.`
+        : 'Their dates are before this access, so Review does not mark them New. Added since access does not show them either.'));
+  return language === 'zh'
+    ? `导入结束。新增 ${change.added} 条，现在一共 ${change.total} 条。${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}`
+    : `Import finished. ${change.added} added. The library now has ${change.total}. ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review}`;
+}
 function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
+  const previous = beforeBookmarks || [];
+  const next = nextBookmarks || [];
   const change = describeBookmarkImport(
-    { bookmarks: beforeBookmarks || [], folders: beforeFolders || [] },
-    { bookmarks: nextBookmarks || [], folders: nextFolders || [] },
+    { bookmarks: previous, folders: beforeFolders || [] },
+    { bookmarks: next, folders: nextFolders || [] },
   );
-  const line = language === 'zh'
-    ? `导入结束。新增 ${change.added} 条，现在一共 ${change.total} 条。${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。`
-    : `Import finished. ${change.added} added. The library now has ${change.total}. ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library.`;
+  const addedIds = next.filter(item => !previous.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
+  importNotice = { change, addedIds };
+  const line = bookmarkImportCopy(change, addedIds.filter(id => newBookmarkSet.has(id)).length);
   toast(line);
+  if (view === 'library') renderLibrary();
 }
 function analysisFailureReason(code) {
   const zh = language === 'zh';
@@ -995,6 +1028,16 @@ function renderLibrary() {
   const listed = Math.min(list.length, displayLimit);
   $('#library-count').textContent = libraryCountText(list.length, countTotal, countExtra, listed);
   const container = $('#library-list');
+  let importLine = container.parentElement?.querySelector('#import-notice');
+  if (importNotice && !query) {
+    if (!importLine) {
+      importLine = el('p', 'small');
+      importLine.id = 'import-notice';
+      container.before(importLine);
+    }
+    const stillThere = (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length;
+    importLine.textContent = bookmarkImportCopy(importNotice.change, stillThere);
+  } else importLine?.remove();
   if (!list.length && !matchedFolders.length) {
     if (query) {
       container.replaceChildren();

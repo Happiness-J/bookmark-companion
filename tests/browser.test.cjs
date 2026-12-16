@@ -2419,8 +2419,8 @@ test('an import says what was added, what already existed, and that it cannot be
     await page.evaluate(() => {
       const bar = window.testTree[0].children[0];
       bar.children.push({ id: '8', title: 'Recipes', parentId: '1', index: 1, children: [
-        { id: 'b', title: 'Tomato soup', url: 'https://example.com/p18/tomato#again', parentId: '8', index: 0 },
-        { id: 'c', title: 'New dish', url: 'https://example.com/p18/new', parentId: '8', index: 1 },
+        { id: 'b', title: 'Tomato soup', url: 'https://example.com/p18/tomato#again', parentId: '8', index: 0, dateAdded: Date.now() },
+        { id: 'c', title: 'New dish', url: 'https://example.com/p18/new', parentId: '8', index: 1, dateAdded: Date.now() },
       ] });
       window.emitBookmark('imported');
     });
@@ -2432,13 +2432,42 @@ test('an import says what was added, what already existed, and that it cannot be
     assert.match(notice, /Nothing was merged or skipped/);
     assert.match(notice, /1 folder name now sits/);
     assert.match(notice, /cannot be undone here/);
+    assert.match(notice, /marked New in Review/);
+    assert.match(await page.locator('#import-notice').innerText(), /2 added/);
+    assert.match(await page.locator('#import-notice').innerText(), /marked New in Review/);
     assert.match(await page.locator('#library-count').innerText(), /3/);
+    await page.locator('#new-only').uncheck();
+    await page.locator('#scope-select').selectOption('8');
+    await page.locator('#library-list').getByText('New dish', { exact: true }).waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-title').count(), 2);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('New dish'));
+    assert.equal(await page.locator('#library-list .bookmark-title').count(), 2);
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-filter-new').check();
+    await page.locator('#inbox-list').getByText('New dish', { exact: true }).waitFor();
+    const importedRow = page.locator('#inbox-list .bookmark-row', { hasText: 'New dish' });
+    assert.match(await importedRow.innerText(), /New/);
+    assert.match(await importedRow.innerText(), /Recipes/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').uncheck();
+    await page.locator('#search-input').fill('soup');
+    await page.waitForFunction(() => !document.querySelector('#import-notice'));
+    await page.locator('#search-input').fill('');
+    await page.locator('#import-notice').waitFor();
+    await page.locator('#refresh-button').click();
+    await page.locator('#import-notice').waitFor();
+    assert.match(await page.locator('#import-notice').innerText(), /The library now has 3/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('导入结束'));
+    assert.match(await page.locator('#import-notice').innerText(), /新增 2 条/);
+    assert.match(await page.locator('#import-notice').innerText(), /标成新书签/);
     await page.evaluate(() => {
       const bar = window.testTree[0].children[0];
       bar.children.push({ id: '10', title: 'Recipes', parentId: '1', index: 2, children: [
-        { id: 'd', title: 'Another soup', url: 'https://example.com/p18/another', parentId: '10', index: 0 },
+        { id: 'd', title: 'Another soup', url: 'https://example.com/p18/another', parentId: '10', index: 0, dateAdded: Date.now() },
       ] });
       window.emitBookmark('imported');
     });
@@ -2449,6 +2478,58 @@ test('an import says what was added, what already existed, and that it cannot be
     assert.match(zhNotice, /没有合并，也没有跳过|没有和原来重复的网址/);
     assert.match(zhNotice, /这是追加/);
     assert.match(zhNotice, /这里不能撤销/);
+    assert.match(zhNotice, /标成新书签/);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children = [];
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('新增 0 条'));
+    const emptyNotice = await page.locator('#import-notice').innerText();
+    assert.match(emptyNotice, /现在一共 0 条/);
+    assert.match(emptyNotice, /没有和原来重复的网址/);
+    assert.match(emptyNotice, /同名目录没有并排留下/);
+    assert.match(emptyNotice, /这次没有新增/);
+    assert.match(emptyNotice, /不标成新书签/);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({
+        id: '20', title: 'Shelf', parentId: '1', index: 0, children: [
+          { id: 'inner', title: 'Inner', parentId: '20', index: 0, children: [
+            { id: 'kept', title: 'Kept page', url: 'https://example.test/kept', parentId: 'inner', index: 0, dateAdded: Date.now() },
+          ] },
+        ],
+      });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('现在一共 1 条'));
+    assert.match(await page.locator('#import-notice').innerText(), /新增 1 条/);
+    assert.match(await page.locator('#import-notice').innerText(), /标成新书签/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').uncheck();
+    await page.locator('#scope-select').selectOption('20');
+    await page.locator('#library-list').getByText('Kept page', { exact: true }).waitFor();
+    assert.match(await page.locator('#library-list').innerText(), /Shelf \/ Inner/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#inbox-filter-new').check();
+    await page.locator('[data-view="inbox"]').click();
+    const keptRow = page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' });
+    await keptRow.waitFor();
+    assert.match(await keptRow.innerText(), /New|新书签/);
+    assert.match(await keptRow.innerText(), /Shelf/);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: 'old-page', title: 'Older page', url: 'https://example.test/older', parentId: '1', index: bar.children.length, dateAdded: 1 });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('现在一共 2 条'));
+    const older = await page.locator('#toast').innerText();
+    assert.match(older, /新增 1 条/);
+    assert.match(older, /不标成新书签/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').check();
+    assert.equal(await page.locator('#library-list').getByText('Older page', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#library-list').getByText('Kept page', { exact: true }).count(), 1);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
