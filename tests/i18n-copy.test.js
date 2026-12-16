@@ -242,7 +242,11 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.en.healthRetry, 'Try this one again');
   assert.equal(strings.zh.healthRemove, '删除书签');
   assert.match(strings.en.healthRemoveBody, /never deletes/);
+  assert.match(strings.en.healthRemoveBody, /deleted or moved/);
   assert.match(strings.zh.healthRemoveBody, /不会删除书签/);
+  assert.match(strings.zh.healthRemoveBody, /删掉或移走/);
+  assert.match(strings.en.healthRetryWorking, /other results stay/);
+  assert.match(strings.zh.healthRetryWorking, /其余结果留着/);
   assert.match(strings.zh.healthPrivacyText, /单独标成跳转/);
   assert.match(strings.en.healthPrivacyText, /labeled as a redirect/);
   assert.equal(strings.zh.healthPrivacyText.includes('标成待复查。发生跳转'), true);

@@ -2732,7 +2732,7 @@ test('damaged storage degrades in place and a large library counts what is liste
       const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
       const content = readFileSync(path);
       res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
-    } catch { res.writeHead(404).end(); }
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
@@ -3724,5 +3724,169 @@ test('access baseline counts only bookmarks added after it', { skip: (!playwrigh
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('link check labels outcomes and restores only the removed result', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const filePath = resolve(root, `.${pathname}`);
+    if (!filePath.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(filePath)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(filePath));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const children = [
+      { id:'ok', title:'Reachable page', url:'https://ok.example.com/page', parentId:'1', index:0 },
+      { id:'gone', title:'Missing page', url:'https://missing.example.com/gone', parentId:'1', index:1 },
+      { id:'hop', title:'Redirect page', url:'https://hop.example.com/next', parentId:'1', index:2 },
+      { id:'slow', title:'Slow page', url:'https://slow.example.com/page', parentId:'1', index:3 },
+      { id:'cert', title:'Certificate page', url:'https://cert.example.com/page', parentId:'1', index:4 },
+      { id:'file', title:'Other protocol', url:'https://file.example.com/page', parentId:'1', index:5 },
+      { id:'local', title:'Local page', url:'http://127.0.0.1/local', parentId:'1', index:6 }
+    ];
+    await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children }] }]);
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.includes('slow.example.com')) return new Promise(() => {});
+        if (href.includes('ok.example.com')) return new Response('', { status: 200 });
+        if (href.includes('missing.example.com')) return new Response('', { status: 404 });
+        if (href.includes('hop.example.com')) return new Response('', { status: 302 });
+        if (href.includes('cert.example.com')) return Promise.reject(Object.assign(new TypeError('net::ERR_CERT_AUTHORITY_INVALID'), { name: 'TypeError' }));
+        if (href.includes('file.example.com')) return Promise.reject(new TypeError('unsupported protocol'));
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        return new Response('', { status: 404 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name:'继续检查' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('检查结束'));
+    const finished = await page.locator('#check-progress').innerText();
+    assert.match(finished, /看过 6 条/);
+    assert.match(finished, /跳过 1 条/);
+    assert.match(finished, /没有删除书签/);
+    const all = await page.locator('#health-list').innerText();
+    assert.match(all, /网站有回应/);
+    assert.match(all, /没有这个页面/);
+    assert.match(all, /发生了跳转/);
+    assert.match(all, /等了太久/);
+    assert.match(all, /证书没通过/);
+    assert.match(all, /协议这里不支持/);
+    assert.match(all, /不是公开网页/);
+    assert.match(all, /显示 7 \/ 共 7 条结果/);
+    await page.getByRole('button', { name:'打不开' }).click();
+    const failed = await page.locator('#health-list').innerText();
+    assert.match(failed, /显示 4 \/ 共 7 条结果/);
+    assert.match(failed, /Missing page/);
+    assert.match(failed, /Certificate page/);
+    assert.doesNotMatch(failed, /Reachable page/);
+    assert.doesNotMatch(failed, /Redirect page/);
+    await page.getByRole('button', { name:'发生了跳转' }).click();
+    const redirected = await page.locator('#health-list').innerText();
+    assert.match(redirected, /显示 1 \/ 共 7 条结果/);
+    assert.match(redirected, /Redirect page/);
+    assert.doesNotMatch(redirected, /删除书签\n/);
+    await page.getByRole('button', { name:'打不开' }).click();
+    const missing = page.locator('#health-list .bookmark-row', { hasText: 'Missing page' });
+    await missing.getByRole('button', { name:'删除书签' }).click();
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /已经被删掉或移走/);
+    await page.locator('#action-confirm').getByRole('button', { name:'暂时不用' }).click();
+    await missing.getByRole('button', { name:'删除书签' }).click();
+    await page.locator('#action-confirm').waitFor();
+    await page.evaluate(() => {
+      const real = window.chrome.bookmarks.get;
+      window.chrome.bookmarks.get = async (id) => {
+        if (id === 'gone') {
+          window.chrome.bookmarks.get = real;
+          return [null];
+        }
+        return real(id);
+      };
+    });
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('移走'));
+    assert.match(await page.locator('#health-list').innerText(), /Certificate page/);
+    await page.evaluate(() => {
+      const node = window.testTree[0].children[0];
+      const gone = node.children.find(item => item.id === 'gone');
+      gone.parentId = '1';
+    });
+    await missing.getByRole('button', { name:'删除书签' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除'));
+    assert.doesNotMatch(await page.locator('#health-list').innerText(), /Missing page/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('.bookmark-row.just-confirmed').getByRole('button', { name:'恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复'));
+    const restored = await page.evaluate(() => JSON.stringify(window.testTree).includes('missing.example.com'));
+    assert.equal(restored, true);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#health-list').getByRole('button', { name:'全部结果' }).click();
+    const slow = page.locator('#health-list .bookmark-row', { hasText: 'Slow page' });
+    await page.evaluate(() => {
+      const real = window.chrome.bookmarks.getTree;
+      let moved = false;
+      window.chrome.bookmarks.getTree = async () => {
+        if (!moved) {
+          moved = true;
+          const node = window.testTree[0].children[0];
+          const slow = node.children.find(item => item.id === 'slow');
+          if (slow) slow.parentId = 'elsewhere';
+        }
+        return real();
+      };
+    });
+    await slow.getByRole('button', { name:'再查这一条' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('没有再查'));
+    const movedAway = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('slow.example.com')).length);
+    assert.equal(movedAway, 1);
+    await page.evaluate(() => {
+      const node = window.testTree[0].children[0];
+      const slow = node.children.find(item => item.id === 'slow');
+      slow.parentId = '1';
+      const original = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        if (href.includes('slow.example.com')) {
+          window.testRequests.push({ url: href });
+          return new Response('', { status: 200 });
+        }
+        return original(url, options);
+      };
+    });
+    await slow.getByRole('button', { name:'再查这一条' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('只再查了这一条'));
+    const again = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('slow.example.com')).length);
+    const others = await page.evaluate(() => window.testRequests.filter(item => !String(item.url).includes('slow.example.com') && !String(item.url).startsWith('http://127.0.0.1')).length);
+    assert.equal(again, 2);
+    assert.equal(others, 5);
+    assert.match(await page.locator('#health-list').innerText(), /可达/);
+    assert.match(await page.locator('#health-list').innerText(), /Other protocol/);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
   }
 });

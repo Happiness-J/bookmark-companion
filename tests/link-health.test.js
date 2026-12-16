@@ -520,3 +520,25 @@ test('a redirect says it redirected instead of looking uncertain', () => {
   assert.match(plain.why, /没有跟着走/);
   assert.equal(describeHealthCheck({ status: 'uncertain' }, 'zh').label, '待复查');
 });
+
+test('a certificate or unsupported protocol is unreachable, not a missing page', async t => {
+  setGlobal(t, 'location', extensionLocation);
+  setGlobal(t, 'chrome', extensionChrome);
+  setGlobal(t, 'fetch', () => Promise.reject(Object.assign(new Error('net::ERR_CERT_AUTHORITY_INVALID'), { name: 'TypeError' })));
+  const certificate = await checkLink({ url: 'https://example.com/cert' });
+  assert.equal(certificate.status, 'unreachable');
+  assert.equal(certificate.reason, 'certificate');
+  setGlobal(t, 'fetch', () => Promise.reject(new Error('unsupported protocol')));
+  const protocol = await checkLink({ url: 'https://example.com/proto' });
+  assert.equal(protocol.status, 'unreachable');
+  assert.equal(protocol.reason, 'protocol');
+  for (const language of ['zh', 'en']) {
+    const certCopy = describeHealthCheck(certificate, language);
+    const protocolCopy = describeHealthCheck(protocol, language);
+    assert.equal(certCopy.label, language === 'zh' ? '打不开' : 'Did not open');
+    assert.match(certCopy.why, language === 'zh' ? /证书没通过/ : /certificate was not accepted/);
+    assert.match(protocolCopy.why, language === 'zh' ? /协议这里不支持/ : /protocol this check does not support/);
+    assert.equal(healthFilterKey(certificate), 'failed');
+    assert.equal(healthFilterKey(protocol), 'failed');
+  }
+});

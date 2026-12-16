@@ -80,6 +80,15 @@ function record(history, observation) {
   };
 }
 
+
+function networkFailureReason(error) {
+  const name = String(error?.name || '');
+  const message = String(error?.message || error || '');
+  if (/cert|ssl|tls|ERR_CERT/i.test(`${name} ${message}`)) return 'certificate';
+  if (/protocol|ERR_UNKNOWN_URL_SCHEME|ERR_INVALID_URL|unsupported protocol/i.test(message)) return 'protocol';
+  return 'network';
+}
+
 function skipped(history, reason) {
   return { status: 'skipped', reason, checkedAt: Date.now(), ...history };
 }
@@ -118,12 +127,12 @@ export async function checkLink(bookmark, { signal, history } = {}) {
     if (signal?.aborted) return skipped(previous, 'aborted');
     if (timedOut) return record(previous, { status: 'unreachable', reason: 'timeout' });
     return record(previous, classify(response));
-  } catch {
+  } catch (error) {
     if (signal?.aborted) return skipped(previous, 'aborted');
     if (timedOut) return record(previous, { status: 'unreachable', reason: 'timeout' });
     // Host permission is granted before a check, so a rejected fetch is a
     // connection failure rather than a hidden CORS response. The bookmark stays.
-    return record(previous, { status: 'unreachable', reason: 'network' });
+    return record(previous, { status: 'unreachable', reason: networkFailureReason(error) });
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
@@ -214,13 +223,16 @@ export function describeHealthCheck(check, language = 'en') {
   }
   if (state === 'unreachable') {
     const timeout = check?.reason === 'timeout';
-    return {
-      tone: 'error',
-      label: zh ? '打不开' : 'Did not open',
-      why: timeout
-        ? (zh ? '等了太久，没有回应。这只是提示，不会删除书签。可以再试一次。' : 'It took too long to answer. This is only a hint. Nothing is deleted. You can try this one again.')
-        : (zh ? '这次连不上。这只是提示，不会删除书签。可以再试一次。' : 'It could not be reached this time. This is only a hint. Nothing is deleted. You can try this one again.')
-    };
+    const certificate = check?.reason === 'certificate';
+    const protocol = check?.reason === 'protocol';
+    const why = timeout
+      ? (zh ? '等了太久，没有回应。这只是提示，不会删除书签。可以再试一次。' : 'It took too long to answer. This is only a hint. Nothing is deleted. You can try this one again.')
+      : certificate
+        ? (zh ? '证书没通过，所以没有打开。这只是提示，不会删除书签。可以再试一次。' : 'The certificate was not accepted, so it did not open. This is only a hint. Nothing is deleted. You can try this one again.')
+        : protocol
+          ? (zh ? '这个地址的协议这里不支持，所以没有打开。这只是提示，不会删除书签。' : 'This address uses a protocol this check does not support, so it did not open. This is only a hint. Nothing is deleted.')
+          : (zh ? '这次连不上。这只是提示，不会删除书签。可以再试一次。' : 'It could not be reached this time. This is only a hint. Nothing is deleted. You can try this one again.');
+    return { tone: 'error', label: zh ? '打不开' : 'Did not open', why };
   }
   if (state === 'auth') return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '这个页面要登录，自动检查看不出来。书签还在。' : 'This page asks you to sign in, so an automatic check cannot tell. The bookmark stays.' };
   if (state === 'blocked') return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '网站拦住了这次检查，不代表页面没了。书签还在。' : 'The site blocked this check. That does not mean the page is gone. The bookmark stays.' };
