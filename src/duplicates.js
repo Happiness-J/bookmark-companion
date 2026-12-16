@@ -1,7 +1,7 @@
 import { normalizeUrl } from './core.js';
 
 // Preserve the raw spelling and order of all non-tracking query parameters.
-function withoutTrackingParameters(normalized) {
+export function withoutTrackingParameters(normalized) {
   const queryStart = normalized.indexOf('?');
   if (queryStart === -1) return normalized;
 

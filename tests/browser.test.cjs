@@ -878,7 +878,8 @@ test('duplicates explain why they match and activity says if undo is possible', 
     await page.getByText('Possible duplicate', {exact:false}).first().waitFor();
     const dup = await page.locator('#duplicates-list').textContent();
     assert.match(dup, /Possible duplicate · 2/);
-    assert.match(dup, /tracking tags/);
+    assert.match(dup, /utm_ tags/);
+    assert.match(dup, /trailing slash/);
     assert.match(dup, /Nothing is merged/);
     assert.match(dup, /Nothing is removed until you confirm/);
     assert.match(dup, /Showing 1 of 1 groups/);
@@ -892,6 +893,9 @@ test('duplicates explain why they match and activity says if undo is possible', 
     assert.match(confirmText, /Keep/);
     assert.match(confirmText, /Remove/);
     assert.match(confirmText, /Notes/);
+    assert.match(confirmText, /1 bookmark stays/);
+    assert.match(confirmText, /1 bookmark would be removed/);
+    assert.match(confirmText, /https:\/\/example\.com\/docs/);
     await confirm.getByRole('button', { name: 'Not now' }).click();
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.map(item => item.id).join(',')), 'a,b');
     await group.getByRole('button', { name: 'Remove the other 1' }).click();
@@ -2017,6 +2021,111 @@ test('large duplicate lists say what is hidden and undo the newest removal first
     assert.match(finished, /Quote "keep"/);
     assert.equal(finished.includes('Nothing confirmed yet'), false);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('duplicate near-matches name the difference and a moved bookmark stops the group', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'same-a', title:'Alpha title', url:'https://dup.example/page#one', parentId:'1', index:0 },
+      { id:'same-b', title:'Beta title', url:'https://dup.example/page#two', parentId:'1', index:1 },
+      { id:'slash', title:'Slash title', url:'https://dup.example/page/', parentId:'1', index:2 },
+      { id:'query', title:'Query title', url:'https://dup.example/page?ref=1', parentId:'1', index:3 },
+      { id:'case-mark', title:'Case title', url:'https://dup.example/Page', parentId:'1', index:4 },
+      { id:'track', title:'Tracked title', url:'https://dup.example/page?utm_source=mail', parentId:'1', index:5 },
+      { id:'http-mark', title:'Http title', url:'http://dup.example/page', parentId:'1', index:6 },
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'other-folder', title:'Same words', url:'https://dup.example/page', parentId:'shelf', index:0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 2 of 2 groups/);
+    assert.match(list, /Exact duplicate · 3/);
+    assert.match(list, /Possible duplicate · 4/);
+    assert.match(list, /Capital letters in the site name still match/);
+    assert.match(list, /Only the part after # is ignored/);
+    assert.match(list, /trailing slash/);
+    assert.match(list, /different order/);
+    assert.equal(list.includes('Slash title'), false);
+    assert.equal(list.includes('Query title'), false);
+    assert.equal(list.includes('Case title'), false);
+    assert.equal(list.includes('Http title'), false);
+    const exact = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    assert.match(await exact.innerText(), /Alpha title/);
+    assert.match(await exact.innerText(), /Beta title/);
+    assert.match(await exact.innerText(), /Same words/);
+    assert.match(await exact.innerText(), /Shelf/);
+    await exact.getByRole('radio', { name: 'Keep this one' }).nth(2).check();
+    await exact.getByRole('button', { name: 'Remove the other 2' }).click();
+    const dialog = page.locator('#action-confirm');
+    const confirm = await dialog.innerText();
+    assert.match(confirm, /Same words/);
+    assert.match(confirm, /https:\/\/dup\.example\/page/);
+    assert.match(confirm, /Alpha title/);
+    assert.match(confirm, /Beta title/);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    assert.match(await page.locator('#toast').innerText(), /Nothing was changed/);
+    await page.evaluate(() => window.chrome.bookmarks.move('same-b', { parentId: 'shelf' }));
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.querySelector('#duplicates-list')?.innerText.includes('Bookmarks bar / Shelf') && document.querySelector('#duplicates-list')?.innerText.includes('Beta title'));
+    const movedExact = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    await movedExact.locator('.bookmark-row', { hasText: 'Beta title' }).getByRole('radio', { name: 'Keep this one' }).check();
+    await movedExact.getByRole('button', { name: 'Remove the other 2' }).click();
+    const movedConfirm = await page.locator('#action-confirm').innerText();
+    assert.match(movedConfirm, /Bookmarks bar \/ Shelf/);
+    assert.match(movedConfirm, /Beta title/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 2'));
+    assert.equal(await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      return shelf.children.some(item => item.id === 'same-b')
+        && shelf.children.every(item => item.id !== 'other-folder')
+        && window.testTree[0].children[0].children.every(item => item.id !== 'same-a');
+    }), true);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).first().click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Alpha title/);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /显示 2 \/ 2 组/);
+    assert.match(zh, /完全重复 · 2/);
+    assert.match(zh, /可能重复 · 3/);
+    assert.match(zh, /网站名的大小写仍算一样/);
+    assert.match(zh, /只差 # 后面/);
+    assert.match(zh, /尾斜杠/);
+    assert.match(zh, /参数顺序/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -3888,5 +3997,126 @@ test('link check labels outcomes and restores only the removed result', { skip: 
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('duplicate groups name the keep choice, notes, tags and a protected bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'shelf', title:'甲层', parentId:'1', children:[
+        { id:'keep', title:'留下甲', url:'https://dup.example/item#one', parentId:'shelf', index:0 },
+        { id:'note', title:'笔记乙', url:'https://dup.example/item#two', parentId:'shelf', index:1 },
+        { id:'plain', title:'普通丙', url:'https://dup.example/item?utm_source=mail', parentId:'shelf', index:2 }
+      ]},
+      { id:'drawer', title:'乙层', parentId:'1', children:[
+        { id:'locked', title:'受保护丁', url:'https://dup.example/locked', parentId:'drawer', index:0 },
+        { id:'open', title:'可动戊', url:'https://dup.example/locked#rest', parentId:'drawer', index:1 }
+      ]},
+      { id:'other', title:'丙层', parentId:'1', children:[] }
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        keep: { note: '手写笔记', tags: ['枫叶'] },
+        note: { note: '另一篇笔记' },
+        plain: { tags: ['松树'] }
+      };
+      window.testData.protectionRules = { drawer: { protect: true } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /显示 3 \/ 3 组/);
+    assert.match(list, /完全重复 · 2/);
+    assert.match(list, /可能重复 · 3/);
+    const exact = page.locator('.duplicate-group').filter({ hasText: '完全重复' }).first();
+    assert.equal(await exact.getByRole('radio').first().isChecked(), true);
+    await exact.getByRole('radio', { name: '留下这条' }).nth(1).check();
+    await exact.getByRole('button', { name: '删掉其余 1 条' }).click();
+    let dialog = page.locator('#action-confirm');
+    let confirm = await dialog.innerText();
+    assert.match(confirm, /留下 1 条，删掉 1 条/);
+    assert.match(confirm, /笔记乙/);
+    assert.match(confirm, /有笔记/);
+    assert.match(confirm, /留下甲/);
+    assert.match(confirm, /有笔记/);
+    assert.match(confirm, /有标签：枫叶/);
+    assert.match(confirm, /带着笔记/);
+    assert.match(confirm, /带着标签/);
+    assert.match(confirm, /有标签：枫叶/);
+    await dialog.getByRole('button', { name: '暂时不用' }).click();
+    assert.match(await page.locator('#toast').innerText(), /没有进行任何修改/);
+    await exact.getByRole('radio', { name: '留下这条' }).first().check();
+    await exact.getByRole('button', { name: '删掉其余 1 条' }).click();
+    dialog = page.locator('#action-confirm');
+    confirm = await dialog.innerText();
+    assert.match(confirm, /留下甲/);
+    assert.match(confirm, /笔记乙/);
+    assert.match(confirm, /有笔记/);
+    assert.match(confirm, /带着笔记/);
+    assert.match(confirm, /不会删掉这篇笔记/);
+    await dialog.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 1 条'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.keep.note), '手写笔记');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复'));
+    assert.equal(await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const restored = Object.entries(window.testData.metadata).find(([, value]) => value.note === '另一篇笔记');
+      return shelf.children.some(item => item.title === '笔记乙') && Boolean(restored);
+    }), true);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    await page.evaluate(async () => { await window.chrome.bookmarks.move('plain', { parentId: 'other' }); });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.querySelector('#duplicates-list')?.innerText.includes('书签栏 / 丙层'));
+    const afterMove = await page.locator('#duplicates-list').innerText();
+    assert.match(afterMove, /可能重复 · 3/);
+    assert.match(afterMove, /普通丙/);
+    assert.match(afterMove, /书签栏 \/ 丙层/);
+    assert.match(afterMove, /受保护丁/);
+    assert.match(afterMove, /完全重复 · 2/);
+    const blocked = page.locator('.duplicate-group').filter({ hasText: '受保护丁' });
+    await blocked.getByRole('button', { name: /删掉其余/ }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能动'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.match(await page.locator('#toast').innerText(), /这一组都不删/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('.duplicate-group').first().waitFor();
+    const english = await page.locator('#duplicates-list').innerText();
+    assert.match(english, /Showing 3 of 3 groups/);
+    assert.match(english, /Exact duplicate/);
+    assert.match(english, /Possible duplicate/);
+    const blockedEn = page.locator('.duplicate-group').filter({ hasText: '受保护丁' });
+    await blockedEn.getByRole('button', { name: /Remove the other/ }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be changed'));
+    assert.match(await page.locator('#toast').innerText(), /not removed/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
   }
 });
