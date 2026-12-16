@@ -1062,6 +1062,9 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
+    assert.match(await page.locator('#library-count').textContent(), /closest match/);
+    assert.equal(await page.locator('#library-sort').isDisabled(), true);
     assert.match(await page.locator('#library-list .bookmark-why').first().textContent(), /Matched title/);
     await page.locator('#search-input').fill('tutrl');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();

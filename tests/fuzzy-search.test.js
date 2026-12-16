@@ -217,6 +217,8 @@ test('match reasons name every field that contains one of the words', () => {
   assert.deepEqual(matchReasons('代码', item, metadata.a, 'zh'), ['摘要']);
   assert.deepEqual(matchReasons('github 代码', item, metadata.a, 'en'), ['title', 'address', 'summary']);
   assert.deepEqual(matchReasons('gthb', item, metadata.a, 'en'), []);
+  assert.deepEqual(matchReasons('note', { id:'k', title:'Kept page', url:'https://notes.example/kept', path:'Shelf' }, { note:'pond note' }, 'en'), ['note']);
+  assert.deepEqual(matchReasons('notes.example', { id:'k', title:'Kept page', url:'https://notes.example/kept', path:'Shelf' }, { note:'pond note' }, 'en'), ['address']);
   assert.deepEqual(matchReasons('代码托管', item, metadata.a, 'zh'), ['摘要']);
   assert.deepEqual(matchReasons('dev', item, metadata.a, 'en'), ['tag']);
   assert.deepEqual(matchReasons('做饭', item, metadata.c, 'zh'), ['标签']);

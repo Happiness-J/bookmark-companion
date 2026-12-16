@@ -171,6 +171,12 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
 
   assert.equal(strings.en.libraryListed, 'Listed {listed} of {matched}');
   assert.equal(strings.zh.libraryListed, '已列出 {listed} / 匹配 {matched}');
+  assert.match(strings.en.librarySortPaused, /closest match/);
+  assert.match(strings.en.librarySortPaused, /Clear the search/);
+  assert.match(strings.zh.librarySortPaused, /接近程度/);
+  assert.match(strings.zh.librarySortPaused, /清空搜索/);
+  assert.equal(app.includes('searching: Boolean(query)'), true);
+  assert.equal(app.includes("query ? t('librarySortPaused')"), true);
   assert.equal(strings.en.libraryNarrow.includes('Search or pick a folder'), true);
   assert.equal(strings.zh.libraryNarrow.includes('缩小范围'), true);
   assert.equal(strings.en.libraryRemaining.includes('{remaining}'), true);

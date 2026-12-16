@@ -45,6 +45,32 @@ function atWordBoundary(text, index) {
   return index === 0 || !isWordChar(text[index - 1]);
 }
 
+// A reason names a field only when the word stands on its own. "note" still
+// matches a note, and does not also claim the address just because the host
+// is "notes.example". Search ranking can still use a shorter piece.
+function exactWordScore(needle, text) {
+  const query = normalizeText(needle);
+  const haystack = normalizeText(text);
+  if (!query || !haystack) return null;
+  // Chinese has no spaces between words, so a phrase can sit against the
+  // next character. A Latin word has to end where the letters end.
+  if ([...query].some(char => /\p{Script=Han}/u.test(char))) return exactFieldScore(query, haystack);
+  let from = 0;
+  while (from <= haystack.length) {
+    const exactAt = haystack.indexOf(query, from);
+    if (exactAt === -1) return null;
+    const end = exactAt + query.length;
+    if (atWordBoundary(haystack, exactAt) && (end >= haystack.length || !isWordChar(haystack[end]))) {
+      let score = EXACT_BASE_SCORE + query.length;
+      if (exactAt === 0) score += 100;
+      else score += 50;
+      return score;
+    }
+    from = exactAt + 1;
+  }
+  return null;
+}
+
 // Score of `needle` against one field `text`; null when it does not match.
 // Exact substring: 10000 + start bonuses. Subsequence: 100 + per-character
 // points + consecutive-run and word-boundary bonuses - gap penalties,
@@ -137,7 +163,7 @@ export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en
   const labels = MATCH_LABELS[language] || MATCH_LABELS.en;
   const hits = [];
   for (const field of REASON_FIELDS) {
-    if (tokens.some(token => exactFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
+    if (tokens.some(token => exactWordScore(token, fields[field]) !== null)) hits.push(labels[field]);
   }
   return hits;
 }
