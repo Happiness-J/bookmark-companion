@@ -232,7 +232,62 @@ function syncBookmarkDenial() {
   note.hidden = !bookmarkAccessDenied;
   note.textContent = bookmarkAccessDenied ? t('permissionDeniedNote') : '';
 }
+function editorDrafts() {
+  return [...document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]')].map(editor => {
+    const field = editor.querySelector('textarea, input');
+    const focused = editor.contains(document.activeElement);
+    return {
+      kind: editor.dataset.noteEditor ? 'note' : editor.dataset.tagEditor ? 'tag' : 'summary',
+      id: editor.dataset.noteEditor || editor.dataset.tagEditor || editor.dataset.summaryEditor,
+      value: field?.value ?? '',
+      focused
+    };
+  });
+}
+function restoreEditorDrafts(drafts) {
+  for (const draft of drafts) {
+    const bookmark = allBookmarks.find(item => item.id === draft.id) || scopedBookmarks.find(item => item.id === draft.id);
+    if (!bookmark) continue;
+    if (draft.kind === 'note') openNoteEditor(bookmark);
+    else if (draft.kind === 'tag') openTagEditor(bookmark);
+    else openSummaryEditor(bookmark);
+    const selector = draft.kind === 'note' ? 'data-note-editor' : draft.kind === 'tag' ? 'data-tag-editor' : 'data-summary-editor';
+    const editor = document.querySelector(`[${selector}="${CSS.escape(draft.id)}"]`);
+    const field = editor?.querySelector('textarea, input');
+    if (!field) continue;
+    field.value = draft.value;
+    if (draft.focused) field.focus();
+  }
+}
+function confirmReturnTarget() {
+  const dialog = document.querySelector('.confirm-dialog');
+  if (!dialog) return null;
+  const opener = dialog.returnFocus;
+  if (!opener || opener === document.body || !opener.isConnected) return null;
+  const row = opener.closest?.('[data-bookmark-id]');
+  const buttons = row ? [...row.querySelectorAll('button')].filter(button => button.type !== 'checkbox') : [];
+  return {
+    id: opener.id || '',
+    bookmarkId: row?.dataset.bookmarkId || '',
+    index: buttons.indexOf(opener)
+  };
+}
+function restoreConfirmReturn(target) {
+  const dialog = document.querySelector('.confirm-dialog');
+  if (!dialog || !target) return;
+  let opener = null;
+  if (target.bookmarkId && target.index >= 0) {
+    const panel = document.querySelector(`[data-panel="${view}"]`) || document;
+    const row = panel.querySelector(`[data-bookmark-id="${CSS.escape(target.bookmarkId)}"]`)
+      || document.querySelector(`[data-bookmark-id="${CSS.escape(target.bookmarkId)}"]`);
+    opener = row ? [...row.querySelectorAll('button')].filter(button => button.type !== 'checkbox')[target.index] || null : null;
+  }
+  if (!opener && target.id) opener = document.getElementById(target.id);
+  if (opener) dialog.returnFocus = opener;
+}
 function translate() {
+  const drafts = editorDrafts();
+  const confirmTarget = confirmReturnTarget();
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
   const libraryList = $('#library-list');
   if (libraryList && $('#search-input')?.value.trim()) libraryList.setAttribute('aria-label', language === 'zh' ? '搜索结果' : 'Search results');
@@ -263,6 +318,34 @@ function translate() {
   if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
   const providerLine = currentProviderStatus();
   if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
+  restoreEditorDrafts(drafts);
+  restoreConfirmReturn(confirmTarget);
+  document.querySelectorAll('.confirm-dialog').forEach(dialog => {
+    dialog.querySelectorAll('[data-i18n]').forEach(node => {
+      const text = node.tagName === 'H2' ? t(node.dataset.i18n).trim() : t(node.dataset.i18n);
+      if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
+      else node.textContent = text;
+    });
+    dialog.querySelectorAll('[data-confirm-body]').forEach(node => {
+      let args = null;
+      try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
+      node.textContent = t(node.dataset.confirmBody, args || undefined);
+    });
+  });
+  const healthDialog = $('#health-confirm');
+  if (healthDialog) {
+    const paragraph = healthDialog.querySelector('p');
+    if (paragraph) {
+      const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length;
+      const plan = healthRunPlan(eligible);
+      const limitNote = plan.beyondLimit
+        ? (language === 'zh'
+          ? `符合条件的有 ${eligible} 条。这次只检查前 ${plan.planned} 条，其余 ${plan.beyondLimit} 条不打开。`
+          : `${eligible} are eligible. This pass checks the first ${plan.planned}. The other ${plan.beyondLimit} are not opened.`)
+        : '';
+      paragraph.textContent = `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `\n\n${limitNote}` : ''}`;
+    }
+  }
 }
 function showView(name) {
   view = name;
@@ -1927,7 +2010,7 @@ async function deleteEmptyFolder(folder, button) {
   }
   button.disabled = true;
   operationActive = true;
-  if (!(await confirmAction({ title: t('emptyFolderDeleteTitle'), body: t('emptyFolderDeleteBody'), rows: [{ label: t('titleLabel'), value: liveFolder.title || liveFolder.path }, { label: t('from'), value: liveFolder.path }] }))) {
+  if (!(await confirmAction({ title: t('emptyFolderDeleteTitle'), titleKey: 'emptyFolderDeleteTitle', body: t('emptyFolderDeleteBody'), bodyKey: 'emptyFolderDeleteBody', rows: [{ label: t('titleLabel'), labelKey: 'titleLabel', value: liveFolder.title || liveFolder.path }, { label: t('from'), labelKey: 'from', value: liveFolder.path }] }))) {
     button.disabled = false;
     operationActive = false;
     return toast(t('canceled'));
@@ -2062,7 +2145,7 @@ async function moveBookmark(bookmark, folderId, button) {
     return toast(t('moveTargetMissing'));
   }
   const intoChild = folder.path === bookmark.path || folder.path.startsWith(`${bookmark.path} / `);
-  if (!(await confirmAction({ title: t('confirmMove').trim(), body: intoChild ? t('moveIntoChild') : '', rows: [{ label: t('titleLabel'), value: bookmark.title }, { label: t('from'), value: bookmark.path }, { label: t('to'), value: folder.path }] }))) return toast(t('canceled'));
+  if (!(await confirmAction({ title: t('confirmMove').trim(), titleKey: 'confirmMove', body: intoChild ? t('moveIntoChild') : '', bodyKey: intoChild ? 'moveIntoChild' : '', rows: [{ label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title }, { label: t('from'), labelKey: 'from', value: bookmark.path }, { label: t('to'), labelKey: 'to', value: folder.path }] }))) return toast(t('canceled'));
   if (operationActive) return;
   button.disabled = true; operationActive = true;
   let moveAttempted = false;
@@ -2911,7 +2994,7 @@ async function toggleSearch() {
     await renderPermissionStatus();
     return toast(t('searchDisabled'));
   }
-  const accepted = await confirmAction({ title: t('confirmSearch'), body: t('searchPrivacy') });
+  const accepted = await confirmAction({ title: t('confirmSearch'), titleKey: 'confirmSearch', body: t('searchPrivacy'), bodyKey: 'searchPrivacy' });
   if (!accepted) return;
   const engines = [
     {id:'google',origin:'https://www.google.com/*',match:'https://www.google.com/search*'},
@@ -2936,10 +3019,14 @@ async function toggleSearch() {
 }
 
 
-function trapConfirmFocus(dialog, buttons) {
+function confirmFocusables(dialog) {
+  return [...dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]')]
+    .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
+}
+function trapConfirmFocus(dialog) {
   dialog.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;
-    const focusable = buttons.filter(button => button.isConnected);
+    const focusable = confirmFocusables(dialog);
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -2957,8 +3044,42 @@ function trapConfirmFocus(dialog, buttons) {
     }
   });
 }
+function holdConfirmFocus(dialog) {
+  let ignoreActivation = false;
+  const pullBack = () => {
+    if (!dialog.isConnected) return;
+    if (dialog.contains(document.activeElement)) return;
+    ignoreActivation = true;
+    const [first] = confirmFocusables(dialog);
+    first?.focus();
+  };
+  const keepKeyInside = event => {
+    if (!dialog.isConnected) return;
+    const activating = event.key === 'Enter' || event.key === ' ';
+    if (!activating) return;
+    const active = document.activeElement;
+    if (ignoreActivation && dialog.contains(active) && active?.tagName === 'BUTTON') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      ignoreActivation = false;
+      return;
+    }
+    if (!dialog.contains(active)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      pullBack();
+    }
+  };
+  document.addEventListener('focusin', pullBack);
+  document.addEventListener('keydown', keepKeyInside, true);
+  return () => {
+    document.removeEventListener('focusin', pullBack);
+    document.removeEventListener('keydown', keepKeyInside, true);
+  };
+}
 let confirmInFlight = false;
-function confirmAction({ title, body = '', rows = [] } = {}) {
+function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '', bodyArgs = null } = {}) {
+  const copy = { titleKey, bodyKey, bodyArgs };
 
   const existing = $('#action-confirm');
   if (existing) existing.remove();
@@ -2971,12 +3092,18 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
   const card = el('div', 'confirm-card', '');
   const heading = el('h2', 'confirm-title', title);
   heading.id = 'action-confirm-title';
+  if (copy.titleKey) heading.dataset.i18n = copy.titleKey;
   card.append(heading);
-  if (body) card.append(el('p', 'confirm-body', body));
+  if (body) {
+    const paragraph = el('p', 'confirm-body', body);
+    if (copy.bodyKey) paragraph.dataset.confirmBody = copy.bodyKey;
+    card.append(paragraph);
+  }
   if (rows.length) {
     const list = el('dl', 'confirm-details', '');
     for (const row of rows) {
       const term = el('dt', '', row.label || '');
+      if (row.labelKey) term.dataset.i18n = row.labelKey;
       const value = el('dd', '', row.value || '');
       list.append(term, value);
     }
@@ -2984,15 +3111,19 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
   }
   const actions = el('div', 'button-row', '');
   const cancel = el('button', 'button subtle', t('notNow'));
+  cancel.dataset.i18n = 'notNow';
   const proceed = el('button', 'button primary', t('confirmActionProceed'));
+  proceed.dataset.i18n = 'confirmActionProceed';
   cancel.type = 'button';
   proceed.type = 'button';
   actions.append(cancel, proceed);
   card.append(actions);
   dialog.append(card);
   document.body.append(dialog);
-  trapConfirmFocus(dialog, [cancel, proceed]);
+  trapConfirmFocus(dialog);
+  const releaseConfirmFocus = holdConfirmFocus(dialog);
   const returnFocus = document.activeElement;
+  dialog.returnFocus = returnFocus;
   cancel.focus();
   confirmInFlight = true;
   return new Promise(resolve => {
@@ -3001,9 +3132,11 @@ function confirmAction({ title, body = '', rows = [] } = {}) {
       if (settled) return;
       settled = true;
       confirmInFlight = false;
+      releaseConfirmFocus();
       dialog.remove();
       resolve(accepted);
-      if (returnFocus && returnFocus.isConnected && returnFocus !== document.body) returnFocus.focus();
+      const back = dialog.returnFocus || returnFocus;
+      if (back && back.isConnected && back !== document.body) back.focus();
     };
     cancel.addEventListener('click', () => finish(false));
     proceed.addEventListener('click', () => finish(true));
@@ -3033,30 +3166,37 @@ function confirmHealthCheck() {
     : '';
   const healthTitle = el('h2', 'confirm-title', t('healthTitle'));
   healthTitle.id = 'health-confirm-title';
+  healthTitle.dataset.i18n = 'healthTitle';
   card.append(healthTitle);
   card.append(el('p', '', `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
 
 ${limitNote}` : ''}`));
   const actions = el('div', 'button-row', '');
   const cancel = el('button', 'button subtle', t('notNow'));
+  cancel.dataset.i18n = 'notNow';
   const proceed = el('button', 'button primary', t('confirmHealthProceed'));
+  proceed.dataset.i18n = 'confirmHealthProceed';
   cancel.type = 'button';
   proceed.type = 'button';
   actions.append(cancel, proceed);
   card.append(actions);
   dialog.append(card);
   document.body.append(dialog);
-  trapConfirmFocus(dialog, [cancel, proceed]);
+  trapConfirmFocus(dialog);
+  const releaseConfirmFocus = holdConfirmFocus(dialog);
   const returnFocus = document.activeElement;
+  dialog.returnFocus = returnFocus;
   cancel.focus();
   return new Promise(resolve => {
     let settled = false;
     const finish = accepted => {
       if (settled) return;
       settled = true;
+      releaseConfirmFocus();
       dialog.remove();
       resolve(accepted);
-      if (returnFocus && returnFocus.isConnected && returnFocus !== document.body) returnFocus.focus();
+      const back = dialog.returnFocus || returnFocus;
+      if (back && back.isConnected && back !== document.body) back.focus();
     };
     cancel.addEventListener('click', () => finish(false));
     proceed.addEventListener('click', () => finish(true));
@@ -3702,7 +3842,7 @@ function applyViewDefaults() {
   render();
 }
 $('#restore-defaults').addEventListener('click', async () => {
-  if (!(await confirmAction({ title: t('confirmRestore'), body: t('confirmRestoreBody') }))) return;
+  if (!(await confirmAction({ title: t('confirmRestore'), titleKey: 'confirmRestore', body: t('confirmRestoreBody'), bodyKey: 'confirmRestoreBody' }))) return;
   try {
     await chrome.storage.local.set(DEFAULT_VIEW);
     applyViewDefaults();
@@ -3796,7 +3936,7 @@ $('#stop-check').addEventListener('click',()=>controller?.abort());
 $('#run-ai').addEventListener('click',()=>runAi().catch(()=>toast(t('aiError'))));
 $('#revoke-bookmarks').addEventListener('click',async()=>{
   if(analysisController || semanticActive || aiSingleActive || controller || operationActive) return;
-  if(!(await confirmAction({ title: t('confirmRevoke') }))) return;
+  if(!(await confirmAction({ title: t('confirmRevoke'), titleKey: 'confirmRevoke' }))) return;
   try{
     try{await chrome.scripting.unregisterContentScripts({ids:['bookmark-search']});}catch{}
     searchEnabled = false;

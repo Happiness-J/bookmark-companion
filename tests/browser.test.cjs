@@ -1896,6 +1896,18 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);
+    assert.equal(await row.locator('button', { hasText: 'Move here' }).evaluate(node => document.activeElement === node), true);
+    await row.locator('button', { hasText: 'Move here' }).click();
+    await dialog.waitFor();
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.querySelector('#action-confirm h2')?.textContent === '确认移动此书签？');
+    assert.deepEqual(await dialog.locator('button').evaluateAll(nodes => nodes.map(node => node.textContent)), ['暂时不用', '继续']);
+    assert.equal(await dialog.locator('dt').first().textContent(), '标题');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await row.getByRole('button', { name: '移过去' }).evaluate(node => document.activeElement === node), true);
+    assert.match(await page.locator('#toast').textContent(), /没有进行任何修改/);
+    assert.equal(await page.evaluate(() => (function find(node){ if(node.id==='c') return node.parentId; for (const child of node.children||[]) { const found=find(child); if(found) return found; } })(window.testTree[0])), parentBefore);
     await context.close();
   } finally {
     if (browser) await browser.close();
@@ -3168,6 +3180,12 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note removed'));
     await kept().getByRole('button', { name: 'Add note', exact: true }).click();
     await page.locator('[data-note-editor="kept"] textarea').fill('pond note');
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.querySelector('[data-note-editor="kept"] textarea')?.getAttribute('aria-label') === '笔记');
+    assert.equal(await page.locator('[data-note-editor="kept"] textarea').inputValue(), 'pond note');
+    assert.equal(await page.locator('[data-note-editor="kept"]').getByRole('button', { name: '保存笔记' }).count(), 1);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.querySelector('[data-note-editor="kept"] button[type="submit"]')?.textContent === 'Save note');
     await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
     await kept().getByRole('button', { name: 'Add tags', exact: true }).click();
