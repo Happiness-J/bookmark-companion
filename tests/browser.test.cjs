@@ -215,7 +215,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#protected-folder').selectOption('3');
     await page.locator('#rule-protect').check();
     await page.locator('#save-protection').click();
-    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Folder suggestions on this page'));
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('duplicate removal and link-check removal'));
     assert.match(await page.locator('#protection-card').innerText(), /not suggested for a move or a removal/);
     await page.locator('[data-view="organize"]').click();
     assert.equal(await page.locator('#organize-list .bookmark-row').filter({hasText:'Tutorial'}).count(),0);
@@ -268,7 +268,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#save-protection').click();
     await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('已保存'));
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved. Folder suggestions'));
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved. Folder suggestions, duplicate removal'));
     await page.locator('#rule-protect').uncheck();
     await page.locator('#save-protection').click();
     await page.waitForFunction(() => window.testData.protectionRules['3'] === undefined);
@@ -4260,7 +4260,7 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
     assert.match(afterMove, /完全重复 · 2/);
     const blocked = page.locator('.duplicate-group').filter({ hasText: '受保护丁' });
     await blocked.getByRole('button', { name: /删掉其余/ }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能动'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能移动或删除'));
     assert.equal(await page.locator('#action-confirm').count(), 0);
     assert.match(await page.locator('#toast').innerText(), /这一组都不删/);
     await page.locator('#language-toggle').click();
@@ -4272,7 +4272,7 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
     assert.match(english, /Possible duplicate/);
     const blockedEn = page.locator('.duplicate-group').filter({ hasText: '受保护丁' });
     await blockedEn.getByRole('button', { name: /Remove the other/ }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be changed'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be moved or removed'));
     assert.match(await page.locator('#toast').innerText(), /not removed/);
     assert.deepEqual(errors, []);
   } finally {
