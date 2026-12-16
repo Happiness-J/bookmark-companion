@@ -104,7 +104,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 // the real semantic index lives in the IndexedDB store managed by semantic-index.js.
 // Kept only so refresh() still reads the old key harmlessly and "Delete extension
 // data" can reset it to null for old installs.
-let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {};
+let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
 let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
 let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
@@ -357,6 +357,14 @@ function showView(name) {
   paintRunAiLabel();
   document.querySelectorAll('[data-view]').forEach(node => node.classList.toggle('active', node.dataset.view === name));
   document.querySelectorAll('[data-panel]').forEach(node => { node.hidden = node.dataset.panel !== name; });
+  if (ruleListsStale) {
+    ruleListsStale = false;
+    renderLibrary();
+    renderOrganize();
+    renderDuplicates();
+    renderHealth();
+    renderInbox();
+  }
   render();
 }
 
@@ -3644,11 +3652,11 @@ $('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions())
 $('#protected-folder').addEventListener('change',renderProtection);
 function protectionStatusMessage(active) {
   const saved = language === 'zh'
-    ? '已保存。这一页的整理建议、重复处理和链接检查里的删除都按新规则重画。旧的建议不再能移动或删除。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
-    : 'Saved. Folder suggestions, duplicate removal and link-check removal on this page now follow the new rule. An older suggestion can no longer move or remove it. An open search page still shows the old list until you refresh it.';
+    ? '已保存。整理建议、重复处理和链接检查里的删除都按新规则重画。旧的建议不再能移动或删除。切过去就能看到新的标记。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
+    : 'Saved. Folder suggestions, duplicate removal and link-check removal now follow the new rule. An older suggestion can no longer move or remove it. The new marks are there when you open that page. An open search page still shows the old list until you refresh it.';
   const cleared = language === 'zh'
-    ? '这个目录的规则已去掉。这一页的整理建议、重复处理和链接检查里的删除都已重画。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
-    : 'This folder has no rule now. Folder suggestions, duplicate removal and link-check removal on this page were redrawn. An open search page still shows the old list until you refresh it.';
+    ? '这个目录的规则已去掉。整理建议、重复处理和链接检查里的删除都已重画。切过去就不再标旧规则。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
+    : 'This folder has no rule now. Folder suggestions, duplicate removal and link-check removal were redrawn. The old marks are gone when you open that page. An open search page still shows the old list until you refresh it.';
   return active ? saved : cleared;
 }
 function showProtectionStatus(active) {
@@ -3670,7 +3678,9 @@ $('#save-protection').addEventListener('click',async()=>{
       await chrome.storage.local.set({protectionRules});
     });
     showProtectionStatus(active);
-    batchSelection.clear(); render();
+    batchSelection.clear();
+    ruleListsStale = true;
+    render();
   } catch (error) {
     toast(error?.message === 'busy'
       ? (language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.')

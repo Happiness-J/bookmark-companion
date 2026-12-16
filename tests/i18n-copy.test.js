@@ -274,7 +274,9 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.en.duplicateProtectedNamed, /cannot be moved or removed/);
   assert.match(strings.zh.duplicateProtectedNamed, /这一组都不删/);
   assert.match(app, /整理建议、重复处理和链接检查里的删除都按新规则重画/);
-  assert.match(app, /duplicate removal and link-check removal on this page now follow the new rule/);
+  assert.match(app, /duplicate removal and link-check removal now follow the new rule/);
+  assert.match(app, /The new marks are there when you open that page/);
+  assert.match(app, /切过去就能看到新的标记/);
   assert.match(app, /Cannot be moved or removed/);
   assert.match(app, /不能移动或删除/);
   assert.match(app, /这条现在不能移动或删除，所以没有删/);
