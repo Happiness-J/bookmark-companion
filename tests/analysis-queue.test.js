@@ -146,7 +146,7 @@ test('a rejected in-flight cancellation records a generic failure without auto r
 });
 
 test('provider failure codes stay specific so the next run can explain them', async () => {
-  for (const code of ['timeout', 'unauthorized', 'http-error', 'network', 'invalid-results']) {
+  for (const code of ['timeout', 'unauthorized', 'forbidden', 'rate-limit', 'not-found', 'http-error', 'network', 'invalid-results']) {
     const storage = stored();
     const state = await run(create(1), storage, {
       processBatch: async () => {

@@ -2,7 +2,7 @@
 // The caller must obtain consent and host permission before calling embedTexts.
 // Both bookmark text used for indexing and search queries are sent to the
 // configured service; only ranking an already obtained vector is local.
-import { validateProvider } from './ai.js';
+import { classifyProviderError, validateProvider } from './ai.js';
 
 export const SEMANTIC_LIMITS = Object.freeze({
   batchSize: 32,
@@ -130,7 +130,11 @@ export async function embedTexts({ baseUrl, model, apiKey, texts, signal } = {})
   signal?.addEventListener('abort', onExternalAbort, { once: true });
   if (signal?.aborted) controller.abort();
   const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, TIMEOUT_MS);
-  const abortError = () => new Error(timedOut ? '嵌入请求超时' : '嵌入请求已取消');
+  const abortError = () => {
+    const error = new Error(timedOut ? '嵌入请求超时' : '嵌入请求已取消');
+    error.code = timedOut ? 'timeout' : 'cancelled';
+    return error;
+  };
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -142,21 +146,37 @@ export async function embedTexts({ baseUrl, model, apiKey, texts, signal } = {})
       }), controller.signal);
     } catch {
       if (controller.signal.aborted) throw abortError();
-      throw new Error('嵌入网络请求失败');
+      const error = new Error('嵌入网络请求失败');
+      error.code = 'network';
+      throw error;
     }
     if (controller.signal.aborted) throw abortError();
     if (!response?.ok) {
       try { Promise.resolve(response?.body?.cancel()).catch(() => {}); } catch { /* ignored */ }
-      throw new Error('嵌入服务请求失败');
+      const status = Number.isInteger(response?.status) && response.status >= 100 && response.status <= 599
+        ? ` (${response.status})` : '';
+      const error = new Error(`嵌入服务请求失败${status}`);
+      error.code = classifyProviderError(error);
+      throw error;
     }
     let text;
-    try { text = await readResponse(response, controller.signal); } catch (error) {
+    try { text = await readResponse(response, controller.signal); } catch (readError) {
       if (controller.signal.aborted) throw abortError();
-      if (error === TOO_LARGE) throw new Error('嵌入响应过大');
-      throw new Error('无法读取嵌入响应');
+      if (readError === TOO_LARGE) {
+        const tooLarge = new Error('嵌入响应过大');
+        tooLarge.code = 'invalid-results';
+        throw tooLarge;
+      }
+      const unreadable = new Error('无法读取嵌入响应');
+      unreadable.code = 'invalid-results';
+      throw unreadable;
     }
     if (controller.signal.aborted) throw abortError();
-    return parseEmbeddings(text, safeTexts.length);
+    try { return parseEmbeddings(text, safeTexts.length); }
+    catch (error) {
+      error.code = classifyProviderError(error);
+      throw error;
+    }
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', onExternalAbort);

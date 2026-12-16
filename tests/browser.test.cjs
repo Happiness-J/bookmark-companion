@@ -389,7 +389,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await page.locator('#start-analysis').click();
     const setupState = await page.evaluate(()=>document.querySelector('#ai-status').textContent);
-    assert.match(setupState, /AI is not set up yet/);
+    assert.match(setupState, /address, model or key is still missing/);
     assert.match(setupState, /Nothing was sent/);
     assert.equal(await page.evaluate(()=>window.testRequests.length),0);
     await page.locator('#protected-folder').selectOption('3');
@@ -419,8 +419,21 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(analyzed.metadata.a.summary,'Synthetic result');
     assert.equal(JSON.stringify(analyzed.job).includes('fake-key'),false);
     assert.equal(analyzed.requests.some(item=>String(item.url).includes('example.com/docs')),true);
-    await page.evaluate(()=>{window.testData.analysisJob={complete:[0],pending:[],processing:[],failed:[{batchIndex:1,code:'network'}],bookmarks:Array.from({length:40},(_,i)=>({title:`Failure item ${i}`}))};});
+    await page.evaluate(()=>{
+      const job = window.testData.analysisJob;
+      job.pending = [];
+      job.processing = [];
+      job.failed = [{ batchIndex: 1, code: 'network' }];
+      job.complete = [0];
+      job.pending = [];
+      while (job.bookmarks.length < 40) {
+        const i = job.bookmarks.length;
+        job.bookmarks.push({ id: `f${i}`, title: `Failure item ${i}`, url: `https://example.test/f${i}`, parentId: '1', path: '' });
+      }
+    });
+    await page.locator('[data-view="library"]').click();
     await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await page.evaluate(() => document.querySelector('#refresh-button').click());
     await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.innerText || '').includes('could not be reached'));
     const failureNow = await page.locator('#analysis-failures').innerText();
@@ -4254,5 +4267,160 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('provider errors say the same next step for analysis and search by meaning', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const filePath = resolve(root, `.${decodeURIComponent(pathname)}`);
+    if (!filePath.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(filePath)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(filePath));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  const mock = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      mock.bodies.push(body);
+      let model = '';
+      try { model = JSON.parse(body).model || ''; } catch { model = ''; }
+      const fail = status => { res.writeHead(status, { 'content-type': 'text/plain' }); res.end('no'); };
+      if (model === 'm-401') return fail(401);
+      if (model === 'm-403') return fail(403);
+      if (model === 'm-404') return fail(404);
+      if (model === 'm-429') return fail(429);
+      if (model === 'm-500') return fail(500);
+      if (model === 'm-bad') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('not-json'); return; }
+      if (req.url.includes('/embeddings')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }] }));
+        return;
+      }
+      const content = JSON.stringify([{ id: 'b1', summary: 'mock summary', tags: ['sample'], suggestedFolderId: null }]);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  });
+  mock.bodies = [];
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${mock.address().port}/v1`;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bar', parentId:'0', children:[
+      { id:'b1', title:'Sample one', url:'https://example.test/one', parentId:'1' }
+    ]}]}]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      const realFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        const target = String(url);
+        if (target.includes('/v1/chat/completions') || target.includes('/v1/embeddings')) {
+          let model = '';
+          try { model = JSON.parse(options?.body || '{}').model || ''; } catch { model = ''; }
+          const fail = status => new Response('no', { status });
+          if (model === 'm-401') return fail(401);
+          if (model === 'm-403') return fail(403);
+          if (model === 'm-404') return fail(404);
+          if (model === 'm-429') return fail(429);
+          if (model === 'm-500') return fail(500);
+          if (model === 'm-bad') return new Response('not-json', { status: 200 });
+          if (target.includes('/embeddings')) {
+            return new Response(JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+          const content = JSON.stringify([{ id: 'b1', summary: 'mock summary', tags: ['sample'], suggestedFolderId: null }]);
+          return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return realFetch(url, options);
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('not a url');
+    await page.locator('#ai-model').fill('m-ok');
+    await page.locator('#ai-key').fill('fake-key-p67');
+    await page.locator('#test-provider').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('格式不对'));
+    assert.match(await page.locator('#toast').textContent(), /没有发送/);
+    assert.equal(mock.bodies.length, 0);
+    await page.locator('#ai-endpoint').fill(base);
+    await page.locator('#ai-model').fill('');
+    await page.locator('#test-provider').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺模型'));
+    await page.locator('#ai-model').fill('m-ok');
+    await page.locator('#ai-key').fill('');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺密钥'));
+    assert.equal(mock.bodies.length, 0);
+    const cases = [
+      ['m-401', /拒绝了密钥/, /核对密钥/, /核对密钥/],
+      ['m-403', /拒绝了这次访问/, /这项权限/, /这项权限/],
+      ['m-404', /模型不存在/, /核对模型名/, /核对模型名/],
+      ['m-429', /请求太密/, /等一会儿/, /等一会儿/],
+      ['m-500', /返回了错误/, /地址、模型和密钥/, /地址、模型和密钥/],
+      ['m-bad', /没法用/, /再试一次/, /建立或继续索引/],
+    ];
+    for (const [model, what, analysisNext, indexNext] of cases) {
+      await page.locator('#ai-model').fill(model);
+      await page.locator('#ai-key').fill('fake-key-p67');
+      await page.locator('#embedding-model').fill(model);
+      await page.locator('#library-list').waitFor({ state: 'attached' }).catch(() => {});
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#library-list').getByRole('button', { name: 'AI 分析此条' }).click();
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await page.locator('#run-ai').click();
+      await page.waitForFunction(pattern => new RegExp(pattern).test(document.querySelector('#ai-status')?.textContent || ''), what.source);
+      const analysis = await page.locator('#ai-status').textContent();
+      assert.match(analysis, what);
+      assert.match(analysis, analysisNext);
+      assert.match(analysis, /书签没有改动/);
+      assert.equal(analysis.includes('fake-key-p67'), false);
+      const beforeIndex = await page.locator('#semantic-status').textContent();
+      await page.locator('#build-index').click();
+      await page.waitForFunction(previous => (document.querySelector('#semantic-status')?.textContent || '') !== previous, beforeIndex);
+      const search = await page.locator('#semantic-status').textContent();
+      assert.match(search, what);
+      assert.match(search, indexNext);
+      assert.match(search, /这一批没有写入/);
+      assert.equal(search.includes('fake-key-p67'), false);
+    }
+    await page.locator('#ai-model').fill('m-ok');
+    await page.locator('#embedding-model').fill('m-ok');
+    await page.locator('summary', { hasText: '已保存的配置' }).click();
+    await page.locator('#profile-name').fill('local mock');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (window.testData.profiles || []).some(item => item.name === 'local mock'));
+    const saved = await page.evaluate(() => JSON.stringify(window.testData.profiles));
+    assert.equal(saved.includes('fake-key-p67'), false);
+    await page.locator('#profile-select').selectOption({ label: 'local mock' });
+    await page.waitForFunction(() => document.querySelector('#ai-key').value === '');
+    assert.match(await page.locator('#ai-status').textContent(), /密钥已清空/);
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('bookmark-companion-data'));
+    const exported = await page.evaluate(() => document.querySelector('#toast').textContent);
+    assert.equal(exported.includes('fake-key-p67'), false);
+    const stored = await page.evaluate(() => JSON.stringify(window.testData));
+    assert.equal(stored.includes('fake-key-p67'), false);
+    assert.equal(mock.bodies.some(body => body.includes('fake-key-p67')), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => mock.close(resolve));
   }
 });

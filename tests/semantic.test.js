@@ -112,6 +112,10 @@ test('HTTP, network, decoding, malformed and size errors never expose key or URL
   const cases = [
     () => { throw new Error(`${key} ${baseUrl}`); },
     () => new Response(`${key} ${baseUrl}`, { status: 401 }),
+    () => new Response(`${key} ${baseUrl}`, { status: 403 }),
+    () => new Response(`${key} ${baseUrl}`, { status: 404 }),
+    () => new Response(`${key} ${baseUrl}`, { status: 429 }),
+    () => new Response(`${key} ${baseUrl}`, { status: 500 }),
     () => new Response(`${key} ${baseUrl}`),
     () => new Response(new Uint8Array([0xff])),
     () => new Response('x', { headers: { 'content-length': String(SEMANTIC_LIMITS.responseBytes + 1) } }),
@@ -120,6 +124,12 @@ test('HTTP, network, decoding, malformed and size errors never expose key or URL
   ];
   for (const implementation of cases) {
     await mockedFetch(implementation, async () => assert.rejects(embedTexts(config()), safeError));
+  }
+  const coded = { 401: 'unauthorized', 403: 'forbidden', 404: 'not-found', 429: 'rate-limit', 500: 'http-error' };
+  for (const [status, code] of Object.entries(coded)) {
+    await mockedFetch(() => new Response('no', { status: Number(status) }), async () => {
+      await assert.rejects(embedTexts(config()), error => error.code === code && !error.message.includes(key));
+    });
   }
   await mockedFetch(() => new Response('x', { headers: { 'content-length': String(SEMANTIC_LIMITS.responseBytes + 1) } }), async () => {
     await assert.rejects(embedTexts(config()), /响应过大/);

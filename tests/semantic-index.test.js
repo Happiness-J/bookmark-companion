@@ -124,6 +124,15 @@ test('progress copy counts bookmarks walked, newly saved and already saved', () 
   const embed = semanticProgressLine({ status: 'failed', cursor: 0, total: 4, indexed: 0, skipped: 0, failure: 'EMBED_FAILED' }, 'en');
   assert.match(embed, /index request failed/);
   assert.match(embed, /this batch was not saved/i);
+  const rejected = semanticProgressLine({ status: 'failed', cursor: 0, total: 2, indexed: 0, skipped: 0, failure: 'EMBED_UNAUTHORIZED' }, 'zh');
+  assert.match(rejected, /拒绝了密钥/);
+  assert.match(rejected, /核对密钥/);
+  const missingModel = semanticProgressLine({ status: 'failed', cursor: 0, total: 2, indexed: 0, skipped: 0, failure: 'EMBED_NOT_FOUND' }, 'en');
+  assert.match(missingModel, /does not exist/);
+  assert.match(missingModel, /model name/);
+  const crowded = semanticProgressLine({ status: 'failed', cursor: 0, total: 2, indexed: 0, skipped: 0, failure: 'EMBED_RATE_LIMIT' }, 'zh');
+  assert.match(crowded, /请求太密/);
+  assert.match(crowded, /等一会儿/);
   const denied = semanticProgressLine({ status: 'failed', cursor: 1, total: 4, indexed: 1, skipped: 0, failure: 'PROTECTION_DENIED' }, 'zh');
   assert.match(denied, /不允许发送/);
   const done = semanticProgressLine({ status: 'completed', cursor: 4, total: 4, indexed: 3, skipped: 1 }, 'zh');
@@ -308,6 +317,17 @@ test('failure is sanitized and durable; a rejected or malformed batch is never m
   assert.equal(state.failure, 'INVALID_VECTORS'); assert.equal(state.cursor, 32);
   state = await runSemanticIndex(buildOptions(store, items, { embedBatch: async () => [[0, 1]] }));
   assert.equal(state.status, 'completed'); assert.equal(state.cursor, 33);
+});
+
+test('an embedding rejection keeps the matching failure code and not the key', async () => {
+  const store = memoryStore();
+  const denied = Object.assign(new Error('嵌入服务请求失败 (401)'), { code: 'unauthorized' });
+  const state = await runSemanticIndex(buildOptions(store, makeItems(1), { embedBatch: async () => { throw denied; } }));
+  assert.equal(state.failure, 'EMBED_UNAUTHORIZED');
+  assert.equal(JSON.stringify(state).includes(apiKey), false);
+  const missing = Object.assign(new Error('嵌入服务请求失败 (404)'), { code: 'not-found' });
+  const again = await runSemanticIndex(buildOptions(store, makeItems(1), { embedBatch: async () => { throw missing; } }));
+  assert.equal(again.failure, 'EMBED_NOT_FOUND');
 });
 
 test('provider/model namespaces are separate, with dimension consistency within each', async () => {

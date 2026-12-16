@@ -94,7 +94,6 @@
               <label class="field"><span data-i18n="aiKey">Key (this page only)</span><input id="ai-key" type="password" autocomplete="off"></label>
               <p class="small" data-i18n="aiKeyNote">The key stays in this open page only. It is not saved.</p>
               <div class="button-row"><button class="button primary" id="test-provider" data-i18n="testProvider">Test connection</button></div>
-              <p id="ai-status" class="small" role="status"></p>
               <details class="fold">
                 <summary data-i18n="aiPresets">Saved setups</summary>
                 <div class="fold-body">
@@ -132,6 +131,7 @@
                 <div>
                   <h3 data-i18n="aiAnalyzeTitle">Ask AI about bookmarks</h3>
                   <p class="small" data-i18n="aiAnalyzeText">Sends titles and full addresses to the service above. You confirm before anything is sent.</p>
+                  <p id="ai-status" class="small" role="status" aria-live="polite"></p>
                   <div class="button-row"><button class="button subtle" id="run-ai" data-i18n="runAi">Analyze up to 20 in scope</button></div>
                   <label class="check-label"><input id="analysis-page-content" type="checkbox"><span data-i18n="analysisPageContent">Fetch page content for AI analysis</span></label>
                   <p class="small" data-i18n="analysisPagePrivacy">The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.</p>

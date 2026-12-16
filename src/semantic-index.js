@@ -11,9 +11,42 @@ const encoder = new TextEncoder();
 const VERSION = 1;
 const HASH = /^[0-9a-f]{64}$/;
 const STATUS = new Set(['running', 'paused', 'failed', 'completed']);
-const FAILURES = new Set(['PROTECTION_DENIED', 'EMBED_FAILED', 'INVALID_VECTORS']);
+const FAILURES = new Set(['PROTECTION_DENIED', 'EMBED_FAILED', 'INVALID_VECTORS', 'EMBED_TIMEOUT', 'EMBED_UNAUTHORIZED', 'EMBED_FORBIDDEN', 'EMBED_RATE_LIMIT', 'EMBED_NOT_FOUND', 'EMBED_HTTP', 'EMBED_NETWORK']);
 
 function error(code) { const e = new Error(code); e.code = code; return e; }
+
+const EMBED_FAILURE_COPY = {
+  EMBED_FAILED: ['索引请求失败，这一批没有写入。可以再点「建立或继续索引」。', 'The index request failed, so this batch was not saved. Choose “Build or resume index” to try again.'],
+  EMBED_TIMEOUT: ['等太久，没有回应。这一批没有写入。可以再点「建立或继续索引」。', 'It took too long to answer, so this batch was not saved. Choose “Build or resume index” to try again.'],
+  EMBED_UNAUTHORIZED: ['服务拒绝了密钥。这一批没有写入。核对密钥后，再点「建立或继续索引」。', 'The service rejected the key, so this batch was not saved. Check the key, then choose “Build or resume index”.'],
+  EMBED_FORBIDDEN: ['服务拒绝了这次访问。这一批没有写入。核对这个密钥有没有这项权限，再点「建立或继续索引」。', 'The service refused this request, so this batch was not saved. Check that this key is allowed to do this, then choose “Build or resume index”.'],
+  EMBED_RATE_LIMIT: ['请求太密，服务暂时不收。这一批没有写入。等一会儿再点「建立或继续索引」。', 'Too many requests, so this batch was not saved. Wait, then choose “Build or resume index”.'],
+  EMBED_NOT_FOUND: ['服务说这个模型不存在。这一批没有写入。核对模型名后，再点「建立或继续索引」。', 'The service says that model does not exist, so this batch was not saved. Check the model name, then choose “Build or resume index”.'],
+  EMBED_HTTP: ['服务返回了错误。这一批没有写入。核对地址、模型和密钥后，再点「建立或继续索引」。', 'The service returned an error, so this batch was not saved. Check the address, model and key, then choose “Build or resume index”.'],
+  EMBED_NETWORK: ['连不上这个服务。这一批没有写入。核对地址后，再点「建立或继续索引」。', 'The service could not be reached, so this batch was not saved. Check the address, then choose “Build or resume index”.'],
+  INVALID_VECTORS: ['返回的向量没法用，这一批没有写入。可以再点「建立或继续索引」。', 'The vectors in the reply could not be used, so this batch was not saved. Choose “Build or resume index” to try again.'],
+  PROTECTION_DENIED: ['这一批里有不允许发送的书签，所以没有写入。', 'This batch was not saved because a bookmark is not allowed to be sent.'],
+};
+
+function embedFailureCopy(code, zh) {
+  const line = EMBED_FAILURE_COPY[code];
+  if (!line) return '';
+  return zh ? line[0] : line[1];
+}
+
+export function embedFailureCode(error) {
+  const code = error?.code;
+  if (code === 'timeout') return 'EMBED_TIMEOUT';
+  if (code === 'unauthorized') return 'EMBED_UNAUTHORIZED';
+  if (code === 'forbidden') return 'EMBED_FORBIDDEN';
+  if (code === 'rate-limit') return 'EMBED_RATE_LIMIT';
+  if (code === 'not-found') return 'EMBED_NOT_FOUND';
+  if (code === 'http-error') return 'EMBED_HTTP';
+  if (code === 'network') return 'EMBED_NETWORK';
+  if (code === 'invalid-results') return 'INVALID_VECTORS';
+  return 'EMBED_FAILED';
+}
+
 
 function count(value) {
   const number = Number(value);
@@ -34,13 +67,7 @@ export function semanticProgressLine(state = {}, language = 'en') {
   const counts = zh
     ? `看过 ${walked} / ${total} 条，新写入 ${written} 条，沿用已有 ${reused} 条。`
     : `Looked at ${walked} of ${total}. Newly saved ${written}. Kept ${reused} already saved.`;
-  const failure = state.failure === 'EMBED_FAILED'
-    ? (zh ? '索引请求失败，这一批没有写入。可以再点「建立或继续索引」。' : 'The index request failed, so this batch was not saved. Choose “Build or resume index” to try again.')
-    : state.failure === 'PROTECTION_DENIED'
-      ? (zh ? '这一批里有不允许发送的书签，所以没有写入。' : 'This batch was not saved because a bookmark is not allowed to be sent.')
-      : state.failure === 'INVALID_VECTORS'
-        ? (zh ? '返回的向量没法用，这一批没有写入。' : 'The vectors in the reply could not be used, so this batch was not saved.')
-        : '';
+  const failure = embedFailureCopy(state.failure, zh);
   if (state.status === 'completed') {
     return zh
       ? `索引建完。${counts}没建进去的不会出现在按意思找的结果里。书签没有改动。`
@@ -329,9 +356,9 @@ export async function runSemanticIndex(options = {}) {
         if (!await allowed(checkBatch, batch, 'beforeSend')) { await save('failed', 'PROTECTION_DENIED'); return copy(state); }
         if (signal?.aborted) { await save('paused'); return copy(state); }
         try { vectors = await embedBatch({ ...config, apiKey, texts: missing.map(i => textOf(batch[i])), signal }); }
-        catch {
+        catch (error) {
           if (signal?.aborted) { await save('paused'); return copy(state); }
-          await save('failed', 'EMBED_FAILED'); return copy(state);
+          await save('failed', embedFailureCode(error)); return copy(state);
         }
         if (signal?.aborted) { await save('paused'); return copy(state); }
         if (!Array.isArray(vectors) || vectors.length !== missing.length) {

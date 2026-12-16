@@ -336,6 +336,15 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   }
   assert.equal(strings.en.aiFailTimeout.includes('too long'), true);
   assert.equal(strings.zh.aiFailHttp.includes('错误'), true);
+  assert.match(strings.en.analysisNeedsSetup, /address, model or key is still missing/);
+  assert.match(strings.zh.analysisNeedsSetup, /还没填齐/);
+  assert.match(strings.en.testNeedsSetup, /still missing/);
+  assert.match(strings.zh.testNeedsSetup, /还没填齐/);
+  assert.match(app, /providerFailureCopy/);
+  assert.match(app, /classifyProviderError/);
+  assert.match(app, /forbidden/);
+  assert.match(app, /rate-limit/);
+  assert.match(app, /not-found/);
   assert.equal(strings.en.aiFailFolder.includes('not in this library'), true);
   assert.equal(strings.zh.aiFailEmpty.includes('没有建议'), true);
 });

@@ -1,7 +1,7 @@
 // Run: node --test tests/ai.test.js (Node 22+); no third-party packages.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeBookmarks, validateProvider } from '../src/ai.js';
+import { analyzeBookmarks, classifyProviderError, providerFailureCopy, validateProvider } from '../src/ai.js';
 
 const baseUrl = 'https://api.example.com/v1';
 const key = 'test-secret-authorization-token';
@@ -19,6 +19,35 @@ async function mockedFetch(implementation, fn) {
 }
 
 // URL credentials, query/fragment, cleartext and disguised loopback forms.
+test('provider failures name the status and the same next step in both languages', () => {
+  const samples = [
+    ['timeout', 'AI 请求超时'],
+    ['unauthorized', 'AI 服务请求失败 (401)'],
+    ['forbidden', 'AI 服务请求失败 (403)'],
+    ['rate-limit', 'AI 服务请求失败 (429)'],
+    ['not-found', 'AI 服务请求失败 (404)'],
+    ['http-error', 'AI 服务请求失败 (500)'],
+    ['http-error', 'AI 服务请求失败 (503)'],
+    ['network', 'AI 网络请求失败'],
+    ['invalid-results', 'AI 响应不是有效的 JSON'],
+  ];
+  for (const [code, message] of samples) {
+    assert.equal(classifyProviderError({ message }), code);
+    for (const language of ['zh', 'en']) {
+      const [what, next] = providerFailureCopy(code, language);
+      assert.equal(what.length > 0 && next.length > 0, true);
+      assert.equal(`${what} ${next}`.includes('test-secret'), false);
+    }
+  }
+  assert.equal(classifyProviderError({ message: 'AI 服务请求失败 (403)' }), 'forbidden');
+  assert.match(providerFailureCopy('unauthorized', 'zh')[1], /密钥/);
+  assert.match(providerFailureCopy('forbidden', 'en')[1], /allowed/);
+  assert.match(providerFailureCopy('rate-limit', 'zh')[1], /等一会儿/);
+  assert.match(providerFailureCopy('not-found', 'en')[0], /does not exist/);
+  assert.match(providerFailureCopy('http-error', 'zh')[1], /地址、模型和密钥/);
+  assert.notEqual(providerFailureCopy('unauthorized', 'zh')[0], providerFailureCopy('forbidden', 'zh')[0]);
+});
+
 test('validates and normalizes provider URLs without returning the key', () => {
   assert.deepEqual(validateProvider({ baseUrl: `${baseUrl}/`, model: ' m ', apiKey: key }), { baseUrl, model: 'm' });
   for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1', 'https://api.example.com/v1']) {
@@ -170,9 +199,11 @@ test('accepts messages[0].content string for compatible endpoints', async () => 
 });
 
 test('non-2xx responses and stream size are handled without exposing response contents', async () => {
-  await mockedFetch(async () => new Response(`bad ${key} ${baseUrl}`, { status: 401 }), async () => {
-    await assert.rejects(analyzeBookmarks(config()), (e) => /401/.test(e.message) && !e.message.includes(key) && !e.message.includes(baseUrl));
-  });
+  for (const status of [401, 403, 404, 429, 500, 503]) {
+    await mockedFetch(async () => new Response(`bad ${key} ${baseUrl}`, { status }), async () => {
+      await assert.rejects(analyzeBookmarks(config()), (e) => e.message.includes(`(${status})`) && !e.message.includes(key) && !e.message.includes(baseUrl));
+    });
+  }
   await mockedFetch(async () => new Response('x'.repeat(65537)), async () => {
     await assert.rejects(analyzeBookmarks(config()), /响应过大/);
   });

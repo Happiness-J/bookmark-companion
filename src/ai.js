@@ -13,6 +13,74 @@ function invalidProvider() {
   return new Error('AI 服务配置无效');
 }
 
+const PROVIDER_FAILURES = new Set(['missing-key', 'bad-address', 'bad-model', 'timeout', 'unauthorized', 'forbidden', 'rate-limit', 'not-found', 'http-error', 'network', 'invalid-results', 'cancelled']);
+
+/** Turn a provider error into a code both analysis and search by meaning can show. */
+export function classifyProviderError(error) {
+  const message = String(error?.message || '');
+  if (PROVIDER_FAILURES.has(error?.code)) return error.code;
+  if (message.includes('超时')) return 'timeout';
+  if (/\(401\)/.test(message)) return 'unauthorized';
+  if (/\(403\)/.test(message)) return 'forbidden';
+  if (/\(404\)/.test(message)) return 'not-found';
+  if (/\(429\)/.test(message)) return 'rate-limit';
+  if (/\([45]\d\d\)/.test(message) || message.includes('服务请求失败')) return 'http-error';
+  if (message.includes('不是有效的 JSON') || message.includes('格式无效') || message.includes('无效数据') || message.includes('无法读取') || message.includes('响应过大') || message.includes('向量')) return 'invalid-results';
+  if (message.includes('已取消')) return 'cancelled';
+  if (message.includes('网络请求失败')) return 'network';
+  if (message.includes('配置无效') || message.includes('输出语言无效')) return 'bad-address';
+  return 'http-error';
+}
+
+/**
+ * Same situation, same next step, for one analysis and for search by meaning.
+ * The caller adds whether a batch, this try, or the index was left unsaved.
+ */
+export function providerFailureCopy(code, language = 'en') {
+  const zh = language === 'zh';
+  const lines = {
+    'missing-key': zh
+      ? ['还没有填写密钥。', '填上密钥后再试。']
+      : ['The key is not filled in.', 'Fill in the key, then try again.'],
+    'bad-address': zh
+      ? ['这个地址格式不对，需要能用的 http 或 https 地址。', '改好地址再试。']
+      : ['That address is not a usable http(s) URL.', 'Fix the address, then try again.'],
+    'bad-model': zh
+      ? ['还没有填写模型。', '填上模型名再试。']
+      : ['The model is not filled in.', 'Fill in the model, then try again.'],
+    timeout: zh
+      ? ['等太久，没有回应。', '可以再试一次。']
+      : ['It took too long to answer.', 'Try again.'],
+    unauthorized: zh
+      ? ['服务拒绝了密钥。', '核对密钥后再试。']
+      : ['The service rejected the key.', 'Check the key, then try again.'],
+    forbidden: zh
+      ? ['服务拒绝了这次访问。', '核对这个密钥有没有这项权限，再试一次。']
+      : ['The service refused this request.', 'Check that this key is allowed to do this, then try again.'],
+    'rate-limit': zh
+      ? ['请求太密，服务暂时不收。', '等一会儿再试。']
+      : ['Too many requests. The service is not taking another one yet.', 'Wait, then try again.'],
+    'not-found': zh
+      ? ['服务说这个模型不存在。', '核对模型名后再试。']
+      : ['The service says that model does not exist.', 'Check the model name, then try again.'],
+    'http-error': zh
+      ? ['服务返回了错误。', '核对地址、模型和密钥后再试。']
+      : ['The service returned an error.', 'Check the address, model and key, then try again.'],
+    network: zh
+      ? ['连不上这个服务。', '核对地址后再试。']
+      : ['The service could not be reached.', 'Check the address, then try again.'],
+    'invalid-results': zh
+      ? ['返回的内容没法用。', '可以再试一次。']
+      : ['The reply was not usable.', 'Try again.'],
+    cancelled: zh
+      ? ['这次停在这里。', '还要的话再点一次。']
+      : ['This stopped here.', 'Choose it again if you still want to.'],
+  };
+  return lines[code] || (zh
+    ? ['这次没有完成。', '可以再试一次。']
+    : ['This did not finish.', 'Try again.']);
+}
+
 /** Validate and normalize the provider without returning or storing the API key. */
 export function validateProvider({ baseUrl, model, apiKey } = {}) {
   if (typeof baseUrl !== 'string' || typeof model !== 'string' ||

@@ -24,7 +24,7 @@ const MAX_BOOKMARKS = 5000;
 const MAX_STATE_BYTES = 5 * 1024 * 1024;
 const STATE_HEADROOM = 64 * 1024;
 const activeJobs = new Set();
-const FAILURE_CODES = new Set(['process-failed', 'invalid-results', 'results-save-failed', 'cancelled', 'interrupted', 'timeout', 'unauthorized', 'http-error', 'network']);
+const FAILURE_CODES = new Set(['process-failed', 'invalid-results', 'results-save-failed', 'cancelled', 'interrupted', 'timeout', 'unauthorized', 'forbidden', 'rate-limit', 'not-found', 'http-error', 'network']);
 
 function fail(code) {
   const error = new Error(code);
