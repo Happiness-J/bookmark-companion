@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyUserNote, applyUserTags, hasNote, mergeAnalysisResult, noteText, reattachMetadata, NOTE_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
+import { applyUserNote, applyUserSummary, applyUserTags, hasNote, mergeAnalysisResult, noteText, reattachMetadata, NOTE_MAX_LENGTH, SUMMARY_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
 import { searchBookmarks } from '../src/core.js';
 import { fuzzySearchBookmarks, matchReasons } from '../src/fuzzy-search.js';
 
@@ -66,6 +66,26 @@ test('a new analysis keeps the note and a tag edit keeps the summary', () => {
   assert.equal(tooMany.ok, false);
   assert.equal(tooMany.reason, 'too-many');
   const tooLong = applyUserTags(analyzed, 'x'.repeat(41));
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.reason, 'too-long');
+});
+
+test('a handwritten summary stays when analysis runs again', () => {
+  const edited = applyUserSummary({ note: 'oak-note', summary: 'old brief', tags: ['old'] }, '  hand brief about ponds  ');
+  assert.equal(edited.ok, true);
+  assert.equal(edited.entry.summary, '  hand brief about ponds  ');
+  assert.equal(edited.entry.summaryEdited, true);
+  assert.equal(edited.entry.note, 'oak-note');
+  const again = mergeAnalysisResult(edited.entry, { summary: 'fresh brief', tags: ['new'], suggestedFolderId: 'f9' });
+  assert.equal(again.summary, '  hand brief about ponds  ');
+  assert.deepEqual(again.tags, ['new']);
+  assert.equal(again.note, 'oak-note');
+  const cleared = applyUserSummary(again, '   ');
+  assert.equal(cleared.entry.summary, undefined);
+  assert.equal(cleared.entry.summaryEdited, true);
+  const blocked = mergeAnalysisResult(cleared.entry, { summary: 'came back', tags: [] });
+  assert.equal(blocked.summary, undefined);
+  const tooLong = applyUserSummary(edited.entry, '字'.repeat(SUMMARY_MAX_LENGTH + 1));
   assert.equal(tooLong.ok, false);
   assert.equal(tooLong.reason, 'too-long');
 });

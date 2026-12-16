@@ -34,13 +34,17 @@ export function applyUserNote(entry, value) {
 }
 
 export const TAG_MAX_COUNT = 8;
+export const SUMMARY_MAX_LENGTH = 2000;
 
 // A fresh analysis replaces the summary, tags and folder guess.
 // A note the person already wrote stays on the same entry.
+// A summary the person edited stays too; analysis does not overwrite it.
 export function mergeAnalysisResult(entry, result) {
   const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
   const incoming = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
-  current.summary = typeof incoming.summary === 'string' ? incoming.summary : '';
+  if (current.summaryEdited !== true) {
+    current.summary = typeof incoming.summary === 'string' ? incoming.summary : '';
+  }
   current.tags = Array.isArray(incoming.tags) ? incoming.tags.slice(0, TAG_MAX_COUNT) : [];
   current.suggestedFolderId = incoming.suggestedFolderId ?? null;
   current.basis = incoming.basis || 'title-url';
@@ -49,6 +53,22 @@ export function mergeAnalysisResult(entry, result) {
   current.evidenceAt = incoming.evidenceAt || Date.now();
   current.updatedAt = incoming.updatedAt || Date.now();
   return current;
+}
+
+
+// Empty text clears a handwritten summary. Text over the limit is refused.
+// The edited flag stays so a later analysis does not put its own summary back.
+export function applyUserSummary(entry, value) {
+  const summary = normalizedNote(value);
+  if (summary.length > SUMMARY_MAX_LENGTH) return { ok: false, reason: 'too-long' };
+  const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
+  current.summaryEdited = true;
+  if (!summary.trim()) {
+    delete current.summary;
+    return { ok: true, removed: true, entry: Object.keys(current).length ? current : null };
+  }
+  current.summary = summary;
+  return { ok: true, removed: false, entry: current };
 }
 
 // Empty text clears every tag. A blank item is dropped. More than eight,
