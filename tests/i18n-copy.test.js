@@ -512,6 +512,13 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.zh.emptyFolderBatchConfirmed.includes('{count} 条'), true);
   assert.equal(strings.en.emptyFoldersLeft.includes('{remaining} not listed'), true);
   assert.equal(strings.zh.emptyFoldersLeft.includes('{remaining} 个空文件夹'), true);
+  assert.equal(app.includes("return folder.path || folder.title || t('all')"), true);
+  assert.equal(app.includes("englishCount(unique.length, 'empty folder')"), true);
+  const deleteStart = app.indexOf('async function deleteEmptyFolder');
+  const deleteBody = app.slice(deleteStart, app.indexOf('async function undoEmptyFolder'));
+  assert.equal(deleteBody.indexOf('operationActive = true') < deleteBody.indexOf("title: t('emptyFolderDeleteTitle')"), true);
+  assert.equal(app.includes("$('#action-confirm') || operationActive"), true);
+  assert.equal(app.includes('path: item.path'), true);
   assert.equal(strings.en.healthFilterSkipped, 'Skipped');
   assert.equal(strings.zh.healthFilterSkipped, '已跳过');
   assert.equal(strings.en.healthCountLine, 'Listed {shown} of {total} in this filter');
@@ -526,7 +533,7 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.en.duplicateMore.includes('{rest} are not on this page'), true);
   assert.equal(strings.zh.duplicateMore.includes('{rest} 组'), true);
   assert.match(app, /englishCount\(plan\.planned, 'bookmark'\)/);
-  assert.match(app, /englishCount\(unique\.length, 'suggestion'\)/);
+  assert.match(app, /englishCount\(unique\.length, 'empty folder'\)/);
   assert.match(app, /englishCount\(remaining, 'empty folder'\)/);
   assert.match(app, /englishCount\(total, 'group'\)/);
   assert.match(app, /englishCount\(total - shownCount, 'more group'\)/);

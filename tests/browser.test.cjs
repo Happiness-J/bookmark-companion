@@ -1089,7 +1089,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#scope-select').selectOption('3');
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 0 of'));
     assert.equal(await page.getByText('Guide', {exact:true}).count(),0);
-    assert.match(await page.locator('#search-scope-hint').textContent(), /Only “Test B” and the folders inside it/);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Only “Bookmarks bar \/ Test B” and the folders inside it/);
     // (c) Re-entering a keyword restores the global scope even though the
     // folder selector still points at folder B.
     await page.locator('#search-input').fill('Guide');
@@ -6027,6 +6027,174 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
     const zh = await page.locator('#analysis-failures').innerText();
     assert.match(zh, /上次关掉时还在分析/);
     assert.match(zh, /继续任务/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('move and empty-folder paths name the folder and refuse a stale choice', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'src', title:'出发', parentId:'1', children:[
+        { id:'one', title:'一条笔记', url:'https://notes.example/one', parentId:'src', index:0 },
+        { id:'two', title:'两条笔记', url:'https://notes.example/two', parentId:'src', index:1 }
+      ]},
+      { id:'dst', title:'到达', parentId:'1', children:[
+        { id:'keep', title:'留在到达', url:'https://notes.example/keep', parentId:'dst', index:0 }
+      ]},
+      { id:'nest', title:'外层', parentId:'1', children:[
+        { id:'mid', title:'中层', parentId:'nest', children:[
+          { id:'deep', title:'内层', parentId:'mid', children:[]}
+        ]}
+      ]},
+      { id:'shell', title:'空壳', parentId:'1', children:[
+        { id:'inner', title:'空内', parentId:'shell', children:[]}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state:'visible' });
+    await page.locator('#scope-select').selectOption('deep');
+    await page.waitForFunction(() => (document.querySelector('#search-scope-hint')?.textContent || '').includes('书签栏 / 外层 / 中层 / 内层'));
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.create({ parentId:'deep', title:'新建柜' });
+      window.emitBookmark('created');
+    });
+    await page.locator('#refresh-button').click();
+    const createdPath = await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children.find(item => item.id === 'nest').children[0].children[0].children.find(item => item.title === '新建柜');
+      return folder ? '书签栏 / 外层 / 中层 / 内层 / 新建柜' : '';
+    });
+    await page.waitForFunction(path => [...document.querySelectorAll('#scope-select option')].some(option => option.textContent === path), createdPath);
+    await page.locator('#scope-select').selectOption({ label: createdPath });
+    await page.waitForFunction(() => (document.querySelector('#search-scope-hint')?.textContent || '').includes('书签栏 / 外层 / 中层 / 内层 / 新建柜'));
+
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('一条笔记');
+    await page.waitForFunction(() => document.querySelector('#library-list .move-select'));
+    const sameFolder = await page.locator('#library-list .move-select option').allTextContents();
+    assert.equal(sameFolder.some(item => item.includes('出发')), false);
+    await page.evaluate(() => {
+      const select = document.querySelector('#library-list .move-select');
+      const option = document.createElement('option');
+      option.value = 'src';
+      option.textContent = '书签栏 / 出发';
+      select.append(option);
+      select.value = 'src';
+      select.dispatchEvent(new Event('change'));
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已经在这个目录里'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.some(item => item.id === 'one')), true);
+
+    await page.evaluate(() => {
+      window.testTree[0].children[0].children.find(item => item.id === 'dst').title = '到达改名';
+    });
+    await page.locator('#library-list .move-select').selectOption('dst');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('改了名'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.some(item => item.id === 'one')), true);
+
+    await page.locator('#refresh-button').click();
+    await page.locator('#search-input').fill('一条笔记');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .move-select option')].some(option => option.textContent.includes('到达改名')));
+    await page.locator('#library-list .move-select').selectOption('dst');
+    await page.getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'dst').children.some(item => item.id === 'one')), true);
+
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.innerText || '').includes('两条笔记'));
+    await page.locator('#organize-list input[type="checkbox"]').first().check();
+    await page.locator('#apply-suggestions').click();
+    await page.getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已移动 1 条'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'dst').children.some(item => item.id === 'two')), true);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /从 书签栏 \/ 出发 到 书签栏 \/ 到达改名/);
+
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#empty-folder-list')?.innerText || '').includes('空壳'));
+    const shell = page.locator('#empty-folder-list .bookmark-row').filter({ has: page.locator('.bookmark-path', { hasText: '书签栏 / 空壳 / 空内' }) });
+    await shell.getByRole('button', { name:'删除空目录' }).click();
+    await page.getByRole('button', { name:'暂时不用' }).click();
+    assert.equal(await page.evaluate(() => Boolean(window.testTree[0].children[0].children.find(item => item.id === 'shell'))), true);
+    await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children.find(item => item.id === 'shell');
+      folder.title = '空壳改名';
+      window.emitBookmark('changed');
+    });
+    await shell.getByRole('button', { name:'删除空目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('改了名'), null, { timeout: 8000 }).catch(async error => {
+      throw new Error('TOAST[' + (await page.locator('#toast').innerText()) + '] HIDDEN[' + await page.locator('#toast').isHidden() + ']');
+    });
+    assert.equal(await page.evaluate(() => Boolean(window.testTree[0].children[0].children.find(item => item.id === 'shell'))), true);
+
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#empty-folder-list')?.innerText || '').includes('空壳改名'));
+    const renamed = page.locator('#empty-folder-list .bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: '空壳改名' }) });
+    await renamed.getByRole('button', { name:'删除空目录' }).click();
+    await page.waitForFunction(() => document.querySelector('#action-confirm'));
+    const confirmText = await page.locator('#action-confirm').innerText();
+    assert.match(confirmText, /空壳改名/);
+    assert.match(confirmText, /书签栏 \/ 空壳改名/);
+    await page.getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除空目录'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'shell')), false);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /删除了空目录「空壳改名」/);
+    await page.locator('#activity-list .bookmark-row').filter({ hasText: '空壳改名' }).getByRole('button', { name:'放回目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('空目录已放回'), null, { timeout: 8000 }).catch(async error => {
+      throw new Error('RESTORE[' + (await page.locator('#toast').innerText()) + ']');
+    });
+    const restored = await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children.find(item => item.title === '空壳改名' && !item.url);
+      return folder ? folder.children.map(item => item.title) : null;
+    });
+    assert.deepEqual(restored, ['空内']);
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('deep');
+    await page.waitForFunction(() => (document.querySelector('#search-scope-hint')?.textContent || '').includes('书签栏 / 外层 / 中层 / 内层'));
+    await page.locator('#search-input').fill('一条笔记');
+    await page.waitForFunction(() => document.querySelector('#library-list .move-select'));
+    await page.evaluate(() => {
+      const select = document.querySelector('#library-list .move-select');
+      const option = document.createElement('option');
+      option.value = 'dst';
+      option.textContent = '书签栏 / 到达改名';
+      select.append(option);
+      select.value = 'dst';
+      select.dispatchEvent(new Event('change'));
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('already in that folder'));
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /Removed the empty folder/);
+    assert.match(await page.locator('#activity-list').innerText(), /Already undone/);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

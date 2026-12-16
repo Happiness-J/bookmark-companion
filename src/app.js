@@ -980,10 +980,20 @@ function sortLibraryBookmarks(list, mode) {
   copy.sort((a, b) => (b.dateAdded || 0) - (a.dateAdded || 0) || String(a.title || '').localeCompare(String(b.title || '')));
   return copy;
 }
-function libraryScopeName() {
+function libraryScopeFolder() {
   const id = $('#scope-select').value;
-  if (!id || id === 'all') return t('all');
-  return folderMap.get(id)?.title || folderMap.get(id)?.path || t('all');
+  if (!id || id === 'all') return null;
+  return folderMap.get(id) || null;
+}
+function libraryScopeName() {
+  const folder = libraryScopeFolder();
+  if (!folder) return t('all');
+  return folder.title || folder.path || t('all');
+}
+function libraryScopePath() {
+  const folder = libraryScopeFolder();
+  if (!folder) return t('all');
+  return folder.path || folder.title || t('all');
 }
 function libraryCountText(shown, total, extra, listed, { searching = false } = {}) {
   const visible = Number.isInteger(listed) ? Math.min(listed, shown) : shown;
@@ -1031,16 +1041,16 @@ function renderLibrary() {
   }
   if (!query) {
     $('#search-scope-hint').textContent = language === 'zh'
-      ? `正在看「${scopeName}」。输入关键词会搜索全部书签。`
-      : `Showing “${scopeName}”. Type a word to search every bookmark.`;
+      ? `正在看「${libraryScopePath()}」。输入关键词会搜索全部书签。`
+      : `Showing “${libraryScopePath()}”. Type a word to search every bookmark.`;
   } else if (searchAll) {
     $('#search-scope-hint').textContent = $('#new-only').checked
       ? (language === 'zh' ? '正在搜索授权后新添加的书签，范围是全部目录。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不调用 AI。' : 'Searching bookmarks added since access, in every folder, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.')
       : (language === 'zh' ? '正在搜索全部书签。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不调用 AI。' : 'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
   } else {
     $('#search-scope-hint').textContent = language === 'zh'
-      ? `只搜索「${scopeName}」和它里面的目录。再改一次关键词会回到全部书签。`
-      : `Only “${scopeName}” and the folders inside it. Edit the search to look through everything again.`;
+      ? `只搜索「${libraryScopePath()}」和它里面的目录。再改一次关键词会回到全部书签。`
+      : `Only “${libraryScopePath()}” and the folders inside it. Edit the search to look through everything again.`;
   }
   const folderCount = matchedFolders.length ? (language === 'zh' ? `${matchedFolders.length} ${t('folders')}` : englishCount(matchedFolders.length, 'folder')) : '';
   const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
@@ -1169,7 +1179,7 @@ async function recordEmptyFolderActions(ids, action, returnFocus) {
   for (const id of unique) next[id] = { action, at };
   await chrome.storage.local.set({ emptyFolderActions: next });
   emptyFolderActions = next;
-  toast(unique.length === 1 ? t('emptyFolderConfirmed') : t('emptyFolderBatchConfirmed', { count: language === 'zh' ? unique.length : englishCount(unique.length, 'suggestion') }));
+  toast(unique.length === 1 ? t('emptyFolderConfirmed') : t('emptyFolderBatchConfirmed', { count: language === 'zh' ? unique.length : englishCount(unique.length, 'empty folder') }));
   render();
   const landed = returnFocus && returnFocus.isConnected ? returnFocus : document.querySelector('[data-view="organize"]');
   landed?.focus();
@@ -1838,10 +1848,13 @@ async function deleteEmptyFolder(folder, button) {
   } catch {
     return toast(t('emptyFolderGone'));
   }
-  if (!(await confirmAction({ title: t('emptyFolderDeleteTitle'), body: t('emptyFolderDeleteBody'), rows: [{ label: t('titleLabel'), value: liveFolder.title || liveFolder.path }, { label: t('from'), value: liveFolder.path }] }))) return toast(t('canceled'));
-  if (operationActive) return;
   button.disabled = true;
   operationActive = true;
+  if (!(await confirmAction({ title: t('emptyFolderDeleteTitle'), body: t('emptyFolderDeleteBody'), rows: [{ label: t('titleLabel'), value: liveFolder.title || liveFolder.path }, { label: t('from'), value: liveFolder.path }] }))) {
+    button.disabled = false;
+    operationActive = false;
+    return toast(t('canceled'));
+  }
   let removeAttempted = false;
   try {
     await lockMutation(async () => {
@@ -1856,7 +1869,7 @@ async function deleteEmptyFolder(folder, button) {
       const siblings = await chrome.bookmarks.getChildren(current.parentId);
       const index = siblings.findIndex(item => item && item.id === current.id);
       if (index < 0) throw new Error('changed');
-      const entry = { id: crypto.randomUUID(), action: 'remove-folder', bookmarkId: current.id, title: current.title || '', fromId: current.parentId, fromIndex: index, fromPath: current.path, folderChain: chain.map(item => ({ id: item.id, title: item.title, parentId: item.parentId })), at: Date.now(), undone: false, state: 'pending' };
+      const entry = { id: crypto.randomUUID(), action: 'remove-folder', bookmarkId: current.id, title: current.title || '', fromId: current.parentId, fromIndex: index, fromPath: current.path, folderChain: chain.map(item => ({ id: item.id, title: item.title, parentId: item.parentId, path: item.path })), at: Date.now(), undone: false, state: 'pending' };
       const stored = await chrome.storage.local.get({ history: [] });
       let unresolved = stored.history.filter(item => !item || ![undefined, 'applied', 'undone'].includes(item.state)).length;
       if (unresolved >= 500) throw new Error('history full');
@@ -1916,7 +1929,7 @@ async function undoEmptyFolder(entry, button) {
       await chrome.storage.local.set({ history });
       createAttempted = true;
       const created = new Map();
-      const ordered = [...chain].sort((a, b) => String(a.path || '').length - String(b.path || '').length);
+      const ordered = [...chain].sort((a, b) => String(a.path || a.title || '').split(' / ').length - String(b.path || b.title || '').split(' / ').length || String(a.path || '').length - String(b.path || '').length);
       for (const item of ordered) {
         const parentId = item.parentId === saved.fromId || item.id === saved.bookmarkId ? saved.fromId : created.get(item.parentId);
         if (!parentId) throw new Error('changed');
@@ -3727,7 +3740,7 @@ function scheduleBookmarkRefresh(reportImport = false) {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(()=>{
     if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
-    if (operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen()) return scheduleBookmarkRefresh(false);
+    if ($('#action-confirm') || operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen()) return scheduleBookmarkRefresh(false);
     const report = bookmarkImportRefresh;
     bookmarkImportRefresh = false;
     refresh({ reportImport: report }).catch(()=>toast(t('permissionMissing')));
