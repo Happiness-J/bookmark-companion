@@ -4190,6 +4190,52 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
     assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 0);
     await page.locator('#organize-list input[type="checkbox"]').first().check();
     await page.waitForFunction(() => (document.querySelector('#suggestion-selection').textContent || '').includes('1 of 100 on this page'));
+    await page.locator('#clear-suggestions').click();
+    const sameRow = page.locator('#organize-list .bookmark-row').first();
+    const sameTitle = (await sameRow.locator('.bookmark-title').innerText()).trim();
+    await sameRow.locator('input[type="checkbox"]').check();
+    const sameParent = await page.evaluate(() => {
+      const id = document.querySelector('#organize-list [data-bookmark-id]')?.dataset.bookmarkId;
+      const walk = node => {
+        if (!node) return null;
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(window.testTree[0])?.parentId || '';
+    });
+    await page.evaluate(parentId => {
+      const box = document.querySelector('#organize-list select[data-bookmark-id]');
+      const option = document.createElement('option');
+      option.value = parentId;
+      option.textContent = 'same folder';
+      box.append(option);
+      box.value = parentId;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+    }, sameParent);
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('already in that folder'));
+    const sameResult = await page.locator('#organize-result').innerText();
+    assert.equal(sameResult.includes(sameTitle), true);
+    assert.match(sameResult, /Moved 0/);
+    assert.match(sameResult, /Skipped 1/);
+    assert.equal(await page.evaluate(({ parentId, title }) => {
+      const find = node => {
+        if (!node) return null;
+        if (node.url && node.title === title) return node.parentId;
+        for (const child of node.children || []) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return find(window.testTree[0]);
+    }, { parentId: sameParent, title: sameTitle }), sameParent);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('已经在这个目录里'));
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(english.errors, []);
     await english.context.close();

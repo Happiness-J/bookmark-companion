@@ -2286,16 +2286,19 @@ async function applySelectedSuggestions() {
   if (operationActive) return;
   const available = new Map(suggestions().map(item => [item.bookmark.id,item]));
   const moves = [];
+  const sameFolderMoves = [];
   const orderedIds = [...available.keys()].filter(id => batchSelection.has(id));
   for (const id of orderedIds) {
     const item = available.get(id), select = [...document.querySelectorAll('select[data-bookmark-id]')].find(node=>node.dataset.bookmarkId===id);
     const folderId = select?.value || item?.folder.id;
     if (!item || !folderId) continue;
-    const folder = folderMap.get(folderId); if (!folder || folder.id === item.bookmark.parentId || hasRule(folder,'protect')) continue;
-    moves.push({bookmarkId:id,title:item.bookmark.title,url:item.bookmark.url,fromId:item.bookmark.parentId,fromIndex:item.bookmark.index,fromPath:item.bookmark.path,toId:folder.id,toPath:folder.path,seenFromId:suggestionSources.get(id) || item.bookmark.parentId});
+    const folder = folderMap.get(folderId); if (!folder || hasRule(folder,'protect')) continue;
+    const move = {bookmarkId:id,title:item.bookmark.title,url:item.bookmark.url,fromId:item.bookmark.parentId,fromIndex:item.bookmark.index,fromPath:item.bookmark.path,toId:folder.id,toPath:folder.path,seenFromId:suggestionSources.get(id) || item.bookmark.parentId};
+    if (folder.id === item.bookmark.parentId) sameFolderMoves.push({ ...move, dropReason: 'same-folder' });
+    else moves.push(move);
   }
   if (operationActive) return;
-  if (!moves.length) return toast(language === 'zh' ? '请选择要移动的建议。' : 'Select suggestions to move.');
+  if (!moves.length && !sameFolderMoves.length) return toast(language === 'zh' ? '请选择要移动的建议。' : 'Select suggestions to move.');
   const droppedMoves = [];
   try {
     const live = flattenBookmarks(await chrome.bookmarks.getTree());
@@ -2317,11 +2320,16 @@ async function applySelectedSuggestions() {
       const destination = liveFolders.get(move.toId);
       return !destination || destination.id !== move.toId || destination.managed;
     });
+    for (const move of sameFolderMoves) {
+      const destination = liveFolders.get(move.toId);
+      if (destination && !destination.managed && destination.path !== move.toPath) move.dropReason = 'folder-path-changed';
+    }
     for (const move of moves) {
       const destination = liveFolders.get(move.toId);
       if (destination && !destination.managed && destination.path !== move.toPath) move.toPath = destination.path;
     }
     for (const move of folderGone) droppedMoves.push({ ...move, dropReason: 'invalid-destination' });
+    droppedMoves.push(...sameFolderMoves);
     if (droppedMoves.length) {
       const droppedIds = new Set(droppedMoves.map(move => move.bookmarkId));
       for (let index = moves.length - 1; index >= 0; index -= 1) {
