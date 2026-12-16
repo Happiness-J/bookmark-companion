@@ -3701,6 +3701,12 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#inbox-template-name').fill('New ones');
     await page.locator('#rename-inbox-template').click();
     await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'New ones');
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('only what is in both'));
+    assert.match(await page.locator('#inbox-template-note').textContent(), /Later/);
+    assert.match(await page.locator('#inbox-template-note').textContent(), /saved for/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => document.querySelector('#inbox-template-note') === null);
     await page.evaluate(() => { window.testData.reviewTemplates = { broken: true }; });
     await page.locator('#refresh-button').click();
     await page.locator('[data-view="inbox"]').click();
@@ -4795,5 +4801,158 @@ test('an update keeps old notes, rules, profiles and the index, and says so once
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('a stale suggestion names a deleted bookmark or a missing folder, and a paused batch can resume', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Notes', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: '2', index: 0 },
+      ] },
+      { id: '3', title: 'Inbox', parentId: '1', children: [
+        { id: 'stay', title: 'Stay page', url: 'https://notes.example/stay', parentId: '3', index: 0 },
+        { id: 'gone', title: 'Gone page', url: 'https://notes.example/gone', parentId: '3', index: 1 },
+      ] },
+      { id: '4', title: 'Shelf', parentId: '1', children: [
+        { id: 'one', title: 'Batch one', url: 'https://notes.example/one', parentId: '4', index: 0 },
+        { id: 'two', title: 'Batch two', url: 'https://notes.example/two', parentId: '4', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.toastLog = [];
+      const toast = document.querySelector('#toast');
+      new MutationObserver(() => {
+        const text = toast?.textContent || '';
+        if (text) window.toastLog.push(text);
+      }).observe(toast, { childList: true, characterData: true, subtree: true, attributes: true });
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    const stay = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Stay page' });
+    await stay.waitFor();
+    await stay.locator('input[type="checkbox"]').check();
+    await page.evaluate(() => {
+      const inbox = window.testTree[0].children[0].children.find(item => item.id === '3');
+      inbox.children = inbox.children.filter(item => item.id !== 'stay');
+    });
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(() => (window.toastLog || []).some(item => item.includes('Nothing in this batch was moved')));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const inbox = window.testTree[0].children[0].children.find(item => item.id === '3');
+      inbox.children.push({ id: 'stay', title: 'Stay page', url: 'https://notes.example/stay', parentId: '3', index: inbox.children.length });
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Stay page', { exact: true }).waitFor();
+    const stayBack = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Stay page' });
+    await stayBack.locator('button', { hasText: 'Change folder' }).click();
+    await stayBack.locator('select').selectOption({ label: 'Bookmarks bar / Shelf' });
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children = bar.children.filter(item => item.id !== '4');
+    });
+    await stayBack.locator('button', { hasText: 'Move' }).click();
+    await page.waitForFunction(() => (window.toastLog || []).some(item => item.includes('no longer here')));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: '4', title: 'Shelf', parentId: '1', children: [
+        { id: 'one', title: 'Batch one', url: 'https://notes.example/one', parentId: '4', index: 0 },
+        { id: 'two', title: 'Batch two', url: 'https://notes.example/two', parentId: '4', index: 1 },
+      ] });
+    });
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      if (!bar.children.some(item => item.id === '2')) {
+        bar.children.push({ id: '2', title: 'Notes', parentId: '1', children: [
+          { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: '2', index: 0 },
+        ] });
+      }
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    const stayAgain = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Stay page' });
+    await stayAgain.waitFor();
+    await stayAgain.locator('input[type="checkbox"]').check();
+    await stayAgain.locator('button', { hasText: 'Change folder' }).click();
+    await stayAgain.locator('select').selectOption({ label: 'Bookmarks bar / Notes' });
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === '2').children.some(item => item.id === 'stay'));
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /You can undo this/);
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).first().click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === '3').children.some(item => item.id === 'stay'));
+    assert.match(await page.locator('#toast').innerText(), /Undone/);
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#scope-select').selectOption('4');
+    await page.evaluate(() => {
+      window.fetch = async (url, options) => {
+        window.testRequests.push({ url, body: options?.body });
+        if (!String(url).includes('/chat/completions')) throw new Error('unexpected');
+        const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+        if (input.bookmarks.some(item => item.title === 'Batch one')) {
+          await new Promise((resolveHold, rejectHold) => {
+            const timer = setTimeout(() => rejectHold(new Error('held too long')), 20000);
+            window.releaseAnalysis = () => { clearTimeout(timer); resolveHold(); };
+          });
+        }
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'Synthetic result', tags: [], suggestedFolderId: null }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
+    await page.locator('#pause-analysis').click();
+    await page.evaluate(() => window.releaseAnalysis?.());
+    await page.waitForTimeout(1500);
+    const paused = await page.evaluate(() => document.querySelector('#analysis-failures')?.textContent || document.querySelector('#analysis-progress')?.textContent || '');
+    if (!paused.includes('You stopped this batch') && !paused.includes('Resume')) throw new Error(paused);
+    assert.match(await page.locator('#analysis-failures').textContent(), /Resume/);
+    await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => {
+      const progress = document.querySelector('#analysis-progress')?.textContent || '';
+      const failures = document.querySelector('#analysis-failures')?.textContent || '';
+      return progress.includes('Done 1') || failures.includes('Not finished') || failures.includes('Retry');
+    });
+    assert.match(await page.locator('#analysis-progress').textContent(), /Shelf/);
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/chat/completions')).length), 2);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('#resume-analysis').textContent(), '继续任务');
+    assert.equal(await page.locator('#pause-analysis').textContent(), '暂停');
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
   }
 });

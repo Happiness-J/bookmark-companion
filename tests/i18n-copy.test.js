@@ -180,8 +180,17 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.batchMoveResult.includes('One move'), true);
   assert.equal(strings.zh.batchMoveResult.includes('没有开始'), true);
   assert.equal(strings.en.batchReasonStopped.includes('not started'), true);
-  assert.equal(strings.zh.batchReasonSourceChanged.includes('留在原地'), true);
+  assert.equal(strings.zh.batchReasonSourceChanged.includes('删掉或移走'), true);
+  assert.equal(strings.en.batchReasonSourceChanged.includes('deleted or moved'), true);
+  assert.equal(strings.zh.batchReasonFolderChanged.includes('已经不在'), true);
+  assert.equal(strings.en.batchReasonFolderChanged.includes('no longer here'), true);
+  assert.equal(strings.zh.batchReasonProtected.includes('不能移动或删除'), true);
+  assert.equal(strings.en.batchReasonProtected.includes('cannot be moved or removed'), true);
   assert.equal(app.includes('batchReasonSourceChanged'), true);
+  assert.equal(app.includes('batchReasonFolderChanged'), true);
+  assert.equal(app.includes('batchReasonProtected'), true);
+  assert.match(app, /下面只列出两边都有的/);
+  assert.match(app, /The list is only what is in both/);
   assert.equal(app.includes("status === 'not-started'"), true);
   assert.equal(strings.en.batchMoveBody.includes('{shown}'), true);
   assert.equal(strings.en.batchMoveBody.includes('{hidden}'), true);
