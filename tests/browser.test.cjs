@@ -532,6 +532,13 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(noted.includes('orchid-mark'), false);
     const noteRequests = await page.evaluate(() => window.testRequests.filter(item => String(item.body || '').includes('orchid-mark')).length);
     assert.equal(noteRequests, 0);
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-results .bookmark-why')?.textContent || '').includes('笔记不在向量里'));
+    assert.match(await page.locator('#semantic-status').textContent(), /列出/);
+    assert.match(await page.locator('#semantic-status').textContent(), /搜索词已经发给这个服务/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-results .bookmark-why')?.textContent || '').includes('A note is not in the vector'));
     await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'a').title = 'Modified after index'; });
     page.once('dialog', dialog => dialog.accept());
     await page.evaluate(() => document.querySelector('#semantic-search').click());

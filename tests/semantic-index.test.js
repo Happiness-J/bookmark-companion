@@ -107,17 +107,23 @@ function rejectsCode(promise, code) {
 
 
 test('progress copy counts bookmarks walked, newly saved and already saved', () => {
-  const running = semanticProgressLine({ status: 'running', cursor: 32, total: 70, indexed: 30, skipped: 2 }, 'zh');
+  const running = semanticProgressLine({ status: 'running', cursor: 40, total: 70, indexed: 38, skipped: 2, batchIndexed: 8, batchSkipped: 2 }, 'zh');
   assert.match(running, /正在建立索引/);
-  assert.match(running, /看过 32 \/ 70 条/);
-  assert.match(running, /新写入 30 条/);
+  assert.match(running, /看过 40 \/ 70 条/);
+  assert.match(running, /累计新写入 38 条/);
+  assert.match(running, /累计沿用已有 2 条/);
+  assert.match(running, /这一批新写入 8 条/);
   assert.match(running, /沿用已有 2 条/);
   assert.match(running, /书签没有改动/);
-  const paused = semanticProgressLine({ status: 'paused', cursor: 32, total: 70, indexed: 32, skipped: 0 }, 'en');
+  const paused = semanticProgressLine({ status: 'paused', cursor: 32, total: 70, indexed: 32, skipped: 0, batchIndexed: 32, batchSkipped: 0 }, 'en');
   assert.match(paused, /Indexing stopped here/);
   assert.match(paused, /Looked at 32 of 70/);
-  assert.match(paused, /Newly saved 32/);
+  assert.match(paused, /Newly saved 32 in total/);
+  assert.match(paused, /This batch newly saved 32/);
   assert.match(paused, /Closing the page does not continue it/);
+  const oldPause = semanticProgressLine({ status: 'paused', cursor: 32, total: 70, indexed: 32, skipped: 0 }, 'en');
+  assert.match(oldPause, /Newly saved 32 in total/);
+  assert.doesNotMatch(oldPause, /This batch/);
   const failed = semanticProgressLine({ status: 'failed', cursor: 32, total: 70, indexed: 32, skipped: 0, failure: 'INVALID_VECTORS' }, 'zh');
   assert.match(failed, /返回的向量没法用/);
   assert.match(failed, /这一批没有写入/);

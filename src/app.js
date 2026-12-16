@@ -193,6 +193,14 @@ function translate() {
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = sortControl.value === 'title' ? 'title' : 'recent';
   updateScopeOptions(); render(); renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
+  repaintSemanticHits();
+  const semanticNode = $('#semantic-status');
+  if (semanticNode?.dataset.detail && !semanticActive) {
+    try {
+      const rewritten = semanticStatusFromDetail(JSON.parse(semanticNode.dataset.detail));
+      if (rewritten) semanticNode.textContent = rewritten;
+    } catch { /* keep the line already shown */ }
+  } else if (semanticNode && !semanticActive) rememberSemanticStatus().catch(()=>{});
   if (!analysisController && analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
   const protectionStatus = $('#protection-status');
   if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
@@ -2407,12 +2415,35 @@ async function stoppedIndexLine(store, baseUrl, model) {
     return semanticProgressLine(saved.state, language);
   } catch { return ''; }
 }
-function showSemanticStatus(text) {
+function showSemanticStatus(text, detail) {
   const node = $('#semantic-status');
   if (!node) return;
   node.dataset.live = '1';
   node.dataset.hold = '1';
+  if (detail) node.dataset.detail = JSON.stringify(detail);
+  else delete node.dataset.detail;
   node.textContent = text;
+}
+function semanticStatusFromDetail(detail) {
+  if (!detail || typeof detail !== 'object') return '';
+  if (detail.kind === 'search') {
+    const unfinished = detail.done ? '' : (language === 'zh'
+      ? `索引还没建完。${semanticProgressLine(detail.state || {}, language)}`
+      : `The index is not finished. ${semanticProgressLine(detail.state || {}, language)} `);
+    const inventory = semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension });
+    return `${unfinished}${semanticSearchLine({ language, shown: detail.shown, eligible: detail.eligible, searchable: detail.searchable, heldBack: detail.heldBack, querySent: detail.querySent === true })} ${inventory}`;
+  }
+  return '';
+}
+function semanticHitText(score) {
+  const number = Number(score);
+  const shown = Number.isFinite(number) ? number.toFixed(3) : '';
+  return `${language === 'zh' ? '相似度' : 'Similarity'}: ${shown} · ${semanticHitReason(language)}`;
+}
+function repaintSemanticHits() {
+  document.querySelectorAll('#semantic-results .semantic-hit').forEach(node => {
+    node.textContent = semanticHitText(node.dataset.score);
+  });
 }
 function semanticProgressText(state) {
   showSemanticStatus(semanticProgressLine(state, language));
@@ -2483,7 +2514,7 @@ async function semanticAction(build) {
       const progress = async state => {
       semanticProgressText(state);
       if (state.status !== 'running' && state.status !== 'completed') return;
-      await chrome.storage.local.set({ semanticProgress: { status: state.status, cursor: state.cursor, total: state.total, indexed: state.indexed, skipped: state.skipped, failure: state.failure || '', at: Date.now() } }).catch(()=>{});
+      await chrome.storage.local.set({ semanticProgress: { status: state.status, cursor: state.cursor, total: state.total, indexed: state.indexed, skipped: state.skipped, batchIndexed: state.batchIndexed, batchSkipped: state.batchSkipped, failure: state.failure || '', at: Date.now() } }).catch(()=>{});
     };
       const options = {store,baseUrl,model,apiKey,bookmarks:indexItems,confirmed:true,checkBatch,embedBatch:embedTexts,withLock:withSemanticIndexLock,signal:semanticController.signal,onProgress:progress};
       let state;
@@ -2513,7 +2544,12 @@ async function semanticAction(build) {
       for (const item of ranked) {
         const bookmark = byId.get(records[item.index].id); const indexItem = indexById.get(bookmark?.id);
         if (!bookmark || !indexItem || !await checkBatch([indexItem])) continue;
-        const row = bookmarkRow(bookmark); row.main.append(el('div','bookmark-why',`${language === 'zh' ? '相似度' : 'Similarity'}: ${item.score.toFixed(3)} · ${semanticHitReason(language)}`)); container.append(row.row);
+        const row = bookmarkRow(bookmark);
+        const why = el('div','bookmark-why semantic-hit');
+        why.dataset.score = item.score.toFixed(3);
+        why.textContent = semanticHitText(item.score);
+        row.main.append(why);
+        container.append(row.row);
         shown += 1;
       }
       if (!container.children.length) empty(container, language === 'zh' ? '按意思找没有列出书签。换个说法，或先看下面有没有还没重建索引的书签。书签没有改动。' : 'Search by meaning did not list a bookmark. Try another phrase, or see below if some bookmarks still need the index rebuilt. Bookmarks were not changed.');
@@ -2522,7 +2558,8 @@ async function semanticAction(build) {
         ? `索引还没建完。${semanticProgressLine(indexState.state, language)}`
         : `The index is not finished. ${semanticProgressLine(indexState.state, language)} `);
       const inventory = semanticInventoryLine({ language, stored: indexState.records, dimension: indexState.dimension });
-      showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true })} ${inventory}`);
+      const detail = { kind: 'search', done: indexState.state.status === 'completed', state: indexState.state, stored: indexState.records, dimension: indexState.dimension, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true };
+      showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true })} ${inventory}`, detail);
     }
   } catch (error) {
     const failed = error?.name === 'AbortError' || error?.code === 'DATA_CHANGED';

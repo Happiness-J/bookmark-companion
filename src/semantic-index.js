@@ -53,10 +53,17 @@ function count(value) {
   return Number.isSafeInteger(number) && number >= 0 ? number : 0;
 }
 
+function batchCount(state, key) {
+  const number = Number(state?.[key]);
+  return Number.isSafeInteger(number) && number >= 0 ? number : null;
+}
+
 /**
  * Say how far an index build got. cursor is bookmarks walked, not bookmarks
- * newly written: skipped entries already had a matching vector. A stopped
- * build keeps those vectors and does not continue by itself.
+ * newly written: skipped entries already had a matching vector. indexed and
+ * skipped are totals for this pass. batchIndexed and batchSkipped, when the
+ * caller has them, are only the batch that just finished. A stopped build
+ * keeps those vectors and does not continue by itself.
  */
 export function semanticProgressLine(state = {}, language = 'en') {
   const zh = language === 'zh';
@@ -64,9 +71,16 @@ export function semanticProgressLine(state = {}, language = 'en') {
   const total = count(state.total);
   const written = count(state.indexed);
   const reused = count(state.skipped);
+  const batchWritten = batchCount(state, 'batchIndexed');
+  const batchReused = batchCount(state, 'batchSkipped');
+  const batch = batchWritten == null
+    ? ''
+    : (zh
+      ? `这一批新写入 ${batchWritten} 条，沿用已有 ${batchReused ?? 0} 条。`
+      : `This batch newly saved ${batchWritten} and kept ${batchReused ?? 0} already saved.`);
   const counts = zh
-    ? `看过 ${walked} / ${total} 条，新写入 ${written} 条，沿用已有 ${reused} 条。`
-    : `Looked at ${walked} of ${total}. Newly saved ${written}. Kept ${reused} already saved.`;
+    ? `看过 ${walked} / ${total} 条。累计新写入 ${written} 条，累计沿用已有 ${reused} 条。${batch}`
+    : `Looked at ${walked} of ${total}. Newly saved ${written} in total. Kept ${reused} already saved in total.${batch ? ` ${batch}` : ''} `;
   const failure = embedFailureCopy(state.failure, zh);
   if (state.status === 'completed') {
     return zh
@@ -178,15 +192,24 @@ function exactKeys(value, keys) {
   return value && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
+function batchField(value) {
+  return value == null || (Number.isSafeInteger(value) && value >= 0 && value <= SEMANTIC_LIMITS.batchSize);
+}
 function stateValid(state, namespace) {
-  return exactKeys(state, ['version', 'namespace', 'definition', 'total', 'cursor', 'indexed', 'skipped', 'status', 'failure']) &&
+  const core = ['version', 'namespace', 'definition', 'total', 'cursor', 'indexed', 'skipped', 'status', 'failure'];
+  const withBatch = [...core, 'batchIndexed', 'batchSkipped'];
+  const shape = exactKeys(state, core) || exactKeys(state, withBatch);
+  if (!shape) return false;
+  if ('batchIndexed' in state && (!batchField(state.batchIndexed) || !batchField(state.batchSkipped))) return false;
+  return (
     state.version === VERSION && state.namespace === namespace && HASH.test(state.definition) &&
     Number.isSafeInteger(state.total) && state.total >= 0 && state.total <= SEMANTIC_LIMITS.records &&
     Number.isSafeInteger(state.cursor) && state.cursor >= 0 && state.cursor <= state.total &&
     Number.isSafeInteger(state.indexed) && state.indexed >= 0 &&
     Number.isSafeInteger(state.skipped) && state.skipped >= 0 && state.indexed + state.skipped === state.cursor &&
     STATUS.has(state.status) && (state.status === 'failed' ? FAILURES.has(state.failure) : state.failure === null) &&
-    (state.status !== 'completed' || state.cursor === state.total);
+    (state.status !== 'completed' || state.cursor === state.total)
+  );
 }
 function metaValid(meta, namespace) {
   return exactKeys(meta, ['namespace', 'dimension']) && meta.namespace === namespace && Number.isInteger(meta.dimension) &&
@@ -328,11 +351,19 @@ export async function runSemanticIndex(options = {}) {
         indexed: 0, skipped: 0, status: 'running', failure: null };
     } else {
       if (state.total !== items.length || state.definition !== definition) throw error('DATA_CHANGED');
-      state = { ...state, status: 'running', failure: null };
+      const { batchIndexed: _batchIndexed, batchSkipped: _batchSkipped, ...rest } = state;
+      state = { ...rest, status: 'running', failure: null };
     }
     let dimension = meta?.dimension ?? null;
-    async function save(status, failure = null, records = [], newDimension = dimension) {
+    async function save(status, failure = null, records = [], newDimension = dimension, batch = null) {
       const next = { ...state, status, failure };
+      if (batch) {
+        next.batchIndexed = batch.indexed;
+        next.batchSkipped = batch.skipped;
+      } else if (status === 'running' || status === 'completed') {
+        delete next.batchIndexed;
+        delete next.batchSkipped;
+      }
       await storage(() => store.commit(namespace, { state: copy(next), dimension: newDimension, records: copy(records) }));
       state = next;
       dimension = newDimension;
@@ -388,7 +419,7 @@ export async function runSemanticIndex(options = {}) {
       // Assign only for the atomic commit; on error no success is returned and
       // callers must reload, since storage failure can make the outcome uncertain.
       state = next;
-      await save('running', null, records, dimension ?? vectors[0]?.length ?? null);
+      await save('running', null, records, dimension ?? vectors[0]?.length ?? null, { indexed: missing.length, skipped: batch.length - missing.length });
     }
     if (signal?.aborted) { await save('paused'); return copy(state); }
     await save('completed');
