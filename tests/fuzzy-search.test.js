@@ -209,13 +209,13 @@ test('field weights are frozen with title above URL above path and notes', () =>
   assert.deepEqual({ ...FIELD_WEIGHTS }, { title: 3, url: 2, path: 1, notes: 1 });
 });
 
-test('match reasons name only fields that contain every token exactly', () => {
+test('match reasons name every field that contains one of the words', () => {
   const item = bookmarks[0];
   assert.deepEqual(matchReasons('github', item, metadata.a, 'en'), ['title', 'address']);
   assert.deepEqual(matchReasons('github', item, metadata.a, 'zh'), ['标题', '网址']);
   assert.deepEqual(matchReasons('Research', item, {}, 'en'), ['folder']);
   assert.deepEqual(matchReasons('代码', item, metadata.a, 'zh'), ['摘要']);
-  assert.deepEqual(matchReasons('github 代码', item, metadata.a, 'en'), []);
+  assert.deepEqual(matchReasons('github 代码', item, metadata.a, 'en'), ['title', 'address', 'summary']);
   assert.deepEqual(matchReasons('gthb', item, metadata.a, 'en'), []);
   assert.deepEqual(matchReasons('代码托管', item, metadata.a, 'zh'), ['摘要']);
   assert.deepEqual(matchReasons('dev', item, metadata.a, 'en'), ['tag']);

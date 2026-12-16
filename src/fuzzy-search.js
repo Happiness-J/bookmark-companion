@@ -126,9 +126,10 @@ const MATCH_LABELS = Object.freeze({
 });
 const REASON_FIELDS = Object.freeze(['title', 'url', 'path', 'note', 'summary', 'tags']);
 
-// Which fields a query actually hit, in reading order. A note the person
-// wrote, an AI summary and tags are named separately. Ranking still treats
-// them as one notes field. Language picks the words, not the fields.
+// Which fields a query actually hit, in reading order. A word can land in
+// a different field from the next word. Name every field that holds one of
+// them. A note the person wrote, an AI summary and tags stay separate.
+// Ranking still treats them as one notes field. Language picks the words.
 export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en') {
   const tokens = searchTokens(query);
   if (!tokens.length || !bookmark) return [];
@@ -136,7 +137,7 @@ export function matchReasons(query, bookmark, metadataEntry = {}, language = 'en
   const labels = MATCH_LABELS[language] || MATCH_LABELS.en;
   const hits = [];
   for (const field of REASON_FIELDS) {
-    if (tokens.every(token => exactFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
+    if (tokens.some(token => exactFieldScore(token, fields[field]) !== null)) hits.push(labels[field]);
   }
   return hits;
 }
