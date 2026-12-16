@@ -10,7 +10,7 @@ import { fetchPageEvidence } from './page-analysis.js';
 import { deriveSummaryEvidence } from './summary-evidence.js';
 import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_LIST_LIMIT } from './link-health.js';
 import { readLiveEligibility } from './live-guard.js';
-import { buildExportPayload, clearDataCounts, clearExtensionData, EXPORT_KEYS, extensionDataExportFilename, serializeExportPayload } from './data-export.js';
+import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, extensionDataExportFilename, serializeExportPayload } from './data-export.js';
 import { bookmarkExportFilename, buildBookmarkHtml } from './bookmark-html.js';
 import { createSelectionState, fuzzySearchBookmarks, isSelectionKey, matchReasons, mergeRankedResults } from './fuzzy-search.js';
 import { applyUserNote, applyUserSummary, applyUserTags, mergeAnalysisResult, noteText, reattachMetadata } from './bookmark-notes.js';
@@ -106,7 +106,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 // data" can reset it to null for old installs.
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
-let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false;
+let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
 let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
@@ -307,7 +307,8 @@ function translate() {
   updateScopeOptions(); render(); renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
   repaintSemanticHits();
   const semanticNode = $('#semantic-status');
-  if (semanticNode?.dataset.detail && !semanticActive) {
+  if (semanticNode?.dataset.peer === '1' && !semanticActive) rewritePeerWork();
+  else if (semanticNode?.dataset.detail && !semanticActive) {
     try {
       const rewritten = semanticStatusFromDetail(JSON.parse(semanticNode.dataset.detail));
       if (rewritten) semanticNode.textContent = rewritten;
@@ -315,7 +316,9 @@ function translate() {
   } else if (semanticNode && !semanticActive) rememberSemanticStatus().catch(()=>{});
   if (!analysisController && analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
   const protectionStatus = $('#protection-status');
-  if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
+  if (protectionStatus?.dataset.state === 'draft') showProtectionDraftStatus();
+  else if (protectionStatus?.dataset.state === 'peer') showProtectionPeerStatus();
+  else if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
   const providerLine = currentProviderStatus();
   if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
   restoreEditorDrafts(drafts);
@@ -558,7 +561,13 @@ async function refresh({ reportImport = false } = {}) {
   if (!analysisController) renderAnalysisProgress(data.analysisJob);
   else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   await showUpdateNotice();
+  const peerDetailNow = peerDetail($('#semantic-status'));
+  const peerBusy = $('#semantic-status')?.dataset.peer === '1' && !peerDetailNow.clear && !peerDetailNow.indexGone;
   rememberSemanticStatus({ external: true }).catch(()=>{});
+  if (pendingPeerIndex && !peerBusy) {
+    pendingPeerIndex = false;
+    confirmPeerIndexGone().catch(()=>{});
+  }
   if (reportImport) reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
 }
 
@@ -582,10 +591,8 @@ function semanticSetupGap(baseUrl, model, apiKey) {
 }
 async function rememberSemanticStatus({ modelChanged = false, external = false } = {}) {
   if (semanticActive || !$('#semantic-status')) return;
-  if (external) {
-    delete $('#semantic-status').dataset.peer;
-    delete $('#semantic-status').dataset.live;
-  }
+  if ($('#semantic-status').dataset.peer === '1') return;
+  if (external) delete $('#semantic-status').dataset.live;
   const baseUrl = $('#ai-endpoint')?.value.trim() || '';
   const model = $('#embedding-model')?.value.trim() || '';
   const apiKey = $('#ai-key')?.value || '';
@@ -607,7 +614,7 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   try {
     store = await createIndexedDBSemanticStore();
     const saved = await getSemanticIndexState({ store, baseUrl, model });
-    if (semanticActive || $('#semantic-status').dataset.hold === '1' || (!modelChanged && !external && $('#semantic-status').dataset.live === '1' && $('#semantic-status').dataset.peer !== '1')) return;
+    if (semanticActive || $('#semantic-status').dataset.hold === '1' || $('#semantic-status').dataset.peer === '1' || (!modelChanged && !external && $('#semantic-status').dataset.live === '1')) return;
     if (!saved.state) {
       const query = $('#semantic-query')?.value.trim();
       const missing = language === 'zh'
@@ -783,10 +790,35 @@ async function authorizeProvider(baseUrl) {
   const provider = new URL(baseUrl);
   return chrome.permissions.request({origins:[`${provider.protocol}//${provider.hostname}/*`]});
 }
+function protectionChecksFor(id) {
+  const own = id ? (protectionRules[id] || {}) : {};
+  return Object.fromEntries(RULES.map(rule => [rule, Boolean(own[rule])]));
+}
+function currentProtectionChecks() {
+  return Object.fromEntries(RULES.map(rule => [rule, Boolean($(`#rule-${rule}`)?.checked)]));
+}
+function protectionChecksDiffer(left, right) {
+  return RULES.some(rule => Boolean(left?.[rule]) !== Boolean(right?.[rule]));
+}
+function rememberProtectionDraft() {
+  const id = $('#protected-folder')?.value;
+  if (!id) { protectionDraft = null; return; }
+  const current = currentProtectionChecks();
+  protectionDraft = protectionChecksDiffer(current, protectionChecksFor(id)) ? { id, checks: current } : null;
+  const node = $('#protection-status');
+  if (protectionDraft) showProtectionDraftStatus();
+  else if (node?.dataset.state === 'draft') { delete node.dataset.state; node.textContent = ''; }
+}
 function renderProtection() {
   const selected = $('#protected-folder').value;
-  const own = selected ? (protectionRules[selected] || {}) : {};
-  for (const rule of RULES) $(`#rule-${rule}`).checked = Boolean(own[rule]);
+  const stored = protectionChecksFor(selected);
+  const drafted = protectionDraft?.id === selected ? protectionDraft.checks : null;
+  const shown = drafted || stored;
+  for (const rule of RULES) {
+    const box = $(`#rule-${rule}`);
+    if (box) box.checked = Boolean(shown[rule]);
+  }
+  if (drafted && protectionChecksDiffer(drafted, stored)) showProtectionDraftStatus();
 }
 function renderProfiles() {
   const select = $('#profile-select'); if (!select) return;
@@ -3549,6 +3581,9 @@ $('#clear-index').addEventListener('click',async()=>{
     : 'Delete the local index for the address and model filled in now? An index already built for another address or model stays. Notes, summaries, tags, check results, activity, protection rules, profiles, the access baseline and language stay. Bookmarks are not changed.';
   if (!confirm(indexConfirm)) return;
   let store;
+  localIndexClear = true;
+  const node = $('#semantic-status');
+  if (node) node.dataset.localIndex = '1';
   try {
     store=await createIndexedDBSemanticStore();
     await deleteSemanticIndex({store,baseUrl,model,confirmed:true,withLock:withSemanticIndexLock});
@@ -3559,7 +3594,7 @@ $('#clear-index').addEventListener('click',async()=>{
     chrome.storage.local.set({ semanticRevision: Date.now() }).catch(()=>{});
   }
   catch { toast(language === 'zh' ? '索引没有删掉。当前这个模型的本地索引还在，笔记和记录也还在。书签没有改动。' : 'The index was not deleted. This model’s local index is still there, and so are notes and activity. Bookmarks were not changed.'); }
-  finally { store?.close(); }
+  finally { localIndexClear = false; store?.close(); }
 });
 function clearDataCountLine(counts) {
   const zh = language === 'zh';
@@ -3595,6 +3630,7 @@ $('#clear-data').addEventListener('click',async()=>{
   }
   if (!navigator.locks?.request) return toast(t('grantError'));
   let failedAfterIndex = false;
+  localDataClear = true;
   try {
     await navigator.locks.request('bookmark-companion-analysis',{ifAvailable:true},async analysisLock=>{
       if (!analysisLock) throw new Error('busy');
@@ -3629,7 +3665,7 @@ $('#clear-data').addEventListener('click',async()=>{
       : (language === 'zh'
         ? '没有清除。笔记、记录和按意思找的索引都还在。书签没有改动。'
         : 'Nothing was cleared. Notes, activity and the search-by-meaning index are still here. Bookmarks were not changed.'));
-  }
+  } finally { localDataClear = false; }
 });
 $('#select-suggestions').addEventListener('click',()=>{ batchSelection = new Set(suggestions().map(item=>item.bookmark.id)); renderOrganize(); });
 $('#select-shown-suggestions').addEventListener('click',()=>{
@@ -3649,7 +3685,13 @@ $('#clear-suggestions').addEventListener('click',()=>{ batchSelection.clear(); r
 $('#select-inbox').addEventListener('click',()=>selectInboxSuggestions());
 $('#apply-inbox').addEventListener('click',()=>applyInboxSuggestions());
 $('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions());
-$('#protected-folder').addEventListener('change',renderProtection);
+$('#protected-folder').addEventListener('change', () => {
+  protectionDraft = null;
+  const node = $('#protection-status');
+  if (node?.dataset.state === 'draft') { delete node.dataset.state; node.textContent = ''; }
+  renderProtection();
+});
+for (const rule of RULES) $(`#rule-${rule}`)?.addEventListener('change', rememberProtectionDraft);
 function protectionStatusMessage(active) {
   const saved = language === 'zh'
     ? '已保存。整理建议、重复处理和链接检查里的删除都按新规则重画。旧的建议不再能移动或删除。切过去就能看到新的标记。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
@@ -3663,7 +3705,32 @@ function showProtectionStatus(active) {
   const node = $('#protection-status');
   if (!node) return;
   node.dataset.state = active ? 'saved' : 'cleared';
+  node.dataset.localSave = '1';
   node.textContent = protectionStatusMessage(active);
+}
+function protectionDraftMessage() {
+  return language === 'zh'
+    ? '另一页已经保存了这个目录的规则。这里还是你没保存的勾选。再点保存会按这一页留下。'
+    : 'Another page already saved this folder’s rules. These boxes are still the ones you have not saved. Saving again keeps this page.';
+}
+function protectionPeerMessage() {
+  return language === 'zh'
+    ? '另一页保存了目录规则。这一页的勾选已经换成那一页留下的。打开整理建议、重复处理或链接检查就能看到新标记。'
+    : 'Another page saved the folder rules. The boxes on this page now match what that page left. Open folder suggestions, duplicates or link check to see the new marks.';
+}
+function showProtectionDraftStatus() {
+  const node = $('#protection-status');
+  if (!node) return;
+  delete node.dataset.localSave;
+  node.dataset.state = 'draft';
+  node.textContent = protectionDraftMessage();
+}
+function showProtectionPeerStatus() {
+  const node = $('#protection-status');
+  if (!node) return;
+  delete node.dataset.localSave;
+  node.dataset.state = 'peer';
+  node.textContent = protectionPeerMessage();
 }
 $('#save-protection').addEventListener('click',async()=>{
   const id = $('#protected-folder').value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive) return;
@@ -3677,6 +3744,7 @@ $('#save-protection').addEventListener('click',async()=>{
       protectionRules = next;
       await chrome.storage.local.set({protectionRules});
     });
+    protectionDraft = null;
     showProtectionStatus(active);
     batchSelection.clear();
     ruleListsStale = true;
@@ -4018,15 +4086,99 @@ function peerWorkLine(changes) {
   }
   return '';
 }
+function peerDetail(node) {
+  try { return JSON.parse(node?.dataset.peerDetail || '{}') || {}; }
+  catch { return {}; }
+}
+function peerClearLine() {
+  return language === 'zh'
+    ? '另一页清除了插件数据。笔记、标签、摘要、检查结果、操作记录和按意思找的索引都没了。书签、目录规则和已保存的配置还在。这一页不会接着发送。'
+    : 'Another page cleared the extension data. Notes, tags, summaries, check results, activity and the search-by-meaning index are gone. Bookmarks, folder rules and saved setups are still here. This page does not go on to send anything.';
+}
+function peerIndexGoneLine() {
+  return language === 'zh'
+    ? '另一页删掉了当前这个地址和模型的本地索引。别的模型的索引还在。笔记、记录和目录规则都还在。这一页不会接着建立，也不会发送。'
+    : 'Another page deleted the local index for the address and model filled in now. An index for another model stays. Notes, activity and folder rules are still here. This page does not continue the index and sends nothing.';
+}
 function showPeerWork(changes) {
   const line = peerWorkLine(changes);
   if (!line) return false;
   const node = $('#semantic-status');
   if (!node || semanticActive) return true;
+  const detail = peerDetail(node);
+  if (changes.semanticProgress?.newValue) detail.index = changes.semanticProgress.newValue;
+  else if ('semanticProgress' in changes) delete detail.index;
+  if (changes.analysisJob?.newValue) detail.analysis = storedAnalysisJob(changes.analysisJob.newValue);
+  else if ('analysisJob' in changes) delete detail.analysis;
+  delete detail.clear;
+  delete detail.indexGone;
   node.dataset.peer = '1';
   node.dataset.live = '1';
+  node.dataset.peerDetail = JSON.stringify(detail);
   node.textContent = line;
   return true;
+}
+function storedValueCleared(key, value) {
+  const cleared = CLEARED_STORAGE_STATE[key];
+  if (Array.isArray(cleared)) return Array.isArray(value) && value.length === 0;
+  if (cleared && typeof cleared === 'object') return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
+  return value == null;
+}
+function looksLikeDataClear(changes) {
+  return Object.keys(CLEARED_STORAGE_STATE).every(key => key in changes && storedValueCleared(key, changes[key]?.newValue));
+}
+function showPeerClear() {
+  const node = $('#semantic-status');
+  if (!node || semanticActive || localDataClear) return;
+  node.dataset.peer = '1';
+  node.dataset.live = '1';
+  node.dataset.peerDetail = JSON.stringify({ clear: true });
+  node.textContent = peerClearLine();
+}
+async function confirmPeerIndexGone() {
+  if (localIndexClear || localDataClear || semanticActive) return;
+  const baseUrl = $('#ai-endpoint')?.value.trim() || '';
+  const model = $('#embedding-model')?.value.trim() || '';
+  if (!baseUrl || !model) return;
+  let store;
+  try {
+    store = await createIndexedDBSemanticStore();
+    const saved = await getSemanticIndexState({ store, baseUrl, model });
+    if (!saved.state) showPeerIndexGone();
+  } catch { /* a missing read is not proof the other page deleted the index */ }
+  finally { store?.close(); }
+}
+function showPeerIndexGone() {
+  const node = $('#semantic-status');
+  if (!node || semanticActive || localDataClear || localIndexClear || node.dataset.localIndex === '1') return;
+  const baseUrl = $('#ai-endpoint')?.value.trim() || '';
+  const model = $('#embedding-model')?.value.trim() || '';
+  if (!baseUrl || !model) return;
+  node.dataset.peer = '1';
+  node.dataset.live = '1';
+  node.dataset.peerDetail = JSON.stringify({ indexGone: true });
+  node.textContent = peerIndexGoneLine();
+}
+function rewritePeerWork() {
+  const node = $('#semantic-status');
+  if (!node || node.dataset.peer !== '1') return;
+  const detail = peerDetail(node);
+  if (detail.clear) { node.textContent = peerClearLine(); return; }
+  const line = peerWorkLine({
+    semanticProgress: detail.index ? { newValue: detail.index } : undefined,
+    analysisJob: detail.analysis ? { newValue: detail.analysis } : undefined,
+  });
+  if (line) { node.textContent = line; return; }
+  if (detail.indexGone) node.textContent = peerIndexGoneLine();
+}
+function notePeerProtection(changes) {
+  if (!('protectionRules' in changes) || localDataClear) return;
+  const node = $('#protection-status');
+  if (node?.dataset.localSave === '1') return;
+  if (node?.dataset.state === 'saved' || node?.dataset.state === 'cleared') return;
+  const selected = $('#protected-folder')?.value;
+  if (protectionDraft && protectionDraft.id === selected) { showProtectionDraftStatus(); return; }
+  if (!protectionDraft) showProtectionPeerStatus();
 }
 function onStoredViewChanged(changes, area) {
   if (area !== 'local') return;
@@ -4036,6 +4188,16 @@ function onStoredViewChanged(changes, area) {
   const runningOnly = keys.every(key => key === 'semanticProgress' || key === 'analysisJob');
   const analysisSettled = 'analysisJob' in changes && analysisStillRunning(changes.analysisJob.oldValue) && !analysisStillRunning(changes.analysisJob.newValue);
   const indexSettled = 'semanticRevision' in changes;
+  if (looksLikeDataClear(changes)) showPeerClear();
+  else if ('semanticRevision' in changes && !('semanticProgress' in changes) && changes.semanticRevision.newValue !== changes.semanticRevision.oldValue) pendingPeerIndex = true;
+  notePeerProtection(changes);
+  const node = $('#semantic-status');
+  const detail = peerDetail(node);
+  if (!peerWorkLine(changes) && node?.dataset.peer === '1' && !detail.clear && !detail.indexGone && ('semanticProgress' in changes || 'analysisJob' in changes)) {
+    delete node.dataset.peer;
+    delete node.dataset.live;
+    delete node.dataset.peerDetail;
+  }
   if (runningOnly && !analysisSettled && !indexSettled && showPeerWork(changes)) return;
   showPeerWork(changes);
   scheduleBookmarkRefresh(false);

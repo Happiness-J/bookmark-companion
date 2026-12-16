@@ -3576,15 +3576,12 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
       throw new Error(`clear A:${await pageA.locator('#semantic-status').textContent()}\ntoast:${await pageA.locator('#toast').textContent()}`);
     }
     try {
-      await pageB.waitForFunction(() => {
-        const text = document.querySelector('#semantic-status')?.textContent || '';
-        return text.includes('先点') && !text.includes('实际保存');
-      });
+      await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页删掉了'));
     } catch (error) {
       throw new Error(`A:${await pageA.locator('#semantic-status').textContent()}\nB:${await pageB.locator('#semantic-status').textContent()}`);
     }
     const cleared = await pageB.locator('#semantic-status').textContent();
-    assert.match(cleared, /先点「建立或继续索引」/);
+    assert.match(cleared, /不会接着建立/);
     assert.equal(cleared.includes('实际保存'), false);
     await pageA.locator('details.fold').filter({ has: pageA.locator('#profile-name') }).evaluate(node => { node.open = true; });
     await pageA.locator('#profile-name').fill('Mock setup');
@@ -3592,15 +3589,26 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     await pageA.locator('#save-profile').click();
     await pageB.locator('details.fold').filter({ has: pageB.locator('#profile-select') }).evaluate(node => { node.open = true; });
     await pageB.waitForFunction(() => (document.querySelector('#profile-select')?.textContent || '').includes('Mock setup'));
+    await pageB.locator('#protected-folder').selectOption('2');
+    await pageB.locator('#rule-noCloud').check();
     await pageA.locator('#protected-folder').selectOption('2');
     await pageA.locator('#rule-protect').check();
     await pageA.locator('#save-protection').click();
+    await pageB.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('没保存的勾选'));
+    assert.equal(await pageB.locator('#rule-noCloud').isChecked(), true);
+    assert.equal(await pageB.locator('#rule-protect').isChecked(), false);
     await pageB.locator('[data-view="library"]').click();
     await pageB.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('不能移动或删除'));
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await pageA.locator('[data-view="library"]').click();
+    await pageA.locator('#search-input').fill('');
+    await pageA.locator('#library-list').getByText('Alpha notes', { exact: true }).waitFor();
     const noteA = pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' });
     const noteB = pageB.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' });
     await noteA.getByRole('button', { name: '编辑笔记' }).click();
+    await pageB.locator('[data-view="library"]').click();
+    await pageB.locator('#search-input').fill('');
     await noteB.getByRole('button', { name: '编辑笔记' }).click();
     await pageA.locator('.note-editor textarea').fill('note from page A');
     await pageB.locator('.note-editor textarea').fill('note from page B');
@@ -3615,15 +3623,37 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     }));
     await pageB.locator('[data-view="settings"]').click();
     await pageB.locator('#advanced-settings').evaluate(node => { node.open = true; });
-    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页有分析任务'));
+    try {
+      await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页有分析任务'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`status:${await pageB.locator('#semantic-status').textContent()} endpoint:${await pageB.locator('#ai-endpoint').inputValue()} errors:${errors.join('|')}`);
+    }
     assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着分析/);
     await pageA.evaluate(() => window.chrome.storage.local.set({
       semanticProgress: { status: 'running', cursor: 1, total: 2, indexed: 0, skipped: 0, failure: '', at: Date.now() },
     }));
-    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页正在建立索引'));
+    try {
+      await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页正在建立索引'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`index status:${await pageB.locator('#semantic-status').textContent()}`);
+    }
     assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着建/);
-    await pageA.evaluate(() => window.chrome.storage.local.set({ analysisJob: null, semanticProgress: null }));
+    assert.match(await pageB.locator('#semantic-status').textContent(), /看过 1 \/ 2 条/);
+    await pageB.locator('#refresh-button').click();
+    try {
+      await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('看过 1 / 2 条'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`after refresh:${await pageB.locator('#semantic-status').textContent()}`);
+    }
+    assert.match(await pageB.locator('#semantic-status').textContent(), /另一页正在建立索引/);
     await pageB.locator('#language-toggle').click();
+    try {
+      await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Another page is building the index'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`english status:${await pageB.locator('#semantic-status').textContent()} lang:${await pageB.evaluate(() => document.documentElement.lang)}`);
+    }
+    assert.match(await pageB.locator('#semantic-status').textContent(), /Looked at 1 of 2/);
+    await pageA.evaluate(() => window.chrome.storage.local.set({ analysisJob: null, semanticProgress: null }));
     await pageB.waitForFunction(() => document.documentElement.lang === 'en');
     await pageA.waitForFunction(() => document.documentElement.lang === 'en');
     assert.match(await pageA.locator('#library-list').innerText(), /Cannot be moved or removed/);
@@ -3637,15 +3667,19 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     pageA.once('dialog', dialog => dialog.accept());
     await pageA.locator('#clear-index').click();
     await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('已删除'));
-    await pageB.waitForFunction(() => {
-      const text = document.querySelector('#semantic-status')?.textContent || '';
-      return text.includes('先点') && !text.includes('实际保存');
-    });
+    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页删掉了'));
+    assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着建立/);
+    assert.equal((await pageB.locator('#semantic-status').textContent()).includes('实际保存'), false);
     await pageA.locator('[data-view="settings"]').click();
     pageA.once('dialog', dialog => dialog.dismiss());
     await pageA.locator('#clear-data').click();
     await pageA.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
     await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('插件数据已清除'));
+    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页清除了插件数据'));
+    assert.match(await pageB.locator('#semantic-status').textContent(), /目录规则/);
+    await pageB.locator('#language-toggle').click();
+    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Another page cleared'));
+    await pageB.locator('#language-toggle').click();
     await pageB.locator('[data-view="library"]').click();
     await pageB.waitForFunction(() => !(document.querySelector('#library-list')?.textContent || '').includes('note from page B'));
     assert.match(await pageB.locator('#profile-select').innerText(), /Mock setup/);
