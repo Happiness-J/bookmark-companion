@@ -391,7 +391,10 @@ function semanticSetupGap(baseUrl, model, apiKey) {
 }
 async function rememberSemanticStatus({ modelChanged = false, external = false } = {}) {
   if (semanticActive || !$('#semantic-status')) return;
-  if (external && $('#semantic-status').dataset.live === '1') return;
+  if (external) {
+    delete $('#semantic-status').dataset.peer;
+    delete $('#semantic-status').dataset.live;
+  }
   const baseUrl = $('#ai-endpoint')?.value.trim() || '';
   const model = $('#embedding-model')?.value.trim() || '';
   const apiKey = $('#ai-key')?.value || '';
@@ -413,7 +416,7 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   try {
     store = await createIndexedDBSemanticStore();
     const saved = await getSemanticIndexState({ store, baseUrl, model });
-    if (semanticActive || $('#semantic-status').dataset.hold === '1' || (!modelChanged && !external && $('#semantic-status').dataset.live === '1')) return;
+    if (semanticActive || $('#semantic-status').dataset.hold === '1' || (!modelChanged && !external && $('#semantic-status').dataset.live === '1' && $('#semantic-status').dataset.peer !== '1')) return;
     if (!saved.state) {
       const query = $('#semantic-query')?.value.trim();
       const missing = language === 'zh'
@@ -648,6 +651,9 @@ function bookmarkRow(bookmark) {
   if (Array.isArray(extra?.tags)) for (const tag of extra.tags) if (typeof tag === 'string' && tag.trim()) main.append(el('span','tag',tag));
   row.append(icon,main); return { row, main };
 }
+function noteDraftsOpen() {
+  return Boolean(document.querySelector('[data-note-editor], [data-tag-editor]'));
+}
 function noteEditor(bookmark, actions) {
   const button = el('button', 'button subtle small-button', noteText(metadata[bookmark.id]).trim() ? (language === 'zh' ? '编辑笔记' : 'Edit note') : (language === 'zh' ? '加笔记' : 'Add note'));
   button.type = 'button';
@@ -669,6 +675,7 @@ function openNoteEditor(bookmark) {
   const field = document.createElement('textarea');
   field.rows = 4;
   field.value = noteText(metadata[bookmark.id]);
+  field.dataset.openedNote = field.value;
   field.setAttribute('aria-label', language === 'zh' ? '笔记' : 'Note');
   const hint = el('p', 'small', language === 'zh' ? '留空再保存会去掉笔记。摘要还在。最多 4000 字。按意思找不含这篇笔记；改笔记不会让已有向量失效。' : 'Saving an empty note removes it. A summary stays. 4,000 characters at most. Search by meaning does not include this note, and editing it does not make a saved vector stale.');
   const save = el('button', 'button primary small-button', language === 'zh' ? '保存笔记' : 'Save note');
@@ -695,6 +702,7 @@ function openTagEditor(bookmark) {
   field.type = 'text';
   const current = Array.isArray(metadata[bookmark.id]?.tags) ? metadata[bookmark.id].tags.filter(tag => typeof tag === 'string') : [];
   field.value = current.join(', ');
+  field.dataset.openedTags = field.value;
   field.setAttribute('aria-label', language === 'zh' ? '标签' : 'Tags');
   const hint = el('p', 'small', language === 'zh' ? '用逗号分开。留空再保存会去掉标签。摘要还在。最多 8 个，每个最多 40 字。改标签不会改书签，也不会改摘要。' : 'Separate tags with commas. Saving an empty field removes them. A summary stays. 8 tags at most, 40 characters each. Editing tags does not change the bookmark or the summary.');
   const save = el('button', 'button primary small-button', language === 'zh' ? '保存标签' : 'Save tags');
@@ -717,10 +725,13 @@ async function saveUserTags(bookmark, value, button) {
     : (language === 'zh' ? '有一个标签超过 40 字，没有保存。' : 'One tag is over 40 characters, so they were not saved.'));
   button.disabled = true;
   operationActive = true;
+  const openedTags = button.form?.querySelector('[data-opened-tags]')?.dataset.openedTags ?? '';
+  let storedTags = openedTags;
   try {
     await withMetadataLock(async () => {
       const stored = await chrome.storage.local.get({ metadata: {} });
       const next = { ...storedObject(stored.metadata) };
+      storedTags = Array.isArray(next[bookmark.id]?.tags) ? next[bookmark.id].tags.filter(tag => typeof tag === 'string').join(', ') : '';
       const again = applyUserTags(next[bookmark.id], value);
       if (!again.ok) throw new Error(again.reason);
       if (again.entry) next[bookmark.id] = again.entry;
@@ -728,7 +739,10 @@ async function saveUserTags(bookmark, value, button) {
       await chrome.storage.local.set({ metadata: next });
       metadata = next;
     });
-    toast(result.removed
+    const changedElsewhere = openedTags !== storedTags && openedTags !== value;
+    toast(changedElsewhere
+      ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。' : 'Tags were saved from this page. What the other page had open is not what stayed.')
+      : result.removed
       ? (language === 'zh' ? '标签已去掉。书签和摘要还在。' : 'Tags removed. The bookmark and summary are still there.')
       : (language === 'zh' ? '标签已保存。书签和摘要没有改动。' : 'Tags saved. The bookmark and summary were not changed.'));
     render();
@@ -747,10 +761,13 @@ async function saveUserNote(bookmark, value, button) {
   if (!result.ok) return toast(language === 'zh' ? '笔记超过 4000 字，没有保存。' : 'That note is over 4,000 characters, so it was not saved.');
   button.disabled = true;
   operationActive = true;
+  const openedNote = button.form?.querySelector('[data-opened-note]')?.dataset.openedNote ?? '';
+  let storedNote = openedNote;
   try {
     await withMetadataLock(async () => {
       const stored = await chrome.storage.local.get({ metadata: {} });
       const next = { ...storedObject(stored.metadata) };
+      storedNote = noteText(next[bookmark.id]);
       const again = applyUserNote(next[bookmark.id], value);
       if (!again.ok) throw new Error('too-long');
       if (again.entry) next[bookmark.id] = again.entry;
@@ -758,7 +775,10 @@ async function saveUserNote(bookmark, value, button) {
       await chrome.storage.local.set({ metadata: next });
       metadata = next;
     });
-    toast(result.removed ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.') : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.'));
+    const changedElsewhere = openedNote !== storedNote && openedNote !== value;
+    toast(changedElsewhere
+      ? (language === 'zh' ? '笔记已按这一页保存。另一页刚才打开的内容和现在留下的不一样。按意思找不含这篇笔记。' : 'The note was saved from this page. What the other page had open is not what stayed. Search by meaning does not include this note.')
+      : result.removed ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.') : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.'));
     render();
   } catch (error) {
     button.disabled = false;
@@ -1969,7 +1989,11 @@ async function semanticAction(build) {
     };
     if (build) {
       let restart = false;
-      const progress = state => { semanticProgressText(state); };
+      const progress = async state => {
+      semanticProgressText(state);
+      if (state.status !== 'running' && state.status !== 'completed') return;
+      await chrome.storage.local.set({ semanticProgress: { status: state.status, cursor: state.cursor, total: state.total, indexed: state.indexed, skipped: state.skipped, failure: state.failure || '', at: Date.now() } }).catch(()=>{});
+    };
       const options = {store,baseUrl,model,apiKey,bookmarks:indexItems,confirmed:true,checkBatch,embedBatch:embedTexts,withLock:withSemanticIndexLock,signal:semanticController.signal,onProgress:progress};
       let state;
       try { state = await runSemanticIndex(options); }
@@ -2047,8 +2071,8 @@ async function semanticAction(build) {
     semanticActive = false;
     if (pendingSemanticNotice) {
       pendingSemanticNotice = false;
-      chrome.storage.local.set({ semanticRevision: Date.now() }).catch(()=>{});
-    }
+      chrome.storage.local.set({ semanticRevision: Date.now(), semanticProgress: null }).catch(()=>{});
+    } else chrome.storage.local.set({ semanticProgress: null }).catch(()=>{});
   }
 }
 function setAnalysisBusy(busy) {
@@ -3123,10 +3147,46 @@ $('#export-bookmarks').addEventListener('click',async()=>{
   downloadExport(filename, new Blob([html], { type: 'text/html' }), t('metaBookmarkExport'));
 });
 
+function analysisStillRunning(job) {
+  const readable = storedAnalysisJob(job);
+  return Boolean(readable && (readable.pending?.length || readable.processing?.length));
+}
+function peerWorkLine(changes) {
+  const analysis = changes.analysisJob?.newValue;
+  const readable = storedAnalysisJob(analysis);
+  const index = changes.semanticProgress?.newValue;
+  if (index && index.status === 'running') {
+    return language === 'zh'
+      ? `另一页正在建立索引。${semanticProgressLine(index, language)}这一页不会接着建，也不会发送。`
+      : `Another page is building the index. ${semanticProgressLine(index, language)} This page does not continue it and sends nothing.`;
+  }
+  if (readable && (readable.pending?.length || readable.processing?.length)) {
+    return language === 'zh'
+      ? `另一页有分析任务。${analysisProgressLine(readable)}这一页不会接着分析，也不会发送。`
+      : `Another page has an analysis job. ${analysisProgressLine(readable)} This page does not continue it and sends nothing.`;
+  }
+  return '';
+}
+function showPeerWork(changes) {
+  const line = peerWorkLine(changes);
+  if (!line) return false;
+  const node = $('#semantic-status');
+  if (!node || semanticActive) return true;
+  node.dataset.peer = '1';
+  node.dataset.live = '1';
+  node.textContent = line;
+  return true;
+}
 function onStoredViewChanged(changes, area) {
   if (area !== 'local') return;
-  const watched = ['language', 'librarySort', 'newOnly', 'searchEngines', 'emptyFolderActions', 'metadata', 'history', 'checks', 'semanticRevision'];
-  if (!watched.some(key => key in changes)) return;
+  const keys = Object.keys(changes);
+  const watched = ['language', 'librarySort', 'newOnly', 'searchEngines', 'emptyFolderActions', 'metadata', 'history', 'checks', 'semanticRevision', 'protectionRules', 'profiles', 'analysisJob', 'semanticProgress', REVIEW_TEMPLATE_KEY, LOCAL_PRESET_KEY];
+  if (!keys.some(key => watched.includes(key))) return;
+  const runningOnly = keys.every(key => key === 'semanticProgress' || key === 'analysisJob');
+  const analysisSettled = 'analysisJob' in changes && analysisStillRunning(changes.analysisJob.oldValue) && !analysisStillRunning(changes.analysisJob.newValue);
+  const indexSettled = 'semanticRevision' in changes;
+  if (runningOnly && !analysisSettled && !indexSettled && showPeerWork(changes)) return;
+  showPeerWork(changes);
   scheduleBookmarkRefresh(false);
 }
 function subscribeBookmarkChanges() {
@@ -3149,7 +3209,7 @@ function scheduleBookmarkRefresh(reportImport = false) {
   if (reportImport) bookmarkImportRefresh = true;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(()=>{
-    if (operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight) return scheduleBookmarkRefresh(false);
+    if (operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen()) return scheduleBookmarkRefresh(false);
     const report = bookmarkImportRefresh;
     bookmarkImportRefresh = false;
     refresh({ reportImport: report }).catch(()=>toast(t('permissionMissing')));

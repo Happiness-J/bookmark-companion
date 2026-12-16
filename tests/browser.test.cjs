@@ -2974,6 +2974,70 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     const cleared = await pageB.locator('#semantic-status').textContent();
     assert.match(cleared, /先点「建立或继续索引」/);
     assert.equal(cleared.includes('实际保存'), false);
+    await pageA.locator('details.fold').filter({ has: pageA.locator('#profile-name') }).evaluate(node => { node.open = true; });
+    await pageA.locator('#profile-name').fill('Mock setup');
+    await pageA.locator('#ai-model').fill('model-one');
+    await pageA.locator('#save-profile').click();
+    await pageB.locator('details.fold').filter({ has: pageB.locator('#profile-select') }).evaluate(node => { node.open = true; });
+    await pageB.waitForFunction(() => (document.querySelector('#profile-select')?.textContent || '').includes('Mock setup'));
+    await pageA.locator('#protected-folder').selectOption('2');
+    await pageA.locator('#rule-protect').check();
+    await pageA.locator('#save-protection').click();
+    await pageB.locator('[data-view="library"]').click();
+    await pageB.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('不能移动或删除'));
+    await pageA.locator('[data-view="library"]').click();
+    const noteA = pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' });
+    const noteB = pageB.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' });
+    await noteA.getByRole('button', { name: '编辑笔记' }).click();
+    await noteB.getByRole('button', { name: '编辑笔记' }).click();
+    await pageA.locator('.note-editor textarea').fill('note from page A');
+    await pageB.locator('.note-editor textarea').fill('note from page B');
+    await pageA.locator('.note-editor button[type="submit"]').click();
+    await pageA.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已保存'));
+    assert.equal(await pageB.locator('.note-editor textarea').inputValue(), 'note from page B');
+    await pageB.locator('.note-editor button[type="submit"]').click();
+    await pageB.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('另一页刚才打开的内容'));
+    await pageA.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('note from page B'));
+    await pageA.evaluate(() => window.chrome.storage.local.set({
+      analysisJob: { jobId: 'job-1', scopeId: 'all', bookmarks: [{ id: 'b', title: 'Alpha notes', url: 'https://alpha.example/notes' }], complete: [], pending: [0], processing: [], failed: [] },
+    }));
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页有分析任务'));
+    assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着分析/);
+    await pageA.evaluate(() => window.chrome.storage.local.set({
+      semanticProgress: { status: 'running', cursor: 1, total: 2, indexed: 0, skipped: 0, failure: '', at: Date.now() },
+    }));
+    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页正在建立索引'));
+    assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着建/);
+    await pageA.evaluate(() => window.chrome.storage.local.set({ analysisJob: null, semanticProgress: null }));
+    await pageB.locator('#language-toggle').click();
+    await pageB.waitForFunction(() => document.documentElement.lang === 'en');
+    await pageA.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await pageA.locator('#library-list').innerText(), /Cannot be moved or removed/);
+    await pageB.locator('#language-toggle').click();
+    await pageA.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await pageA.locator('[data-view="settings"]').click();
+    await pageA.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await pageA.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await pageA.locator('#embedding-model').fill('embedding-one');
+    await pageA.locator('#ai-key').fill('fake-key');
+    pageA.once('dialog', dialog => dialog.accept());
+    await pageA.locator('#clear-index').click();
+    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('已删除'));
+    await pageB.waitForFunction(() => {
+      const text = document.querySelector('#semantic-status')?.textContent || '';
+      return text.includes('先点') && !text.includes('实际保存');
+    });
+    await pageA.locator('[data-view="settings"]').click();
+    pageA.once('dialog', dialog => dialog.dismiss());
+    await pageA.locator('#clear-data').click();
+    await pageA.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('插件数据已清除'));
+    await pageB.locator('[data-view="library"]').click();
+    await pageB.waitForFunction(() => !(document.querySelector('#library-list')?.textContent || '').includes('note from page B'));
+    assert.match(await pageB.locator('#profile-select').innerText(), /Mock setup/);
+    assert.match(await pageB.locator('#library-list').innerText(), /Cannot be moved or removed|不能移动或删除/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

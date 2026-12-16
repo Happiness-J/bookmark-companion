@@ -228,8 +228,8 @@ function validSignal(signal) {
   return signal == null || (typeof signal.aborted === 'boolean' &&
     typeof signal.addEventListener === 'function' && typeof signal.removeEventListener === 'function');
 }
-function notify(onProgress, state) {
-  try { if (onProgress) Promise.resolve(onProgress(copy(state))).catch(() => {}); } catch { /* observer only */ }
+async function notify(onProgress, state) {
+  try { if (onProgress) await Promise.resolve(onProgress(copy(state))); } catch { /* observer only */ }
 }
 
 /** Default browser cross-context lock. No timeout: use the UI abort signal for
@@ -326,7 +326,7 @@ export async function runSemanticIndex(options = {}) {
       await storage(() => store.commit(namespace, { state: copy(next), dimension: newDimension, records: copy(records) }));
       state = next;
       dimension = newDimension;
-      notify(onProgress, state);
+      await notify(onProgress, state);
     }
     await save('running');
     while (state.cursor < items.length) {
