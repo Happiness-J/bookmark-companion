@@ -505,6 +505,10 @@ export async function createIndexedDBSemanticStore({ indexedDB = globalThis.inde
       tx.objectStore('states').clear();
       tx.objectStore('meta').clear();
     }),
+    countAll: () => transaction(['records'], 'readonly', (tx, done) => {
+      const req = tx.objectStore('records').count();
+      req.onsuccess = () => done(req.result);
+    }),
     close: () => db.close(),
   };
 }

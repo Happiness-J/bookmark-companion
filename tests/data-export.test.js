@@ -1,7 +1,7 @@
 // Run directly with Node's built-in test runner; no browser or network required.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExportPayload, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, extensionDataExportFilename, serializeExportPayload } from '../src/data-export.js';
+import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, extensionDataExportFilename, serializeExportPayload } from '../src/data-export.js';
 
 const sampleData = {
   metadata: { b1: { summary: 'Example summary', tags: ['example'] } },
@@ -138,4 +138,59 @@ test('an empty library still exports every section and the same clock as the fil
   const text = serializeExportPayload(payload);
   assert.equal(JSON.parse(text).analysisJob, null);
   assert.equal(text.includes('semanticIndex'), false);
+});
+
+test('clear confirmation counts notes, summaries, tags and the whole index separately', () => {
+  const counts = clearDataCounts({
+    metadata: {
+      a: { note: 'Keep this', summary: 'A summary', tags: ['one'] },
+      b: { note: '   ', summary: '', tags: ['', '  '] },
+      c: { tags: ['two'] },
+    },
+    checks: { a: { status: 'online' }, b: { status: 'offline' } },
+    history: [{ id: 'h1' }],
+    analysisJob: { pending: [1] },
+    emptyFolderActions: { f1: { action: 'confirmed' } },
+    reviewTemplates: [{ id: 'v1' }, { id: 'v2' }],
+    localModelPresets: [],
+    protectionRules: { f1: { protect: true } },
+    profiles: [{ id: 'p1' }],
+    language: 'en',
+    newBookmarksSince: 42,
+  }, 3);
+  assert.deepEqual(counts, {
+    notes: 1,
+    summaries: 1,
+    tags: 2,
+    checks: 2,
+    activity: 1,
+    analysis: 1,
+    index: 3,
+    emptyFolders: 1,
+    views: 2,
+    presets: 0,
+  });
+});
+
+test('clear confirmation treats a missing index count as zero and ignores rules', () => {
+  const counts = clearDataCounts({ protectionRules: { f1: { protect: true } }, profiles: [{ id: 'p1' }] }, -1);
+  assert.equal(counts.index, 0);
+  assert.equal(counts.notes, 0);
+  assert.equal(counts.analysis, 0);
+  assert.equal('rules' in counts, false);
+});
+
+test('storage is still untouched when the index clear fails, and the marker runs only after it', async () => {
+  const order = [];
+  const store = makeStore(order, true);
+  const storage = makeStorage(order, { ...sampleData, language: 'zh' });
+  let marked = false;
+  await assert.rejects(() => clearExtensionData({
+    store,
+    storage,
+    onIndexCleared() { marked = true; order.push('marked'); },
+  }), /index clear failed/);
+  assert.equal(marked, false);
+  assert.deepEqual(order, ['store']);
+  assert.equal(storage.data.language, 'zh');
 });

@@ -58,9 +58,45 @@ export function extensionDataExportFilename(date = new Date()) {
 // extension data. Storage is left untouched when the index clear fails,
 // mirroring the handler's await order. `store` is the object returned by
 // createIndexedDBSemanticStore; `storage` is chrome.storage.local.
-export async function clearExtensionData({ store, storage }) {
+function listedCount(value) {
+  if (Array.isArray(value)) return value.length;
+  if (value && typeof value === 'object') return Object.keys(value).length;
+  return value ? 1 : 0;
+}
+
+// Counts shown in the clear confirmation. Each number is the stored rows for
+// that section, not Chrome bookmarks. The index count is every local vector,
+// across services and models, because clear removes the whole index.
+export function clearDataCounts(data = {}, indexRows = 0) {
+  const metadata = data.metadata && typeof data.metadata === 'object' ? data.metadata : {};
+  let notes = 0;
+  let summaries = 0;
+  let tags = 0;
+  for (const entry of Object.values(metadata)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (typeof entry.note === 'string' && entry.note.trim()) notes += 1;
+    if (typeof entry.summary === 'string' && entry.summary.trim()) summaries += 1;
+    if (Array.isArray(entry.tags) && entry.tags.some(tag => String(tag).trim())) tags += 1;
+  }
+  const rows = Number.isInteger(indexRows) && indexRows > 0 ? indexRows : 0;
+  return {
+    notes,
+    summaries,
+    tags,
+    checks: listedCount(data.checks),
+    activity: listedCount(data.history),
+    analysis: data.analysisJob ? 1 : 0,
+    index: rows,
+    emptyFolders: listedCount(data.emptyFolderActions),
+    views: listedCount(data.reviewTemplates),
+    presets: listedCount(data.localModelPresets),
+  };
+}
+
+export async function clearExtensionData({ store, storage, onIndexCleared } = {}) {
   if (!store || typeof store.clearAll !== 'function') throw new Error('store unavailable');
   if (!storage || typeof storage.set !== 'function') throw new Error('storage unavailable');
   await store.clearAll();
+  if (typeof onIndexCleared === 'function') onIndexCleared();
   await storage.set({ ...CLEARED_STORAGE_STATE });
 }
