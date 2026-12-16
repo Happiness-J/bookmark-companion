@@ -313,8 +313,16 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.en.activitySubtitle.includes('a move or a removal'), true);
   assert.equal(strings.en.activitySubtitle.includes('At most 500 are kept'), true);
   assert.equal(strings.en.activitySubtitle.includes('still needs a look stays'), true);
+  assert.equal(strings.en.activitySubtitle.includes('that row has no undo'), true);
+  assert.equal(strings.en.activitySubtitle.includes('undo is refused'), true);
   assert.equal(strings.zh.activitySubtitle.includes('最多留下 500 条'), true);
   assert.equal(strings.zh.activitySubtitle.includes('结果还没对完的会一直留着'), true);
+  assert.equal(strings.zh.activitySubtitle.includes('这一行没有撤销'), true);
+  assert.equal(strings.zh.activitySubtitle.includes('撤销会被拒绝'), true);
+  assert.match(strings.en.inboxSkippedStay, /no move button/);
+  assert.match(strings.zh.inboxSkippedStay, /没有移动按钮/);
+  assert.match(strings.en.undoConflict, /not where this row says/);
+  assert.match(strings.zh.undoConflict, /不在这一行写的位置/);
   assert.match(app, /The removal still needs a look, so restore waits/);
   assert.match(app, /删除结果还要对一下，所以这里先不恢复/);
   assert.match(app, /activitySettled\(entry\)/);

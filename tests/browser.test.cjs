@@ -5809,11 +5809,17 @@ test('review inbox follows the folder you are looking at, and activity names wha
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped'));
     const skipped = await suggestion.innerText();
     assert.match(skipped, /Link to review/);
+    assert.match(skipped, /no move button/);
     assert.equal(skipped.includes('Move here'), false);
+    assert.equal(skipped.includes('Not now'), false);
+    const beforeCount = await page.locator('#inbox-count').textContent();
     await page.locator('#refresh-button').click();
     await page.locator('[data-view="inbox"]').click();
     const afterSkip = await page.locator('#inbox-list .bookmark-row', { hasText: 'Home review' }).innerText();
+    assert.match(afterSkip, /no move button/);
     assert.equal(afterSkip.includes('Move here'), false);
+    assert.match(await page.locator('#inbox-count').textContent(), /in “All bookmarks”/);
+    assert.equal((await page.locator('#inbox-count').textContent()).replace(/\s+/g, ' '), beforeCount.replace(/\s+/g, ' '));
     await page.locator('#scope-select').selectOption('3');
     await page.waitForTimeout(500);
     const afterScope = await page.evaluate(() => ({
@@ -5874,6 +5880,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.equal(await page.locator('#activity-list').getByRole('button', { name: '恢复' }).count(), 0);
     assert.match(activity, /还有 401 条更早的记录/);
     assert.match(activity, /500 条结果还没对完/);
+    assert.match(activity, /最多留下 500 条/);
+    assert.match(activity, /还没对完的不会出现撤销/);
     await page.evaluate(() => { window.testData.history = window.testData.history.map((item, index) => index < 499 ? { ...item, state: 'applied' } : item); });
     await page.locator('#refresh-button').click();
     await page.locator('[data-view="activity"]').click();
@@ -5883,7 +5891,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     if (await confirm.count()) await confirm.getByRole('button', { name: '继续' }).click();
     await page.waitForFunction(() => /无法撤销|没有撤销|不能撤销|没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
     const undoToast = await page.locator('#toast').textContent();
-    assert.match(undoToast, /无法撤销|没有撤销|不能撤销|没有进行任何修改/);
+    assert.match(undoToast, /无法撤销：书签已经不在这一行写的位置/);
+    assert.match(undoToast, /没有移动/);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'kept')), true);
     await page.evaluate(() => { window.testData.history = [{ id: 'gone', action: 'remove', bookmarkId: 'missing', title: 'Gone', url: 'https://inbox.example/gone', fromId: '2', fromIndex: 0, fromPath: 'Home', at: 3, undone: false, state: 'applied' }, { id: 'back', action: 'remove', bookmarkId: 'kept2', title: 'Kept two', url: 'https://inbox.example/other', fromId: '9', fromIndex: 0, fromPath: 'Missing', at: 2, undone: false, state: 'applied' }, { unreadable: true }]; });
     await page.locator('#refresh-button').click();
@@ -5893,7 +5902,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(mismatch, /这里不能撤销/);
     assert.match(mismatch, /书签没有改动/);
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: '恢复', exact: true }).click();
-    await page.waitForFunction(() => /无法撤销/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.waitForFunction(() => /无法撤销：书签已经不在这一行写的位置/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /没有移动/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('[data-view="activity"]').click();
@@ -5903,7 +5913,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForFunction(() => /Cannot undo/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.waitForFunction(() => /Cannot undo: the bookmark is not where this row says/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /Nothing was moved/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
