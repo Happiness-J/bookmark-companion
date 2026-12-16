@@ -189,8 +189,8 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(app.includes('batchReasonSourceChanged'), true);
   assert.equal(app.includes('batchReasonFolderChanged'), true);
   assert.equal(app.includes('batchReasonProtected'), true);
-  assert.match(app, /下面只列出两边都有的/);
-  assert.match(app, /The list is only what is in both/);
+  assert.match(app, /下面按现在的/);
+  assert.match(app, /The list follows/);
   assert.equal(app.includes("status === 'not-started'"), true);
   assert.equal(strings.en.batchMoveBody.includes('{shown}'), true);
   assert.equal(strings.en.batchMoveBody.includes('{hidden}'), true);
@@ -282,7 +282,12 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.zh.duplicatesText.includes('不确认就不会删除'), true);
   assert.equal(strings.en.activitySubtitle.includes('a move or a removal'), true);
   assert.equal(strings.en.activitySubtitle.includes('At most 500 are kept'), true);
+  assert.equal(strings.en.activitySubtitle.includes('still needs a look stays'), true);
   assert.equal(strings.zh.activitySubtitle.includes('最多留下 500 条'), true);
+  assert.equal(strings.zh.activitySubtitle.includes('结果还没对完的会一直留着'), true);
+  assert.match(app, /The removal still needs a look, so restore waits/);
+  assert.match(app, /删除结果还要对一下，所以这里先不恢复/);
+  assert.match(app, /activitySettled\(entry\)/);
   assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
   assert.equal(strings.zh.noActivity.includes('还没有确认过的操作'), true);
   assert.equal(strings.en.noActivity.includes('Nothing confirmed yet'), true);
@@ -472,6 +477,9 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.zh.healthCountLine, '已列出 {shown} / 这个筛选 {total} 条');
   assert.equal(strings.en.inboxListed, '{count} to review · {listed} listed');
   assert.equal(strings.zh.inboxListed, '{count} 条待处理 · 已列出 {listed}');
+  assert.match(strings.en.inboxEmpty, /folder you are looking at/);
+  assert.match(strings.zh.inboxEmpty, /现在看的这个目录/);
+  assert.match(app, /inboxScope = looking === 'all' \? allBookmarks : scopedBookmarks/);
   assert.equal(strings.en.duplicateGroupCount, 'Showing {shown} of {total}');
   assert.equal(strings.zh.duplicateGroupCount, '显示 {shown} / {total} 组');
   assert.equal(strings.en.duplicateMore.includes('{rest} are not on this page'), true);

@@ -3790,7 +3790,7 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#scope-select').selectOption('all');
     await page.locator('[data-view="inbox"]').click();
     await page.locator('#inbox-list').getByText('Old page', { exact: true }).waitFor();
-    assert.equal(await page.locator('#inbox-count').textContent(), '3 items to review · 3 listed');
+    assert.match(await page.locator('#inbox-count').textContent(), /in “All bookmarks” · 3 items to review · 3 listed/);
     await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
     await page.locator('#inbox-filter-links').uncheck();
     await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('not the ones saved'));
@@ -3806,7 +3806,7 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#rename-inbox-template').click();
     await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'New ones');
     await page.locator('#scope-select').selectOption('3');
-    await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('only what is in both'));
+    await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('The list follows'));
     assert.match(await page.locator('#inbox-template-note').textContent(), /Later/);
     assert.match(await page.locator('#inbox-template-note').textContent(), /saved for/);
     await page.locator('#scope-select').selectOption('all');
@@ -4173,7 +4173,7 @@ test('access baseline counts only bookmarks added after it', { skip: (!playwrigh
     await page.locator('#inbox-filter-new').uncheck();
     await page.locator('#inbox-filter-suggestions').uncheck();
     await page.locator('#inbox-filter-links').uncheck();
-    await page.waitForFunction(() => document.querySelector('#inbox-list').textContent.includes('Nothing matches this view'));
+    await page.waitForFunction(() => document.querySelector('#inbox-list').textContent.includes('Nothing in the folder you are looking at'));
     await page.evaluate(() => {
       const bar = window.testTree[0].children[0];
       bar.children.push({ id: 'later', title: 'Later page', url: 'https://example.test/later', parentId: '1', index: bar.children.length, dateAdded: Date.now() });
@@ -4769,7 +4769,7 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     assert.match(englishHealth, /Listed 200 of 210 results in this filter/);
     assert.match(englishHealth, /Only the first 200 are listed/);
     await page.locator('[data-view="inbox"]').click();
-    assert.match(await page.locator('#inbox-count').textContent(), /1020 items to review · 100 listed/);
+    assert.match(await page.locator('#inbox-count').textContent(), /in “All bookmarks” · 1020 items to review · 100 listed/);
     await page.locator('[data-view="organize"]').click();
     assert.match(await page.locator('#organize-count').textContent(), /1020 suggestions/);
     assert.match(await page.locator('#suggestion-selection').textContent(), /1020 of 1020 selected in this filter · 100 listed/);
@@ -5077,6 +5077,168 @@ test('a stale suggestion names a deleted bookmark or a missing folder, and a pau
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     assert.equal(await page.locator('#resume-analysis').textContent(), '继续任务');
     assert.equal(await page.locator('#pause-analysis').textContent(), '暂停');
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('review inbox follows the folder you are looking at, and activity names what can be undone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const loose = [];
+    for (let i = 1; i <= 101; i++) loose.push({ id: `n${i}`, title: `Review ${i}`, url: `https://inbox.example/item/${i}`, parentId: '3', index: i - 1 });
+    loose.push({ id: 'fine', title: 'Fine page', url: 'https://inbox.example/fine', parentId: '3', index: 101 });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Home', parentId: '1', children: [
+        { id: 'kept', title: 'Kept', url: 'https://inbox.example/item/1', parentId: '2', index: 0 },
+        { id: 'kept2', title: 'Kept two', url: 'https://inbox.example/kept', parentId: '2', index: 1 },
+        { id: 'home-review', title: 'Home review', url: 'https://home.example/only', parentId: '2', index: 2 },
+      ] },
+      { id: '3', title: 'Loose', parentId: '1', children: loose },
+      { id: '4', title: 'Shelf', parentId: '1', children: [
+        { id: 's1', title: 'Shelf one', url: 'https://home.example/shelf-one', parentId: '4', index: 0 },
+        { id: 's2', title: 'Shelf two', url: 'https://home.example/shelf-two', parentId: '4', index: 1 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const checks = { 'home-review': { status: 'not-found', httpStatus: 404, checkedAt: 1 } };
+    for (let i = 1; i <= 101; i++) checks[`n${i}`] = { status: 'not-found', httpStatus: 404, checkedAt: 1 };
+    checks.fine = { status: 'online', httpStatus: 200, checkedAt: 1 };
+    await page.evaluate(stored => { window.testData.checks = stored; }, checks);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Review 1', { exact: true }).waitFor();
+    assert.match(await page.locator('#inbox-count').textContent(), /in “All bookmarks”/);
+    assert.match(await page.locator('#inbox-count').textContent(), /items to review · 100 listed/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 100);
+    assert.equal(await page.locator('#inbox-list').getByText('Fine page', { exact: true }).count(), 0);
+    const suggestion = page.locator('#inbox-list .bookmark-row', { hasText: 'Home review' });
+    await suggestion.waitFor();
+    const suggestionText = await suggestion.innerText();
+    if (!suggestionText.includes('Move here')) throw new Error(suggestionText.slice(0, 500));
+    await suggestion.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped'));
+    const skipped = await suggestion.innerText();
+    assert.match(skipped, /Link to review/);
+    assert.equal(skipped.includes('Move here'), false);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    const afterSkip = await page.locator('#inbox-list .bookmark-row', { hasText: 'Home review' }).innerText();
+    assert.equal(afterSkip.includes('Move here'), false);
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForTimeout(500);
+    const afterScope = await page.evaluate(() => ({
+      value: document.querySelector('#scope-select')?.value,
+      count: document.querySelector('#inbox-count')?.textContent,
+      rows: [...document.querySelectorAll('#inbox-list .bookmark-title')].slice(0, 5).map(node => node.textContent),
+    }));
+    if (!(afterScope.count || '').includes('Loose')) throw new Error(JSON.stringify(afterScope));
+    assert.equal(await page.locator('#inbox-list').getByText('Home review', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#inbox-list').getByText('Review 1', { exact: true }).count(), 1);
+    assert.equal(await page.locator('#inbox-list').getByText('Home review', { exact: true }).count(), 0);
+    await page.locator('#inbox-filter-new').uncheck();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.waitForTimeout(300);
+    const cleared = await page.evaluate(() => ({
+      count: document.querySelector('#inbox-count')?.textContent,
+      list: document.querySelector('#inbox-list')?.textContent?.slice(0, 240),
+      note: document.querySelector('#inbox-template-note')?.textContent,
+    }));
+    if (!(cleared.count || '').includes('0 to review')) throw new Error(JSON.stringify(cleared));
+    if (!(cleared.list || '').includes('Nothing in the folder you are looking at')) throw new Error(JSON.stringify(cleared));
+    await page.locator('#inbox-filter-links').check();
+    await page.waitForTimeout(400);
+    const restored = await page.evaluate(() => ({
+      count: document.querySelector('#inbox-count')?.textContent,
+      links: document.querySelector('#inbox-filter-links')?.checked,
+      rows: document.querySelectorAll('#inbox-list .bookmark-row').length,
+      note: document.querySelector('#inbox-template-note')?.textContent,
+    }));
+    if ((restored.rows || 0) < 1 || (restored.count || '').includes('0 to review')) throw new Error(JSON.stringify(restored));
+    assert.equal(await page.locator('#inbox-list').getByText('Fine page', { exact: true }).count(), 0);
+    await page.locator('#scope-select').selectOption('2');
+    await page.waitForTimeout(600);
+    const homeScope = await page.evaluate(() => ({
+      value: document.querySelector('#scope-select')?.value,
+      count: document.querySelector('#inbox-count')?.textContent,
+      titles: [...document.querySelectorAll('#inbox-list .bookmark-title')].slice(0, 8).map(node => node.textContent),
+    }));
+    if (!(homeScope.count || '').includes('Home') || (homeScope.titles || []).includes('Review 1')) throw new Error(JSON.stringify(homeScope));
+
+    assert.equal(await page.locator('#inbox-list').getByText('Review 1', { exact: true }).count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('「全部书签」里') && (document.querySelector('#inbox-count')?.textContent || '').includes('条待处理 · 已列出 100'));
+    const pending = [];
+    for (let i = 0; i < 500; i++) pending.push({ id: `p${i}`, action: 'move', bookmarkId: 'kept', title: 'Kept', url: 'https://inbox.example/item/1', fromId: '2', fromIndex: 0, fromPath: 'Home', toId: '4', toPath: 'Shelf', at: i + 1, undone: false, state: 'pending' });
+    const applied = { id: 'done', action: 'remove', bookmarkId: 'kept2', title: 'Kept two', url: 'https://inbox.example/kept', fromId: '2', fromIndex: 1, fromPath: 'Home', at: 900, undone: false, state: 'applied' };
+    await page.evaluate(({ pending, applied }) => { window.testData.history = [...pending, applied]; }, { pending, applied });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    await page.waitForTimeout(400);
+    const activity = await page.locator('#activity-list').innerText();
+    if (!activity.includes('移动结果还要对一下')) throw new Error(activity.slice(0, 500));
+    assert.match(activity, /移动结果还要对一下/);
+    assert.match(activity, /先不撤销/);
+    assert.equal(await page.locator('#activity-list').getByRole('button', { name: '撤销' }).count(), 0);
+    assert.equal(await page.locator('#activity-list').getByRole('button', { name: '恢复' }).count(), 0);
+    assert.match(activity, /还有 401 条更早的记录/);
+    assert.match(activity, /500 条结果还没对完/);
+    await page.evaluate(() => { window.testData.history = window.testData.history.map((item, index) => index < 499 ? { ...item, state: 'applied' } : item); });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '撤销' }).first().waitFor();
+    await page.locator('#activity-list').getByRole('button', { name: '撤销' }).first().click();
+    const confirm = page.locator('#action-confirm');
+    if (await confirm.count()) await confirm.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => /无法撤销|没有撤销|不能撤销|没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
+    const undoToast = await page.locator('#toast').textContent();
+    assert.match(undoToast, /无法撤销|没有撤销|不能撤销|没有进行任何修改/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'kept')), true);
+    await page.evaluate(() => { window.testData.history = [{ id: 'gone', action: 'remove', bookmarkId: 'missing', title: 'Gone', url: 'https://inbox.example/gone', fromId: '2', fromIndex: 0, fromPath: 'Home', at: 3, undone: false, state: 'applied' }, { id: 'back', action: 'remove', bookmarkId: 'kept2', title: 'Kept two', url: 'https://inbox.example/other', fromId: '9', fromIndex: 0, fromPath: 'Missing', at: 2, undone: false, state: 'applied' }, { unreadable: true }]; });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    const mismatch = await page.locator('#activity-list').innerText();
+    assert.match(mismatch, /一条记录读不全/);
+    assert.match(mismatch, /这里不能撤销/);
+    assert.match(mismatch, /书签没有改动/);
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: '恢复', exact: true }).click();
+    await page.waitForFunction(() => /无法撤销/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="activity"]').click();
+    const englishLog = await page.locator('#activity-list').innerText();
+    assert.match(englishLog, /One record could not be read/);
+    assert.match(englishLog, /cannot be undone here/);
+    assert.match(englishLog, /Bookmarks were not changed/);
+    assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForFunction(() => /Cannot undo/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
