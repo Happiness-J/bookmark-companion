@@ -2220,7 +2220,7 @@ test('link check keeps finished rows when stopped and asks before removing one',
     assert.match(stopped, /Reachable/);
     assert.match(stopped, /Not checked this time/);
     assert.match(await page.locator('#check-progress').textContent(), /were not checked this time/);
-    assert.match(await page.locator('#check-progress').textContent(), /No bookmarks were deleted/);
+    assert.match(await page.locator('#check-progress').textContent(), /This check did not delete a bookmark/);
     assert.equal(await page.locator('#check-links').isDisabled(), false);
     const saved = await page.evaluate(() => window.testData.checks);
     assert.equal(saved.ok.status, 'online');
@@ -3037,7 +3037,7 @@ test('a large link check shows finished progress, keeps each result, and explain
     const done = await page.locator('#check-progress').textContent();
     assert.match(done, /Check stopped/);
     assert.match(done, /were not checked this time/);
-    assert.match(done, /No bookmarks were deleted/);
+    assert.match(done, /This check did not delete a bookmark/);
     assert.equal((done.match(/\.{2,}/g) || []).length, 0);
     const counts = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
     const [okCount, failedCount, reviewCount, redirectCount, skippedCount, waitingCount] = counts;
@@ -6398,6 +6398,163 @@ test('move and empty-folder paths name the folder and refuse a stale choice', { 
     assert.match(await page.locator('#activity-list').innerText(), /Already undone/);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a failed link removal redraws duplicate groups and a duplicate removal drops that result', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'shelf', title:'甲层', parentId:'1', children:[
+        { id:'keep', title:'Stay page', url:'https://pair.example/item#one', parentId:'shelf', index:0 },
+        { id:'gone', title:'Gone page', url:'https://pair.example/item#two', parentId:'shelf', index:1 },
+        { id:'open', title:'Open page', url:'https://pair.example/open', parentId:'shelf', index:2 },
+        { id:'twin', title:'Open twin', url:'https://pair.example/open?utm_source=mail', parentId:'shelf', index:3 }
+      ]},
+      { id:'locked', title:'乙层', parentId:'1', children:[
+        { id:'held', title:'Held page', url:'https://pair.example/held', parentId:'locked', index:0 },
+        { id:'held2', title:'Held twin', url:'https://pair.example/held#rest', parentId:'locked', index:1 }
+      ]}
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.includes('pair.example/item')) return new Response('', { status: 404 });
+        if (href.includes('pair.example/open')) return new Response('', { status: 200 });
+        if (href.includes('pair.example/held')) return new Response('', { status: 404 });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        return new Response('', { status: 404 });
+      };
+      window.testData.metadata = {
+        gone: { note: 'gone note', tags: ['maple'], summary: 'gone brief' },
+        keep: { note: 'stay note' },
+        twin: { tags: ['pine'] }
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const before = await page.locator('#duplicates-list').innerText();
+    assert.match(before, /显示 3 \/ 3 组/);
+    assert.match(before, /完全重复 · 2/);
+    assert.match(before, /可能重复 · 2/);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name:'继续检查' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('检查结束'));
+    assert.match(await page.locator('#check-progress').innerText(), /这次检查没有删除书签/);
+    assert.match(await page.locator('#health-list').innerText(), /已列出 6 \/ 这个筛选 6 条/);
+    await page.getByRole('button', { name:'打不开' }).click();
+    const gone = page.locator('#health-list .bookmark-row', { hasText: 'Gone page' });
+    await gone.getByRole('button', { name:'删除书签' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'暂时不用' }).click();
+    assert.match(await page.locator('#health-list').innerText(), /Gone page/);
+    await gone.getByRole('button', { name:'删除书签' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('这一条已删除'));
+    assert.match(await page.locator('#check-progress').innerText(), /是你确认后删的/);
+    assert.doesNotMatch(await page.locator('#health-list').innerText(), /Gone page/);
+    assert.match(await page.locator('#health-list').innerText(), /Held page/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const after = await page.locator('#duplicates-list').innerText();
+    assert.match(after, /显示 2 \/ 2 组/);
+    assert.match(after, /可能重复 · 2/);
+    assert.equal((after.match(/完全重复 · 2/g) || []).length, 1);
+    assert.doesNotMatch(after, /Gone page/);
+    assert.doesNotMatch(after, /Stay page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="health"]').click();
+    assert.match(await page.locator('#check-progress').innerText(), /This one is removed/);
+    assert.match(await page.locator('#check-progress').innerText(), /You confirmed the removal/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('.bookmark-row.just-confirmed').getByRole('button', { name:'恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复'));
+    const carried = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const back = shelf.children.find(item => item.title === 'Gone page');
+      const note = back ? window.testData.metadata[back.id] : null;
+      return { back: Boolean(back), note: note?.note || '', tags: note?.tags || [], summary: note?.summary || '' };
+    });
+    assert.equal(carried.back, true);
+    assert.equal(carried.note, 'gone note');
+    assert.deepEqual(carried.tags, ['maple']);
+    assert.equal(carried.summary, 'gone brief');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /显示 3 \/ 3 组/);
+    const possible = page.locator('.duplicate-group').filter({ hasText: '可能重复' }).filter({ hasText: 'Open page' });
+    await possible.getByRole('button', { name: '删掉其余 1 条' }).click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /Open twin/);
+    assert.match(confirm, /有标签：pine/);
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('已删掉 1 条重复'));
+    assert.match(await page.locator('#check-progress').innerText(), /这次检查没有删除书签/);
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name:'全部结果' }).click();
+    const health = await page.locator('#health-list').innerText();
+    assert.match(health, /Open page/);
+    assert.doesNotMatch(health, /Open twin/);
+    assert.match(health, /已列出 4 \/ 这个筛选 4 条/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('locked');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.locator('[data-view="duplicates"]').click();
+    const locked = page.locator('.duplicate-group').filter({ hasText: 'Held page' });
+    await locked.getByRole('button', { name: /删掉其余/ }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能移动或删除'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name:'打不开' }).click();
+    const held = page.locator('#health-list .bookmark-row', { hasText: 'Held page' });
+    await held.getByRole('button', { name:'删除书签' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('不能移动或删除'));
+    assert.match(await page.locator('#health-list').innerText(), /Held twin/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await page.locator('#check-progress').innerText(), /cannot be moved or removed/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Showing 2 of 2 groups/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /Cannot be moved or removed|cannot be moved or removed/);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

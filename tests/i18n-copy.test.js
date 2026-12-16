@@ -312,6 +312,9 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(html.includes('data-i18n="duplicatesText">' + strings.en.duplicatesText), true);
   assert.equal(html.includes('data-i18n="activitySubtitle">' + strings.en.activitySubtitle), true);
   assert.equal(strings.zh.duplicatesText.includes('不确认就不会删除'), true);
+  assert.match(strings.en.duplicatesText, /leaves the link-check results/);
+  assert.match(strings.zh.duplicatesText, /结果也去掉/);
+  assert.equal(html.includes(strings.en.duplicatesText), true);
   assert.equal(strings.en.activitySubtitle.includes('a move or a removal'), true);
   assert.equal(strings.en.activitySubtitle.includes('At most 500 are kept'), true);
   assert.equal(strings.en.activitySubtitle.includes('still needs a look stays'), true);
@@ -343,6 +346,10 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.match(strings.zh.warningLarge, /前 500 条/);
   assert.match(strings.en.warningLarge, /not opened/);
   assert.match(strings.zh.healthKept, /重新打开/);
+  assert.match(strings.zh.healthKept, /这次检查没有删除书签/);
+  assert.match(strings.en.healthKept, /This check did not delete a bookmark/);
+  assert.match(app, /rewriteHealthHold/);
+  assert.match(app, /Duplicate groups are redrawn/);
   assert.match(strings.en.healthAlreadyRunning, /did not start another/);
   assert.match(strings.zh.healthAlreadyRunning, /没有再开一轮/);
   assert.equal(strings.en.healthRetry, 'Try this one again');

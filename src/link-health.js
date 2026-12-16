@@ -180,9 +180,9 @@ export function healthResumeLine(notChecked, language = 'en') {
   const waiting = Math.max(0, Number(notChecked) || 0);
   if (!waiting) return '';
   if (language === 'zh') {
-    return `上次检查停在这里。还有 ${waiting} 条这次没查到，已经查完的留着。再点一次会重新检查这个范围，不会接着上次没查完的请求。没有删除书签。`;
+    return `上次检查停在这里。还有 ${waiting} 条这次没查到，已经查完的留着。再点一次会重新检查这个范围，不会接着上次没查完的请求。这次检查没有删除书签。`;
   }
-  return `The last check stopped here. ${waiting} were not checked this time. Finished results stay. Checking again starts this scope over. It does not continue the requests that were still open. No bookmarks were deleted.`;
+  return `The last check stopped here. ${waiting} were not checked this time. Finished results stay. Checking again starts this scope over. It does not continue the requests that were still open. This check did not delete a bookmark.`;
 }
 
 export const HEALTH_CHECK_LIMIT = 500;
@@ -318,14 +318,14 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
       : (notChecked ? `${notChecked} were not checked this time. Finished results stay.` : 'Finished results stay.');
-    const again = zh ? '可以再检查一次。没有删除书签。' : 'You can check again. No bookmarks were deleted.';
+    const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
     return zh ? `检查已停下。${counts}。${waiting}${again}` : `Check stopped. ${counts}. ${waiting} ${again}`;
   }
   if (stopped === false) {
     const rest = beyondLimit
       ? (zh ? `还有 ${beyondLimit} 条这次没排上，没有发出检查。` : `${beyondLimit} were not queued this time, so they were not opened. `)
       : '';
-    const again = zh ? '可以再检查一次。没有删除书签。' : 'You can check again. No bookmarks were deleted.';
+    const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
     return zh ? `检查结束。${counts}。${rest}${again}` : `Check finished. ${counts}. ${rest}${again}`;
   }
   const open = Math.max(0, Number(inFlight) || 0);
