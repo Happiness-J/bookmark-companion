@@ -364,15 +364,15 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await reverse.getByRole('button', { name: 'Change folder' }).click();
     await reverse.locator('select').selectOption('2');
     await reverse.locator('input[type="checkbox"]').check();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected · 1 listed');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected in this filter · 1 listed');
     await page.locator('#clear-suggestions').click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 1 selected · 1 listed');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 1 selected in this filter · 1 listed');
     await page.locator('#select-suggestions').click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected · 1 listed');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '1 of 1 selected in this filter · 1 listed');
     assert.equal(await page.locator('#apply-suggestions').textContent(), 'Confirm and move selected');
     await page.locator('#apply-suggestions').click();
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 0 selected · 0 listed');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '0 of 0 selected in this filter · 0 listed');
     await page.waitForFunction(()=>window.testTree[0].children[0].children[0].children.some(item=>item.id==='a'));
     await page.waitForFunction(()=>window.testData.history?.some(item=>item.bookmarkId==='a' && item.state==='applied'));
     await page.locator('[data-view="activity"]').click();
@@ -777,7 +777,7 @@ function chromeMock(tree) {
   let granted = Boolean(window.testGrantDefault);
   window.testGrant = value => { granted = value; };
   const data = {};
-  function locate(id, node = tree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
+  function locate(id, node = window.testTree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
   const bookmarkListeners = new Map();
   window.testTree = tree; window.testData = data; window.testRequests = [];
   window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
@@ -799,7 +799,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; granted=true; return true; },remove:async()=>{granted=false;return true;}},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];for (const key of names) delete data[key];}}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
   };
@@ -2344,7 +2344,7 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     await page.locator('#organize-list').getByText('Skip me').waitFor();
     const before = await page.locator('#organize-list').innerText();
     assert.match(before, /Put it in Bookmarks bar \/ Notes/);
-    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected · 2 listed/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected in this filter · 2 listed/);
     const skipRow = page.locator('#organize-list .bookmark-row', { hasText: 'Skip me' });
     await skipRow.getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
@@ -3524,20 +3524,20 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
     const page = english.page;
     await page.locator('[data-view="organize"]').click();
     await page.locator('#organize-list').getByRole('link', { name: 'Batch 1', exact: true }).waitFor();
-    assert.equal(await page.locator('#select-suggestions').textContent(), 'Select every suggestion, including ones not listed');
+    assert.equal(await page.locator('#select-suggestions').textContent(), 'Select every suggestion in this filter, including ones not listed');
     assert.equal(await page.locator('#organize-list .bookmark-row').count(), 100);
     await page.locator('#select-suggestions').click();
-    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '102 of 102 selected · 100 listed');
+    await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent === '102 of 102 selected in this filter · 100 listed');
     assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 100);
     await page.locator('[data-view="library"]').click();
     await page.locator('[data-view="organize"]').click();
-    assert.equal(await page.locator('#suggestion-selection').textContent(), '102 of 102 selected · 100 listed');
+    assert.equal(await page.locator('#suggestion-selection').textContent(), '102 of 102 selected in this filter · 100 listed');
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.querySelector('#select-suggestions').textContent.includes('含还没列出的'));
-    assert.equal(await page.locator('#suggestion-selection').textContent(), '已选 102 / 共 102 条建议 · 已列出 100');
+    assert.equal(await page.locator('#suggestion-selection').textContent(), '已选 102 / 这个筛选共 102 条建议 · 已列出 100');
     await page.locator('#refresh-button').click();
     await page.locator('[data-view="organize"]').click();
-    assert.equal(await page.locator('#suggestion-selection').textContent(), '已选 102 / 共 102 条建议 · 已列出 100');
+    assert.equal(await page.locator('#suggestion-selection').textContent(), '已选 102 / 这个筛选共 102 条建议 · 已列出 100');
     await page.locator('#scope-select').selectOption('4');
     await page.waitForFunction(() => document.querySelector('#suggestion-selection').textContent.startsWith('已选 0'));
     await page.locator('#scope-select').selectOption('all');
@@ -3563,8 +3563,13 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
       other.children.push(moved);
       other.children.forEach((item, index) => { item.index = index; });
     });
+
     await page.locator('#action-confirm').evaluateAll(nodes => nodes.forEach(node => node.remove())).catch(() => {});
     await page.evaluate(() => {
+      window.chrome.bookmarks.onMoved.addListener = () => {};
+      window.chrome.bookmarks.onCreated.addListener = () => {};
+      window.chrome.bookmarks.onChanged.addListener = () => {};
+      window.chrome.bookmarks.onRemoved.addListener = () => {};
       window.toastLog = [];
       const toast = document.querySelector('#toast');
       if (!toast) return;
@@ -3619,9 +3624,34 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
     const activity = await page.locator('#activity-list').innerText();
     assert.match(activity, /撤销/);
     assert.match(activity, /可以撤销/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('[data-view="organize"]').click();
+    const afterView = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
+    assert.match(afterView, /已移动 1 条/);
+    assert.match(afterView, /Batch 3/);
+    assert.match(afterView, /Batch 4/);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    assert.match(await page.locator('#organize-result').innerText(), /已移动 1 条/);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /已选 2 \/ 这个筛选共 101/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
-    assert.equal(await page.locator('#select-suggestions').textContent(), 'Select every suggestion, including ones not listed');
+    assert.equal(await page.locator('#select-suggestions').textContent(), 'Select every suggestion in this filter, including ones not listed');
+    assert.equal(await page.locator('#select-shown-suggestions').textContent(), 'Select suggestions listed here');
+    assert.equal(await page.locator('#invert-suggestions').textContent(), 'Invert selection in this filter');
+    assert.match(await page.locator('#organize-result').innerText(), /Moved 1/);
+    assert.match(await page.locator('#organize-result').innerText(), /needs a look/);
+    await page.locator('#clear-suggestions').click();
+    await page.locator('#select-shown-suggestions').click();
+    await page.waitForFunction(() => /^\d+ of \d+ selected in this filter · \d+ listed$/.test(document.querySelector('#suggestion-selection').textContent || ''));
+    const shownCount = await page.locator('#organize-list input[type="checkbox"]').count();
+    await page.evaluate(count => { window.shownCount = count; }, shownCount);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 100);
+    await page.locator('#invert-suggestions').click();
+    await page.waitForFunction(() => { const text = document.querySelector('#suggestion-selection').textContent || ''; const selected = Number((text.match(/^(\d+)/)||[])[1]); const total = Number((text.match(/of (\d+)/)||[])[1]); return selected === total - window.shownCount; });
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 0);
+    await page.locator('#organize-list input[type="checkbox"]').first().check();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection').textContent || '').includes('1 of 100 on this page'));
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(english.errors, []);
     await english.context.close();
@@ -4677,7 +4707,7 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     await page.locator('#select-suggestions').click();
     await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').includes('已选 1020'));
     const selected = await page.locator('#suggestion-selection').textContent();
-    assert.match(selected, /已选 1020 \/ 共 1020 条建议/);
+    assert.match(selected, /已选 1020 \/ 这个筛选共 1020 条建议/);
     assert.match(selected, /已列出 100/);
     assert.equal(await page.locator('#organize-list input[type="checkbox"]').count(), 100);
     await page.locator('#apply-suggestions').click();
@@ -4742,7 +4772,7 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     assert.match(await page.locator('#inbox-count').textContent(), /1020 items to review · 100 listed/);
     await page.locator('[data-view="organize"]').click();
     assert.match(await page.locator('#organize-count').textContent(), /1020 suggestions/);
-    assert.match(await page.locator('#suggestion-selection').textContent(), /1020 of 1020 selected · 100 listed/);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /1020 of 1020 selected in this filter · 100 listed/);
     await page.locator('[data-view="duplicates"]').click();
     assert.match(await page.locator('#duplicates-list').innerText(), /Showing 100 of 511 groups/);
     await page.locator('[data-view="activity"]').click();
