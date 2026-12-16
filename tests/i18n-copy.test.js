@@ -76,6 +76,10 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.match(shown('zh', 'accessBaseline'), /移动或改名不会/);
   assert.match(shown('en', 'accessBaselineKept'), /earlier start still stands/);
   assert.match(shown('zh', 'accessBaselineKept'), /上次记下的起点还在/);
+  assert.match(shown('en', 'welcomeNote'), /first open after an update does not analyze/);
+  assert.match(shown('zh', 'welcomeNote'), /升级后第一次打开不会分析/);
+  assert.match(shown('en', 'welcomeNote'), /keeps notes, rules and saved settings/);
+  assert.match(shown('zh', 'welcomeNote'), /已有的笔记、规则和设置/);
   assert.match(app, /function bookmarksAddedSince/);
   assert.equal(app.includes('item.dateAdded >= data.newBookmarksSince'), false);
   assert.match(shown('en', 'semanticPrivacy'), /nothing is sent/i);
@@ -397,6 +401,12 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(data, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
     assert.match(data, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
     assert.match(data, language === 'zh' ? /按意思找的本地向量索引/ : /local search-by-meaning index/);
+    assert.match(data, language === 'zh' ? /卸掉插件会删掉/ : /Removing the extension deletes/);
+    assert.match(data, language === 'zh' ? /保护规则/ : /protection rules/);
+    assert.match(data, language === 'zh' ? /按意思找的索引/ : /search-by-meaning index/);
+    assert.match(data, language === 'zh' ? /Chrome 书签还在/ : /Chrome bookmarks stay/);
+    assert.match(data, language === 'zh' ? /升级会留下这些插件数据/ : /Updating keeps that extension data/);
+    assert.match(data, language === 'zh' ? /升级后第一次打开不会分析/ : /first open after an update does not analyze/);
   }
   assert.match(app, /按意思找的本地向量索引/);
   assert.match(app, /the local search-by-meaning index/);

@@ -19,6 +19,7 @@ chrome.storage.onChanged.addListener((changes,area)=>{
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+  if (reason === 'update') chrome.storage.local.set({ upgradeNotice: 'update' });
 });
 
 for (const event of ['onCreated','onChanged','onMoved','onRemoved']) {

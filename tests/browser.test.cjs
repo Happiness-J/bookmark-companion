@@ -732,7 +732,8 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
 // main UI test, but the bookmark tree is empty: the popup must render an empty
 // library without errors and without issuing any network request.
 function chromeMock(tree) {
-  let granted = false;
+  let granted = Boolean(window.testGrantDefault);
+  window.testGrant = value => { granted = value; };
   const data = {};
   function locate(id, node = tree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
   const bookmarkListeners = new Map();
@@ -755,7 +756,7 @@ function chromeMock(tree) {
   window.chrome = {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; granted=true; return true; },remove:async()=>{granted=false;return true;}},
-    storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
+    storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];for (const key of names) delete data[key];}}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
@@ -4643,6 +4644,154 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     await page.locator('[data-view="activity"]').click();
     assert.match(await page.locator('#activity-list').innerText(), /20 older records are not on this page/);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('an update keeps old notes, rules, profiles and the index, and says so once', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      const content = readFileSync(path);
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(content);
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bar', parentId:'0', children:[
+      { id:'2', title:'Notes', parentId:'1', children:[
+        { id:'a', title:'Kept page', url:'https://example.test/kept', parentId:'2', index:0 },
+      ] },
+    ] }] }];
+    const legacy = {
+      upgradeNotice: 'update',
+      language: 'en',
+      newBookmarksSince: 1,
+      metadata: {
+        a: { note: 'Still here', summary: 'Old summary', tags: ['kept'], extraField: 'ignore-me' },
+        missing: 'not-an-entry',
+      },
+      checks: { a: { status: 'ok', extra: true }, broken: 'nope' },
+      history: [{ id: 'h1', title: 'Old move', url: 'https://example.test/kept', state: 'done' }, 'not-an-object'],
+      protectionRules: { '2': { protect: true, noSearch: true, laterRule: true }, bad: 'nope' },
+      profiles: [
+        { id: 'old', name: 'Old service', baseUrl: 'https://ai.example/v1', model: 'old-model', embeddingModel: 'old-embed', extra: 'kept-out' },
+        { id: 'secret', name: 'Secret', baseUrl: 'https://ai.example/v1', model: 'old-model', apiKey: 'should-not-load' },
+        { name: 'Nameless' },
+      ],
+      reviewTemplates: [
+        { id: 'view-old', name: 'Old view', scope: 'all', filters: { new: true }, extra: true },
+        { id: '', name: 'Dropped' },
+      ],
+      localModelPresets: [
+        { id: 'preset-old', name: 'Old preset', endpoint: 'http://127.0.0.1:9/v1', model: 'old-local', extra: true },
+        'not-a-preset',
+      ],
+      analysisJob: { bookmarks: [{ id: 'a' }], complete: [], pending: ['a'], processing: [], failed: [], extra: true },
+      semanticIndex: { legacy: true, extra: 'unused' },
+      unknownFutureSetting: { enabled: true },
+      searchEngines: ['google', 'later-engine'],
+    };
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(data => { window.__legacy = data; }, legacy);
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { Object.assign(window.testData, window.__legacy); });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#update-notice').waitFor({ state: 'visible' });
+    const notice = await page.locator('#update-notice').innerText();
+    assert.match(notice, /Updated/);
+    assert.match(notice, /Notes, rules, saved settings/);
+    assert.match(notice, /does not analyze or upload/);
+    assert.match(notice, /Bookmarks were not changed/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.equal(await page.evaluate(() => window.testData.upgradeNotice), undefined);
+    await page.getByText('Kept page', { exact: true }).waitFor();
+    assert.match(await page.locator('#library-list').innerText(), /Edit note/);
+    await page.locator('#library-list').getByRole('button', { name: 'Edit note' }).click();
+    assert.equal(await page.locator('[data-note-editor] textarea').inputValue(), 'Still here');
+    await page.locator('[data-view="settings"]').click();
+    const loaded = await page.evaluate(() => {
+      const profiles = [...document.querySelectorAll('#profile-select option')].map(option => ({ value: option.value, text: option.textContent }));
+      const presets = [...document.querySelectorAll('#local-preset-select option')].map(option => option.value);
+      document.querySelector('#protected-folder').value = '2';
+      document.querySelector('#protected-folder').dispatchEvent(new Event('change'));
+      return {
+        profiles,
+        presets,
+        endpoint: document.querySelector('#ai-endpoint').value,
+        model: document.querySelector('#ai-model').value,
+        embedding: document.querySelector('#embedding-model').value,
+        key: document.querySelector('#ai-key').value,
+        protect: document.querySelector('#rule-protect').checked,
+        noSearch: document.querySelector('#rule-noSearch').checked,
+      };
+    });
+    assert.equal(loaded.profiles.some(item => item.value === 'old' && item.text === 'Old service'), true);
+    assert.equal(loaded.profiles.some(item => item.text.includes('Secret')), false);
+    assert.equal(loaded.profiles.some(item => item.text === 'Nameless'), false);
+    assert.equal(loaded.presets.includes('preset-old'), true);
+    assert.equal(loaded.endpoint, '');
+    assert.equal(loaded.model, '');
+    assert.equal(loaded.embedding, '');
+    assert.equal(loaded.key, '');
+    assert.equal(loaded.protect, true);
+    assert.equal(loaded.noSearch, true);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /Old move/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#update-notice')?.textContent || '').includes('已升级'));
+    const zh = await page.locator('#update-notice').innerText();
+    assert.match(zh, /笔记、规则、设置/);
+    assert.match(zh, /不会分析，也不会上传/);
+    assert.match(zh, /书签没有改动/);
+    assert.match(await page.locator('[data-i18n="dataText"]').innerText(), /卸掉插件会删掉/);
+    assert.match(await page.locator('[data-i18n="dataText"]').innerText(), /Chrome 书签还在/);
+    assert.match(await page.locator('[data-i18n="welcomeNote"]').innerText(), /升级后第一次打开不会分析/);
+    const kept = await page.evaluate(() => ({
+      note: window.testData.metadata.a.note,
+      extra: window.testData.metadata.a.extraField,
+      rule: window.testData.protectionRules['2'].protect,
+      future: window.testData.unknownFutureSetting,
+      legacyIndex: window.testData.semanticIndex.legacy,
+      bookmarks: window.testTree[0].children[0].children[0].children.length,
+    }));
+    assert.equal(kept.note, 'Still here');
+    assert.equal(kept.extra, 'ignore-me');
+    assert.equal(kept.rule, true);
+    assert.deepEqual(kept.future, { enabled: true });
+    assert.equal(kept.legacyIndex, true);
+    assert.equal(kept.bookmarks, 1);
+    assert.deepEqual(errors, []);
+    await context.close();
+
+    const fresh = await browser.newContext({ locale: 'en-US' });
+    await fresh.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bar', parentId:'0', children:[] }] }]);
+    const freshPage = await fresh.newPage();
+    await freshPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await freshPage.locator('#onboarding').waitFor({ state: 'visible' });
+    const welcome = await freshPage.locator('#onboarding').innerText();
+    assert.match(welcome, /Start by allowing bookmark access/);
+    assert.match(welcome, /will not move or delete/);
+    assert.match(welcome, /Not now/);
+    assert.match(welcome, /first open after an update does not analyze/);
+    assert.equal(await freshPage.locator('#toast').isVisible(), false);
+    await freshPage.locator('#decline-bookmarks').click();
+    assert.match(await freshPage.locator('#toast').innerText(), /Nothing was changed/);
+    assert.equal(await freshPage.locator('#onboarding').isVisible(), true);
+    await fresh.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));

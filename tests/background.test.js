@@ -16,7 +16,7 @@ const tree = [{ id:'0', children:[{ id:'1', title:'Library', children:[
   {id:'e',parentId:'1',title:'Fragment guide',url:'https://example.com/guide#access_token=secret'}
 ]}]}];
 globalThis.chrome = {
-  runtime:{id:'extension-id',getURL:path=>path,onInstalled:{addListener(){}},onMessage:{addListener(callback){listener=callback;}}},
+  runtime:{id:'extension-id',getURL:path=>path,onInstalled:{addListener(callback){installedListener=callback;}},onMessage:{addListener(callback){listener=callback;}}},
   action:{onClicked:{addListener(callback){actionClicked=callback;}}},
   omnibox:{
     onInputChanged:{addListener(callback){omnibox.changed=callback;}},
@@ -26,14 +26,17 @@ globalThis.chrome = {
   },
   i18n:{getUILanguage:()=>uiLanguage},
   permissions:{contains:async()=>granted,onRemoved:{addListener(){}}},
-  storage:{onChanged:{addListener(){}},local:{get:async defaults=>({...defaults,searchEnabled:enabled,metadata:{},protectionRules,searchEngines}),setAccessLevel:async()=>{}}},
+  storage:{onChanged:{addListener(){}},local:{get:async defaults=>({...defaults,searchEnabled:enabled,metadata:{},protectionRules,searchEngines}),set:async values=>{storedUpdates.push(values);},remove:async()=>{},setAccessLevel:async()=>{}}},
   bookmarks:{getTree:async()=>tree},
   scripting:{unregisterContentScripts:async()=>{}},
   tabs:{create:async options=>{created.push(options);}}
 };
 const created = [];
+const storedUpdates = [];
 let actionClicked;
+let installedListener;
 await import('../src/background.js');
+chrome.runtime.onInstalled._emit = detail => installedListener(detail);
 const sender = {id:'extension-id',url:'https://www.google.com/search?q=guide'};
 function request(message, from = sender) {
   return new Promise(resolve => { const asyncResponse = listener(message, from, resolve); if (!asyncResponse) resolve(undefined); });
@@ -272,4 +275,20 @@ test('a damaged rule list does not throw and still hides a valid folder rule', a
     assert.deepEqual(hidden.results, []);
     assert.deepEqual(hidden.bookmarkedUrls, []);
   } finally { protectionRules = previousRules; }
+});
+
+test('an update marks the next open and does not open a tab or change bookmarks', async () => {
+  const before = created.length;
+  chrome.runtime.onInstalled._emit({ reason: 'update' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(storedUpdates.at(-1), { upgradeNotice: 'update' });
+  assert.equal(created.length, before);
+});
+
+test('a fresh install opens the options page and does not mark an update', async () => {
+  const before = storedUpdates.length;
+  chrome.runtime.onInstalled._emit({ reason: 'install' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(created.at(-1).url, 'index.html');
+  assert.equal(storedUpdates.length, before);
 });

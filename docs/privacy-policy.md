@@ -34,7 +34,7 @@
 
 ### 卸载
 
-卸掉扩展会删除扩展本地存储，包括你写的笔记、摘要、检查结果、规则、模板和向量。Chrome 书签仍由浏览器保存。已经申请的可选权限随扩展一起消失。已经下载到电脑上的导出文件不会被删除。
+卸掉扩展会删除扩展本地存储，包括你写的笔记、摘要、检查结果、操作记录、保护规则、已保存的服务配置、待处理视图、本地预设和按意思找的向量。Chrome 书签仍由浏览器保存。升级同一份安装不会清掉这些数据，升级后第一次打开也不会分析或上传。已经申请的可选权限随扩展一起消失。已经下载到电脑上的导出文件不会被删除。
 
 ### 本政策不承诺的事
 
@@ -72,7 +72,7 @@ These are off by default. After you pick search engines and confirm, the extensi
 
 ### Removal
 
-Removing the extension deletes its local storage, including summaries, check results, rules, templates, and vectors. Chrome keeps your bookmarks. Optional permissions go away with the extension. Export files already downloaded to your computer are not deleted.
+Removing the extension deletes its local storage, including notes, summaries, check results, activity, protection rules, saved provider profiles, review views, local presets, and search-by-meaning vectors. Chrome keeps your bookmarks. Updating the same install keeps that extension data, and the first open after an update does not analyze or upload anything. Optional permissions go away with the extension. Export files already downloaded to your computer are not deleted.
 
 ### What this policy does not promise
 
