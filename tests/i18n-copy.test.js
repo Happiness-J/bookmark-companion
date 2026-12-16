@@ -413,8 +413,10 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.zh.emptyFolderBatchConfirmed.includes('{count} 条'), true);
   assert.equal(strings.en.emptyFoldersLeft.includes('{remaining} not listed'), true);
   assert.equal(strings.zh.emptyFoldersLeft.includes('{remaining} 个空文件夹'), true);
-  assert.equal(strings.en.healthCountLine, 'Showing {shown} / {total}');
-  assert.equal(strings.zh.healthCountLine.includes('{total} 条结果'), true);
+  assert.equal(strings.en.healthCountLine, 'Listed {shown} of {total} in this filter');
+  assert.equal(strings.zh.healthCountLine, '已列出 {shown} / 这个筛选 {total} 条');
+  assert.equal(strings.en.inboxListed, '{count} to review · {listed} listed');
+  assert.equal(strings.zh.inboxListed, '{count} 条待处理 · 已列出 {listed}');
   assert.equal(strings.en.duplicateGroupCount, 'Showing {shown} of {total}');
   assert.equal(strings.zh.duplicateGroupCount, '显示 {shown} / {total} 组');
   assert.equal(strings.en.duplicateMore.includes('{rest} are not on this page'), true);
@@ -424,7 +426,8 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /englishCount\(remaining, 'empty folder'\)/);
   assert.match(app, /englishCount\(total, 'group'\)/);
   assert.match(app, /englishCount\(total - shownCount, 'more group'\)/);
-  assert.match(app, /englishCount\(summary\.total, 'result'\)/);
+  assert.match(app, /englishCount\(items\.length, 'result'\)/);
+  assert.match(app, /t\('inboxListed'/);
   assert.match(app, /englishCount\(Math\.ceil\(job\.bookmarks\.length\/20\), 'batch'\)/);
   assert.match(app, /const count = language === 'zh' \? `\$\{total\} 条` : englishCount\(total, 'bookmark'\)/);
   assert.equal(app.includes("'batches (charges depend on usage)'"), false);

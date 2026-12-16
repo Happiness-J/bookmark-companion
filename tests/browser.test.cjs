@@ -1997,7 +1997,7 @@ test('link check keeps finished rows when stopped and asks before removing one',
     const failedOnly = await page.locator('#health-list').innerText();
     assert.match(failedOnly, /Missing page/);
     assert.doesNotMatch(failedOnly, /Reachable page/);
-    assert.match(failedOnly, /Showing 1 \/ 4 results/);
+    assert.match(failedOnly, /Listed 1 of 1 result in this filter/);
     page.once('dialog', dialog => dialog.dismiss());
     await page.getByRole('button', { name:'Remove bookmark' }).click();
     await page.locator('#action-confirm').waitFor();
@@ -3036,7 +3036,7 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('[data-view="health"]').click();
     const health = await page.locator('#health-list').innerText();
     assert.match(health, /1 条检查记录读不全/);
-    assert.match(health, /显示 1 \/ 共 1 条结果/);
+    assert.match(health, /已列出 1 \/ 这个筛选 1 条/);
     assert.match(health, /可达/);
     assert.equal((await page.locator('#health-list .bookmark-row').innerText()).includes('待复查'), false);
     await page.locator('[data-view="activity"]').click();
@@ -3087,7 +3087,7 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('[data-view="health"]').click();
     const englishHealth = await page.locator('#health-list').innerText();
     assert.match(englishHealth, /1 saved checks could not be read/);
-    assert.match(englishHealth, /Showing 1 \/ 1 result/);
+    assert.match(englishHealth, /Listed 1 of 1 result in this filter/);
     await page.locator('[data-view="activity"]').click();
     const englishActivity = await page.locator('#activity-list').innerText();
     assert.match(englishActivity, /could not be read/);
@@ -3614,7 +3614,7 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#scope-select').selectOption('all');
     await page.locator('[data-view="inbox"]').click();
     await page.locator('#inbox-list').getByText('Old page', { exact: true }).waitFor();
-    assert.equal(await page.locator('#inbox-count').textContent(), '3 to review');
+    assert.equal(await page.locator('#inbox-count').textContent(), '3 items to review · 3 listed');
     await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
     await page.locator('#inbox-filter-links').uncheck();
     await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('not the ones saved'));
@@ -4056,17 +4056,17 @@ test('link check labels outcomes and restores only the removed result', { skip: 
     assert.match(all, /证书没通过/);
     assert.match(all, /协议这里不支持/);
     assert.match(all, /不是公开网页/);
-    assert.match(all, /显示 7 \/ 共 7 条结果/);
+    assert.match(all, /已列出 7 \/ 这个筛选 7 条/);
     await page.getByRole('button', { name:'打不开' }).click();
     const failed = await page.locator('#health-list').innerText();
-    assert.match(failed, /显示 4 \/ 共 7 条结果/);
+    assert.match(failed, /已列出 4 \/ 这个筛选 4 条/);
     assert.match(failed, /Missing page/);
     assert.match(failed, /Certificate page/);
     assert.doesNotMatch(failed, /Reachable page/);
     assert.doesNotMatch(failed, /Redirect page/);
     await page.getByRole('button', { name:'发生了跳转' }).click();
     const redirected = await page.locator('#health-list').innerText();
-    assert.match(redirected, /显示 1 \/ 共 7 条结果/);
+    assert.match(redirected, /已列出 1 \/ 这个筛选 1 条/);
     assert.match(redirected, /Redirect page/);
     assert.doesNotMatch(redirected, /删除书签\n/);
     await page.getByRole('button', { name:'打不开' }).click();
@@ -4426,5 +4426,154 @@ test('provider errors say the same next step for analysis and search by meaning'
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
     await new Promise(resolve => mock.close(resolve));
+  }
+});
+
+test('large counts name what is listed, checked, selected and kept', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const home = [];
+    const loose = [];
+    for (let index = 0; index < 510; index += 1) {
+      const url = `https://bulk.example/item/${index}`;
+      home.push({ id: `kept-${index}`, title: `Kept ${index}`, url, parentId: '2', index, dateAdded: 1_700_000_000_000 + index });
+      loose.push({ id: `bulk-${index}`, title: `Bulk sample ${index}`, url, parentId: '3', index, dateAdded: 1_700_000_100_000 + index });
+    }
+    for (let index = 0; index < 6; index += 1) {
+      loose.push({ id: `twin-${index}`, title: `Twin sample ${index}`, url: 'https://example.com/same-page', parentId: '3', index: 510 + index, dateAdded: 1_700_000_510_000 + index });
+    }
+    loose.push({ id: 'home', title: 'Home sample', url: 'https://example.com/', parentId: '3', index: 516, dateAdded: 1_700_000_600_000 });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bar', parentId: '0', children: [
+      { id: '2', title: 'Home', parentId: '1', children: home },
+      { id: '3', title: 'Loose', parentId: '1', children: loose }
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const checks = {};
+      for (let index = 0; index < 210; index += 1) checks[`bulk-${index}`] = { status: 'online', httpStatus: 200 };
+      window.testData.checks = checks;
+      window.testData.metadata = { 'bulk-0': { summary: 'Already written' } };
+      const history = [];
+      for (let index = 0; index < 120; index += 1) {
+        history.push({ id: `row-${index}`, bookmarkId: 'home', url: 'https://example.com/', title: 'Home sample', fromId: '1', toId: '1', fromPath: 'Samples', toPath: 'Samples', at: 1_700_000_700_000 + index, state: 'applied', undone: index < 110 });
+      }
+      window.testData.history = history;
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const started = Date.now();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    try {
+      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('已列出 50'), null, { timeout: 8000 });
+    } catch (error) {
+      throw new Error(`library:${await page.locator('#library-count').textContent()} lang:${await page.evaluate(() => document.documentElement.lang)} rows:${await page.locator('#library-list .bookmark-row').count()} errors:${errors.join('|')} body:${(await page.locator('body').innerText()).slice(0, 400)}`);
+    }
+    const library = await page.locator('#library-count').textContent();
+    assert.match(library, /已列出 50 \/ 匹配 1027/);
+    assert.match(library, /显示 1027 \/ 共 1027/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
+    await page.locator('#search-input').fill('Bulk sample 500');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 2 / 共 1027'));
+    assert.match(await page.locator('#search-scope-hint').textContent(), /正在搜索全部书签/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    assert.match(await page.locator('#library-list').innerText(), /只在库里/);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('1020'));
+    assert.match(await page.locator('#organize-count').textContent(), /1020 条建议/);
+    await page.locator('#select-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').includes('已选 1020'));
+    const selected = await page.locator('#suggestion-selection').textContent();
+    assert.match(selected, /已选 1020 \/ 共 1020 条建议/);
+    assert.match(selected, /已列出 100/);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').count(), 100);
+    await page.locator('#apply-suggestions').click();
+    const blocked = await page.locator('#toast').textContent();
+    assert.match(blocked, /选了 1020 条/);
+    assert.match(blocked, /一次最多移动 500 条/);
+    assert.match(blocked, /这次没有移动/);
+    assert.equal(await page.locator('#confirm-dialog').count(), 0);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('1020'));
+    assert.match(await page.locator('#inbox-count').textContent(), /1020 条待处理 · 已列出 100/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 100);
+    await page.locator('#select-inbox').click();
+    assert.equal(await page.locator('#inbox-list input[type="checkbox"]:checked').count(), 100);
+    await page.locator('[data-view="duplicates"]').click();
+    const duplicates = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicates, /显示 100 \/ 511 组/);
+    assert.match(duplicates, /还有 411 组不在这一页/);
+    assert.match(duplicates, /完全重复 · 2/);
+    assert.equal(await page.locator('#duplicates-list .duplicate-group').count(), 100);
+    await page.locator('[data-view="health"]').click();
+    const health = await page.locator('#health-list').innerText();
+    assert.match(health, /已列出 200 \/ 这个筛选 210 条/);
+    assert.match(health, /只列出前 200 条/);
+    assert.match(health, /不是已经画出来的条数/);
+    assert.equal(await page.locator('#health-list .bookmark-row').count(), 200);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /还有 20 条更早的记录没列在这一页/);
+    assert.match(activity, /最多留下 500 条/);
+    assert.equal(await page.locator('#activity-list .bookmark-row').count(), 100);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('mock-model');
+    await page.locator('#ai-key').fill('test-key');
+    await page.locator('#embedding-model').fill('mock-embed');
+    const indexDialog = new Promise(resolve => page.once('dialog', dialog => { const message = dialog.message(); dialog.dismiss(); resolve(message); }));
+    await page.locator('#build-index').click();
+    const indexAsk = await indexDialog;
+    assert.match(indexAsk, /1027 条书签/);
+    assert.match(indexAsk, /分批发送/);
+    assert.equal(indexAsk.includes('test-key'), false);
+    const status = await page.locator('#semantic-status').textContent();
+    assert.match(status, /你取消了/);
+    assert.match(status, /没有发送书签/);
+    const analysisDialog = new Promise(resolve => page.once('dialog', dialog => { const message = dialog.message(); dialog.dismiss(); resolve(message); }));
+    await page.locator('#run-ai').click();
+    const analysisAsk = await analysisDialog;
+    assert.match(analysisAsk, /前 20 条|这 20 条|20 条书签/);
+    assert.equal(analysisAsk.includes('test-key'), false);
+    assert.ok(Date.now() - started < 60000);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Your bookmarks, rediscovered.');
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50 of 1027'));
+    await page.locator('[data-view="health"]').click();
+    const englishHealth = await page.locator('#health-list').innerText();
+    assert.match(englishHealth, /Listed 200 of 210 results in this filter/);
+    assert.match(englishHealth, /Only the first 200 are listed/);
+    await page.locator('[data-view="inbox"]').click();
+    assert.match(await page.locator('#inbox-count').textContent(), /1020 items to review · 100 listed/);
+    await page.locator('[data-view="organize"]').click();
+    assert.match(await page.locator('#organize-count').textContent(), /1020 suggestions/);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /1020 of 1020 selected · 100 listed/);
+    await page.locator('[data-view="duplicates"]').click();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Showing 100 of 511 groups/);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /20 older records are not on this page/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
   }
 });
