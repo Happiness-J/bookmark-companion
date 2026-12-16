@@ -80,6 +80,13 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.match(shown('zh', 'welcomeNote'), /升级后第一次打开不会分析/);
   assert.match(shown('en', 'welcomeNote'), /keeps notes, rules and saved settings/);
   assert.match(shown('zh', 'welcomeNote'), /已有的笔记、规则和设置/);
+  assert.match(shown('en', 'welcomeNote'), /Your data in Settings/);
+  assert.match(shown('en', 'welcomeNote'), /revoke bookmark access/);
+  assert.match(shown('zh', 'welcomeNote'), /你的数据/);
+  assert.match(shown('zh', 'welcomeNote'), /撤销书签权限/);
+  assert.equal(shown('zh', 'dataTitle'), '你的数据');
+  assert.equal(shown('en', 'dataTitle'), 'Your data');
+  assert.equal(shown('zh', 'revoke'), '撤销书签权限');
   assert.match(app, /function bookmarksAddedSince/);
   assert.equal(app.includes('item.dateAdded >= data.newBookmarksSince'), false);
   assert.match(shown('en', 'semanticPrivacy'), /nothing is sent/i);
