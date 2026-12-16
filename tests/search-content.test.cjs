@@ -291,7 +291,7 @@ test('Bing h2 direct destinations work while opaque redirects are skipped', () =
   f.advance();
   assert.deepEqual(JSON.parse(JSON.stringify(f.messages[0].links)), [{ url: 'https://direct.example/' }]);
   assert.equal(names(f.body).at(-1), 'Saved');
-  assert(names(f.body)[0].includes('No saved bookmark matches this search'));
+  assert(names(f.body)[0].includes('No saved bookmark contains every word as written'));
 });
 
 test('DuckDuckGo extracts direct links and a single explicit uddg destination only', () => {
@@ -474,7 +474,7 @@ test('Baidu search parameter changes trigger fresh queries and clear old badges'
   f.emit('navigation:navigatesuccess');
   f.advance();
   assert.deepEqual(f.messages.map(message => message.query), ['old', 'new']);
-  assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('No saved bookmark matches'));
+  assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('every word as written'));
 });
 
 test('only supported new-engine hosts, paths and query parameters run', () => {
@@ -534,7 +534,7 @@ test('limits requests to 100 result links and ignores unavailable background', (
   f.advance();
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].links.length, 100);
-  assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('No saved bookmark matches'));
+  assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('every word as written'));
   f.emit('focus');
   f.advance();
   assert.equal(f.messages.length, 2);
@@ -581,7 +581,7 @@ test('backend errors and Chrome runtime.lastError fail closed', () => {
       : { error: 'worker unavailable' }));
     f.run();
     f.advance();
-    assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('No saved bookmark matches'));
+    assert(names(f.body).join(' ').includes('were not compared') || names(f.body).join(' ').includes('every word as written'));
   }
 });
 
@@ -699,7 +699,8 @@ test('a search page with no saved match says what happened and what to try next'
   f.advance();
   const text = names(f.body).join('\n');
   assert(text.includes('已收藏的相关书签'));
-  assert(text.includes('没有和这个搜索词匹配'));
+  assert(text.includes('没有每个词都连着出现'));
+  assert(text.includes('只留在库里'));
   assert(text.includes('Bookmark Companion'));
 });
 

@@ -213,6 +213,20 @@ test('accepting a bookmark id still opens that bookmark and keeps search protect
   assert.deepEqual(created, []);
 });
 
+test('a shorter word stays out of search pages and the address bar', async () => {
+  const pageUrl = new URL('https://www.google.com/search');
+  pageUrl.searchParams.set('q', 'gude');
+  const page = await request({type:'SEARCH_PAGE', query:'gude'}, {id:'extension-id', url:pageUrl.href});
+  assert.deepEqual(page.results, []);
+  const suggestions = await suggestFor('gude');
+  assert.deepEqual(suggestions, []);
+  assert.equal(omnibox.defaults.at(-1).description, 'No matching bookmarks. Press Enter to open Bookmark Companion');
+  const fullUrl = new URL('https://www.google.com/search');
+  fullUrl.searchParams.set('q', 'guide');
+  const full = await request({type:'SEARCH_PAGE', query:'guide'}, {id:'extension-id', url:fullUrl.href});
+  assert.equal(full.results[0].id, 'a');
+});
+
 test('accepting the typed query opens the first match or the extension page', async () => {
   created.length = 0;
   await omnibox.entered('Open guide');

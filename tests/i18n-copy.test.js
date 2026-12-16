@@ -303,8 +303,16 @@ test('search reminder and revoke copy name what the page can read', () => {
   }
   assert.equal(strings.en.confirmSearch.includes('query parameters'), true);
   assert.equal(strings.en.confirmSearch.includes('this device'), true);
+  assert.equal(strings.en.confirmSearch.includes('letters left out'), true);
+  assert.equal(strings.en.confirmSearch.includes('hidden folder stays hidden'), true);
   assert.equal(strings.zh.confirmSearch.includes('查询参数'), true);
   assert.equal(strings.zh.confirmSearch.includes('这台电脑'), true);
+  assert.equal(strings.zh.confirmSearch.includes('中间缺字'), true);
+  assert.equal(strings.zh.confirmSearch.includes('已隐藏的目录'), true);
+  assert.equal(strings.en.searchSettingText.includes('letters left out'), true);
+  assert.equal(strings.zh.searchSettingText.includes('中间缺字'), true);
+  assert.equal(html.includes(strings.en.searchSettingText), true);
+  assert.equal(html.includes('a hidden folder stays hidden'), true);
   assert.equal(strings.en.confirmRevoke.includes('Search-page reminders turn off'), true);
   assert.equal(strings.zh.confirmRevoke.includes('搜索页提醒会一起关掉'), true);
   assert.equal(strings.en.revoked.includes('Allow bookmark access'), true);

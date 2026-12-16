@@ -24,13 +24,13 @@
     ? {
       heading: '已收藏的相关书签', saved: '已收藏',
       unavailable: '这次没有比对上已收藏的书签。打开 Bookmark Companion，允许访问书签并开启搜索页提醒，然后刷新这个页面。搜索结果本身没有改动。',
-      none: '已收藏的书签里没有和这个搜索词匹配的。换个词，或到 Bookmark Companion 里搜标题和网址。',
+      none: '已收藏的书签里没有每个词都连着出现的结果。中间缺字的只留在库里。换个词，或到 Bookmark Companion 里搜标题和网址。',
       more: '相关收藏只列出 {shown} 条，一共 {total} 条。其余的到 Bookmark Companion 里看。'
     }
     : {
       heading: 'Related bookmarks', saved: 'Saved',
       unavailable: 'Saved bookmarks were not compared. Open Bookmark Companion, allow bookmark access, turn on search-page reminders, then refresh this page. These search results were not changed.',
-      none: 'No saved bookmark matches this search. Try another word, or search titles and addresses in Bookmark Companion.',
+      none: 'No saved bookmark contains every word as written. A word with letters left out stays in the library. Try another word, or search titles and addresses in Bookmark Companion.',
       more: 'Showing {shown} of {total} related bookmarks. Open Bookmark Companion to see the rest.'
     };
 
