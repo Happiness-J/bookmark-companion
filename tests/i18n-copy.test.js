@@ -461,7 +461,9 @@ test('a bad AI address says the format is wrong and nothing was sent', () => {
   assert.equal(strings.zh.aiAddressInvalid.includes('没有发送'), true);
   assert.equal(strings.zh.aiAddressInvalid.includes('书签没有改动'), true);
   assert.equal(app.includes("toast(t('aiAddressInvalid'))"), true);
-  assert.equal(app.includes("$('#ai-status').textContent = t('aiAddressInvalid')"), true);
+  assert.equal(app.includes("providerStatus('address', t('aiAddressInvalid'))"), true);
+  assert.equal(app.includes('currentProviderStatus'), true);
+  assert.equal(app.includes('currentTestFailure'), true);
 });
 
 test('plugin data export names history titles and says it is not the whole library', () => {

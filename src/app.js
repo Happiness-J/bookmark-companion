@@ -158,15 +158,72 @@ function providerFieldGap(baseUrl, model, apiKey) {
     ? `还缺${list}。`
     : `The ${list} ${missing.length === 1 ? 'is' : 'are'} still missing.`;
 }
+function currentTestFailure(code) {
+  const [what, next] = providerFailureCopy(code, language);
+  const kept = language === 'zh' ? '没有发送你的书签。' : 'None of your bookmarks were sent.';
+  return language === 'zh' ? `测试没有成功。${what}${kept}${next}` : `The test did not succeed. ${what} ${kept} ${next}`;
+}
+function providerStatus(kind, text) {
+  const status = $('#ai-status');
+  if (!status) return;
+  if (text) {
+    status.dataset.i18n = '';
+    status.dataset.providerStatus = kind;
+    status.textContent = text;
+  } else {
+    delete status.dataset.i18n;
+    delete status.dataset.providerStatus;
+    status.textContent = '';
+  }
+}
 function sayAnalysisNeedsSetup() {
   const baseUrl = $('#ai-endpoint').value.trim();
   const model = $('#ai-model').value.trim();
   const apiKey = $('#ai-key').value;
   const gap = providerFieldGap(baseUrl, model, apiKey);
   const message = `${gap} ${t('analysisNeedsSetup')}`.trim();
-  $('#ai-status').textContent = message;
+  providerStatus('setup', message);
   toast(message);
   (baseUrl ? (model ? $('#ai-key') : $('#ai-model')) : $('#ai-endpoint')).focus();
+}
+function currentProviderStatus() {
+  const baseUrl = $('#ai-endpoint')?.value.trim() || '';
+  const model = $('#ai-model')?.value.trim() || '';
+  const apiKey = $('#ai-key')?.value || '';
+  const status = $('#ai-status');
+  const kind = status?.dataset.providerStatus || '';
+  if (kind === 'selected') {
+    const title = status.dataset.selectedTitle || '';
+    return `${language === 'zh' ? '已选择' : 'Selected'}: ${title}`;
+  }
+  if (kind === 'setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${t('analysisNeedsSetup')}`.trim();
+  if (kind === 'test-setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${t('testNeedsSetup')}`.trim();
+  if (kind === 'address') return t('aiAddressInvalid');
+  if (kind === 'unusable') {
+    return language === 'zh'
+      ? '这个地址或模型没法用。这次没有分析，也没有发送。书签没有改动。改好后再试。'
+      : 'That address or model cannot be used. Nothing was analyzed and nothing was sent. Bookmarks were not changed. Fix it, then try again.';
+  }
+  if (kind === 'batch-unusable') {
+    return language === 'zh'
+      ? '这个地址或模型没法用。这次没有开始分析，也没有发送。书签没有改动。改好后再试。'
+      : 'That address or model cannot be used. Analysis did not start and nothing was sent. Bookmarks were not changed. Fix it, then try again.';
+  }
+  if (kind === 'analysis') {
+    return status.dataset.failCode === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure({ code: status.dataset.failCode });
+  }
+  if (kind === 'profile') {
+    return language === 'zh'
+      ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
+      : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.';
+  }
+  if (kind === 'profile-deleted') {
+    return language === 'zh'
+      ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
+      : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.';
+  }
+  if (kind.startsWith('test:')) return currentTestFailure(kind.slice(5));
+  return '';
 }
 function toast(message) { const node = $('#toast'); node.textContent = message; node.hidden = false; toastShownAt = Date.now(); clearTimeout(toastTimer); toastTimer = setTimeout(() => { if (node.textContent === message) node.hidden = true; }, 4000); }
 function syncBookmarkDenial() {
@@ -181,7 +238,7 @@ function translate() {
   if (libraryList && $('#search-input')?.value.trim()) libraryList.setAttribute('aria-label', language === 'zh' ? '搜索结果' : 'Search results');
   document.querySelectorAll('[data-note-editor] textarea').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '笔记' : 'Note'));
   document.querySelectorAll('[data-tag-editor] input').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '标签' : 'Tags'));
-  document.querySelectorAll('[data-i18n]').forEach(node => { const text = t(node.dataset.i18n); if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text); else node.textContent = text; });
+  document.querySelectorAll('[data-i18n]').forEach(node => { if (!node.dataset.i18n) return; const text = t(node.dataset.i18n); if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text); else node.textContent = text; });
   syncBookmarkDenial();
   if ($('#update-notice')?.dataset.kept === '1') showUpdateNotice().catch(() => {});
   document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
@@ -204,6 +261,8 @@ function translate() {
   if (!analysisController && analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
   const protectionStatus = $('#protection-status');
   if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
+  const providerLine = currentProviderStatus();
+  if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
 }
 function showView(name) {
   view = name;
@@ -386,7 +445,8 @@ async function refresh({ reportImport = false } = {}) {
   for (const id of SEARCH_ENGINE_IDS) $(`#engine-${id}`).checked = engines.includes(id);
   const previousLanguage = language;
   const storedViewLanguage = storedLanguage(data.language, language);
-  if (!(languageChoice && storedViewLanguage === previousLanguage)) language = storedViewLanguage;
+  if (languageChoice) language = languageChoice;
+  else language = storedViewLanguage;
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = storedLibrarySort(data.librarySort);
   const newOnlyControl = $('#new-only');
@@ -1142,7 +1202,14 @@ function renderLibrary() {
       noteEditor(bookmark, actions);
       if (normalizeUrl(bookmark.url)) {
         const button = el('button', 'button subtle small-button', language === 'zh' ? 'AI 分析此条' : 'Analyze with AI');
-        button.addEventListener('click', () => { aiTargetId = bookmark.id; showView('settings'); $('#ai-status').textContent = `${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`; $('#ai-endpoint').focus(); });
+        button.addEventListener('click', () => {
+        aiTargetId = bookmark.id;
+        showView('settings');
+        const status = $('#ai-status');
+        if (status) status.dataset.selectedTitle = bookmark.title;
+        providerStatus('selected', `${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`);
+        $('#ai-endpoint').focus();
+      });
         actions.append(button);
       }
       if (query) actions.append(libraryMoveControl(bookmark));
@@ -2638,9 +2705,11 @@ async function runBatchAnalysis(mode) {
   if (!baseUrl || !model || !apiKey) { releaseAnalysisBusy(); return sayAnalysisNeedsSetup(); }
   try { validateProvider({baseUrl,model,apiKey}); } catch {
     releaseAnalysisBusy();
-    const message = baseUrl.startsWith('http://') || baseUrl.startsWith('https://')
+    const kind = baseUrl.startsWith('http://') || baseUrl.startsWith('https://') ? 'batch-unusable' : 'address';
+    const message = kind === 'batch-unusable'
       ? (language === 'zh' ? '这个地址或模型没法用。这次没有开始分析，也没有发送。书签没有改动。改好后再试。' : 'That address or model cannot be used. Analysis did not start and nothing was sent. Bookmarks were not changed. Fix it, then try again.')
       : t('aiAddressInvalid');
+    providerStatus(kind, message);
     return toast(message);
   }
   const latest = await chrome.storage.local.get({analysisJob:null,protectionRules:{}}); protectionRules = storedRules(latest.protectionRules);
@@ -3146,9 +3215,9 @@ async function runAi() {
   const folderChoices = live.folders.filter(item => !item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000).map(item => ({id:item.id,path:item.path}));
   if (!baseUrl || !model || !apiKey) { releaseSingleBusy(); return sayAnalysisNeedsSetup(); }
   try { validateProvider({baseUrl,model,apiKey}); } catch {
-    $('#ai-status').textContent = baseUrl.startsWith('http://') || baseUrl.startsWith('https://')
+    providerStatus(baseUrl.startsWith('http://') || baseUrl.startsWith('https://') ? 'unusable' : 'address', baseUrl.startsWith('http://') || baseUrl.startsWith('https://')
       ? (language === 'zh' ? '这个地址或模型没法用。这次没有分析，也没有发送。书签没有改动。改好后再试。' : 'That address or model cannot be used. Nothing was analyzed and nothing was sent. Bookmarks were not changed. Fix it, then try again.')
-      : t('aiAddressInvalid');
+      : t('aiAddressInvalid'));
     releaseSingleBusy();
     return;
   }
@@ -3176,7 +3245,7 @@ async function runAi() {
   if (analysisController || semanticActive || aiSingleActive) { releaseSingleBusy(); return; }
   singleAccepted = true;
   aiSingleActive = true;
-  const button = $('#run-ai'); button.disabled = true; $('#ai-status').textContent = t('aiWorking');
+  const button = $('#run-ai'); button.disabled = true; providerStatus('', ''); $('#ai-status').textContent = t('aiWorking');
   try {
     await verifyLiveBookmarks(selected,{noCheck:false,noCloud:true});
     const latestRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
@@ -3211,7 +3280,10 @@ async function runAi() {
     }
     render();
   } catch (error) {
-    $('#ai-status').textContent = error?.code === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure(error);
+    const failCode = error?.code === 'missing-folder' ? 'missing-folder' : classifyAnalysisError(error);
+    const status = $('#ai-status');
+    if (status) status.dataset.failCode = failCode;
+    providerStatus('analysis', failCode === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure(error));
   }
   finally { button.disabled = false; aiSingleActive = false; setAnalysisBusy(false); }
 }
@@ -3253,22 +3325,24 @@ $('#test-provider').addEventListener('click',async()=>{
   if (!baseUrl || !model || !apiKey) {
     const gap = providerFieldGap(baseUrl, model, apiKey);
     const message = `${gap} ${t('testNeedsSetup')}`.trim();
-    $('#ai-status').textContent = message;
+    providerStatus('test-setup', message);
     return toast(message);
   }
-  try { validateProvider({baseUrl,model,apiKey}); } catch { $('#ai-status').textContent = t('aiAddressInvalid'); return toast(t('aiAddressInvalid')); }
+  try { validateProvider({baseUrl,model,apiKey}); } catch { providerStatus('address', t('aiAddressInvalid')); return toast(t('aiAddressInvalid')); }
   if (!confirm(language === 'zh' ? '测试会向所配置服务发送一条固定的模拟书签数据，可能产生费用；不发送你的真实书签。继续？' : 'Test sends one fixed synthetic bookmark to your provider and may incur a charge. No real bookmark is sent. Continue?')) return;
   try {
     if (!(await authorizeProvider(baseUrl))) return toast(t('aiOriginDenied'));
     await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:[{id:'test',title:'Example',url:'https://example.com/',folder:'Example'}],folders:[{id:'folder',path:'Example'}]});
+    providerStatus('', '');
     toast(language === 'zh' ? '测试请求成功。' : 'Test request succeeded.');
   }
   catch (error) {
     const denied = /permission|not granted|未获得/i.test(String(error?.message || ''));
     if (denied) return toast(t('aiOriginDenied'));
-    const [what, next] = providerFailureCopy(classifyProviderError(error), language);
-    const kept = language === 'zh' ? '没有发送你的书签。' : 'None of your bookmarks were sent.';
-    toast(language === 'zh' ? `测试没有成功。${what}${kept}${next}` : `The test did not succeed. ${what} ${kept} ${next}`);
+    const code = classifyProviderError(error);
+    const line = currentTestFailure(code);
+    providerStatus(`test:${code}`, line);
+    toast(line);
   }
 });
 $('#clear-index').addEventListener('click',async()=>{
@@ -3438,20 +3512,18 @@ $('#save-profile').addEventListener('click',async()=>{
 $('#profile-select').addEventListener('change',()=>{
   const profile = profiles.find(item=>item.id===$('#profile-select').value); if (!profile) return;
   $('#profile-name').value=profile.name; $('#ai-endpoint').value=profile.baseUrl; $('#ai-model').value=profile.model; $('#embedding-model').value=profile.embeddingModel || ''; $('#ai-key').value='';
-  const status = $('#ai-status');
-  if (status) status.textContent = language === 'zh'
+  providerStatus('profile', language === 'zh'
     ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
-    : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.';
+    : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
   if ($('#semantic-status')) delete $('#semantic-status').dataset.hold;
   rememberSemanticStatus({ modelChanged: true }).catch(()=>{});
 });
 $('#delete-profile').addEventListener('click',async()=>{
   const id = $('#profile-select').value; if (!id) return;
   profiles = (Array.isArray(profiles) ? profiles : []).filter(item=>item.id!==id); await chrome.storage.local.set({profiles}); renderProfiles();
-  const status = $('#ai-status');
-  if (status) status.textContent = language === 'zh'
+  providerStatus('profile-deleted', language === 'zh'
     ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
-    : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.';
+    : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
 });
 $('#local-preset-select').addEventListener('change', () => {
   activeLocalPresetId = $('#local-preset-select').value;

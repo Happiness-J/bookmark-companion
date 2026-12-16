@@ -5115,6 +5115,7 @@ test('provider errors say the same next step for analysis and search by meaning'
       if (model === 'm-401') return fail(401);
       if (model === 'm-403') return fail(403);
       if (model === 'm-404') return fail(404);
+      if (model === 'm-408') return fail(408);
       if (model === 'm-429') return fail(429);
       if (model === 'm-500') return fail(500);
       if (model === 'm-bad') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('not-json'); return; }
@@ -5156,6 +5157,7 @@ test('provider errors say the same next step for analysis and search by meaning'
           if (model === 'm-401') return fail(401);
           if (model === 'm-403') return fail(403);
           if (model === 'm-404') return fail(404);
+          if (model === 'm-408') return fail(408);
           if (model === 'm-429') return fail(429);
           if (model === 'm-500') return fail(500);
           if (model === 'm-bad') return new Response('not-json', { status: 200 });
@@ -5176,17 +5178,38 @@ test('provider errors say the same next step for analysis and search by meaning'
     await page.locator('#ai-model').fill('m-ok');
     await page.locator('#ai-key').fill('fake-key-p67');
     await page.locator('#test-provider').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('格式不对'));
-    assert.match(await page.locator('#toast').textContent(), /没有发送/);
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('格式不对'));
+    assert.match(await page.locator('#ai-status').textContent(), /没有发送/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('not a usable'));
+    assert.match(await page.locator('#ai-status').textContent(), /Nothing was sent/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('格式不对'));
     assert.equal(mock.bodies.length, 0);
     await page.locator('#ai-endpoint').fill(base);
     await page.locator('#ai-model').fill('');
+    await page.locator('#ai-key').fill('');
     await page.locator('#test-provider').click();
-    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺模型'));
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺模型、密钥'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('model and key are still missing'));
+    await page.locator('#language-toggle').click();
+    await page.locator('#ai-model').fill('m-408');
+    await page.locator('#ai-key').fill('fake-key-p67');
+    await page.locator('#test-provider').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('等太久'));
+    assert.match(await page.locator('#ai-status').textContent(), /没有发送你的书签/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('too long'));
+    assert.match(await page.locator('#ai-status').textContent(), /None of your bookmarks were sent/);
+    await page.locator('#language-toggle').click();
     await page.locator('#ai-model').fill('m-ok');
     await page.locator('#ai-key').fill('');
     await page.locator('#start-analysis').click();
     await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺密钥'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('key is still missing'));
+    await page.locator('#language-toggle').click();
     assert.equal(mock.bodies.length, 0);
     const cases = [
       ['m-401', /拒绝了密钥/, /核对密钥/, /核对密钥/],
@@ -5231,6 +5254,10 @@ test('provider errors say the same next step for analysis and search by meaning'
     await page.locator('#profile-select').selectOption({ label: 'local mock' });
     await page.waitForFunction(() => document.querySelector('#ai-key').value === '');
     assert.match(await page.locator('#ai-status').textContent(), /密钥已清空/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('key is cleared'));
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    await page.locator('#language-toggle').click();
     await page.locator('#export-data').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('bookmark-companion-data'));
     const exported = await page.evaluate(() => document.querySelector('#toast').textContent);
