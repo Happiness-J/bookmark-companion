@@ -308,10 +308,21 @@ test('link check, duplicates and activity say the same thing in HTML and both la
 
 test('empty folder copy names both buttons in both languages', () => {
   assert.equal(strings.en.emptyFolderText.includes('Hide this and Not empty'), true);
-  assert.equal(strings.en.emptyFolderText.includes('Nothing is deleted'), true);
+  assert.equal(strings.en.emptyFolderText.includes('after you continue'), true);
   assert.equal(strings.zh.emptyFolderText.includes('不再提示'), true);
   assert.equal(strings.zh.emptyFolderText.includes('其实有内容'), true);
-  assert.equal(strings.zh.emptyFolderText.includes('不会删除'), true);
+  assert.equal(strings.zh.emptyFolderText.includes('删除空目录'), true);
+  assert.equal(strings.en.emptyFolderText.includes('Delete empty folder'), true);
+  assert.equal(strings.zh.emptyFolderDelete, '删除空目录');
+  assert.equal(strings.en.emptyFolderDelete, 'Delete empty folder');
+  assert.equal(strings.zh.emptyFolderDeleteBody.includes('点继续才会删除'), true);
+  assert.equal(strings.en.emptyFolderDeleteBody.includes('only after you continue'), true);
+  assert.equal(strings.zh.moveSameFolder.includes('已经在这个目录'), true);
+  assert.equal(strings.en.moveSameFolder.includes('already in that folder'), true);
+  assert.equal(strings.zh.moveFolderRenamed.includes('改了名'), true);
+  assert.equal(strings.en.moveIntoChild.includes('inside the current one'), true);
+  assert.equal(strings.zh.batchReasonSameFolder.includes('留在原地'), true);
+  assert.equal(strings.en.batchReasonFolderRenamed.includes('renamed'), true);
   assert.equal(html.includes('data-i18n="emptyFolderText">' + strings.en.emptyFolderText), true);
   assert.equal(strings.en.emptyDismiss, 'Hide this');
   assert.equal(strings.zh.emptyDismiss, '不再提示');

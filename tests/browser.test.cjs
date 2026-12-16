@@ -3399,6 +3399,38 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('外层 / 中层 / 内层'));
     assert.equal((await page.locator('#library-list').innerText()).includes('Bookmarks bar'), false);
     assert.match(await page.locator('#library-list .move-select option').first().innerText(), /Move to another folder/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#empty-folder-list')?.innerText || '').includes('空盒'));
+    const emptyRow = page.locator('#empty-folder-list .bookmark-row').filter({ hasText: '空盒' });
+    await emptyRow.getByRole('button', { name: '删除空目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('点继续才会删除'));
+    await page.getByRole('button', { name: '暂时不用' }).click();
+    assert.equal(await page.evaluate(() => Boolean(window.testTree[0].children[0].children.find(item => item.id === 'emptybox'))), true);
+    await emptyRow.getByRole('button', { name: '删除空目录' }).click();
+    await page.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除空目录'));
+    assert.equal(await page.evaluate(() => Boolean(window.testTree[0].children[0].children.find(item => item.id === 'emptybox'))), false);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /删除了空目录「空盒」/);
+    assert.match(await page.locator('#activity-list').innerText(), /可以把这个空目录放回去/);
+    await page.locator('#activity-list').getByRole('button', { name: '放回目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('空目录已放回'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.title === '空盒' && !item.url)), true);
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="organize"]').click();
+    const emptyEnglish = await page.locator('#empty-folder-list').innerText();
+    assert.match(emptyEnglish, /Delete empty folder/);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /Removed the empty folder/);
+    assert.match(await page.locator('#activity-list').innerText(), /Already undone/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
