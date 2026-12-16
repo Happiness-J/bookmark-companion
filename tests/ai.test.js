@@ -24,6 +24,7 @@ test('provider failures name the status and the same next step in both languages
     ['timeout', 'AI 请求超时'],
     ['unauthorized', 'AI 服务请求失败 (401)'],
     ['forbidden', 'AI 服务请求失败 (403)'],
+    ['timeout', 'AI 服务请求失败 (408)'],
     ['rate-limit', 'AI 服务请求失败 (429)'],
     ['not-found', 'AI 服务请求失败 (404)'],
     ['http-error', 'AI 服务请求失败 (500)'],
@@ -199,7 +200,7 @@ test('accepts messages[0].content string for compatible endpoints', async () => 
 });
 
 test('non-2xx responses and stream size are handled without exposing response contents', async () => {
-  for (const status of [401, 403, 404, 429, 500, 503]) {
+  for (const status of [401, 403, 404, 408, 429, 500, 503]) {
     await mockedFetch(async () => new Response(`bad ${key} ${baseUrl}`, { status }), async () => {
       await assert.rejects(analyzeBookmarks(config()), (e) => e.message.includes(`(${status})`) && !e.message.includes(key) && !e.message.includes(baseUrl));
     });

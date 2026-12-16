@@ -5692,3 +5692,178 @@ test('review inbox follows the folder you are looking at, and activity names wha
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('analysis failures stay distinct and a mixed batch names each skip', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Notes', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: '2', index: 0 },
+        { id: 'kept-two', title: 'Kept again', url: 'https://notes.example/again', parentId: '2', index: 1 },
+      ] },
+      { id: '3', title: 'Inbox', parentId: '1', children: [
+        { id: 'stay', title: 'Stay page', url: 'https://stay.example/stay', parentId: '3', index: 0 },
+        { id: 'gone', title: 'Gone page', url: 'https://gone.example/gone', parentId: '3', index: 1 },
+        { id: 'same', title: 'Same page', url: 'https://same.example/same', parentId: '3', index: 2 },
+      ] },
+      { id: '4', title: 'Shelf', parentId: '1', children: [
+        { id: 'one', title: 'Batch one', url: 'https://batch.example/one', parentId: '4', index: 0 },
+        { id: 'two', title: 'Batch two', url: 'https://batch.example/two', parentId: '4', index: 1 },
+      ] },
+      { id: '5', title: 'Later', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const dialogs = [];
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        stay: { suggestedFolderId: '2' },
+        gone: { suggestedFolderId: '5' },
+        same: { suggestedFolderId: '2' },
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForTimeout(400);
+    const listed = await page.locator('#organize-list').innerText();
+    if (!listed.includes('Stay page')) throw new Error(listed.slice(0, 800) + ' dialogs=' + dialogs.join(' | '));
+    const stay = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Stay page' });
+    const gone = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Gone page' });
+    const same = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Same page' });
+    await stay.waitFor();
+    await stay.locator('input[type="checkbox"]').check();
+    await gone.locator('input[type="checkbox"]').check();
+    await same.locator('input[type="checkbox"]').check();
+    await stay.locator('button', { hasText: 'Change folder' }).click();
+    await stay.locator('select').selectOption({ label: 'Bookmarks bar / Notes' });
+    await gone.locator('button', { hasText: 'Change folder' }).click();
+    await gone.locator('select').selectOption({ label: 'Bookmarks bar / Later' });
+    await same.locator('button', { hasText: 'Change folder' }).click();
+    await same.locator('select').selectOption({ label: 'Bookmarks bar / Notes' });
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children = bar.children.filter(item => item.id !== '5');
+      const notes = bar.children.find(item => item.id === '2');
+      notes.title = 'Notes renamed';
+    });
+    await page.locator('#apply-suggestions').click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /Same page/);
+    assert.match(confirm, /Notes renamed/);
+    assert.equal(confirm.includes('Gone page'), false);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.textContent || '').includes('Moved 2'));
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /Skipped 1/);
+    assert.match(result, /Gone page: That folder is no longer here/);
+    assert.equal(result.includes('renamed or is no longer here'), false);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === '2').children.some(item => item.id === 'same')), true);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /You can undo this/);
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).first().click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === '3').children.some(item => item.id === 'same'));
+    assert.match(await page.locator('#toast').innerText(), /Undone/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#scope-select').selectOption('4');
+    const scopeLabel = await page.evaluate(() => {
+      const select = document.querySelector('#scope-select');
+      return [...select.options].map(option => option.value + ':' + option.textContent).join(' | ');
+    });
+    if (!scopeLabel.includes('Shelf')) throw new Error(scopeLabel);
+    const shelfId = await page.evaluate(() => [...document.querySelector('#scope-select').options].find(option => option.textContent.includes('Shelf')).value);
+    await page.locator('#scope-select').selectOption(shelfId);
+    let calls = 0;
+    await page.evaluate(() => {
+      window.fetch = async (url, options) => {
+        window.testRequests.push({ url, body: options?.body });
+        if (!String(url).includes('/chat/completions')) throw new Error('unexpected');
+        const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+        window.analysisCalls = (window.analysisCalls || 0) + 1;
+        if (window.analysisCalls === 1) {
+          return new Response('{}', { status: 408, headers: { 'content-type': 'application/json' } });
+        }
+        if (window.analysisCalls === 2) {
+          await new Promise((resolveHold, rejectHold) => {
+            const timer = setTimeout(() => rejectHold(new Error('held too long')), 20000);
+            window.releaseAnalysis = () => { clearTimeout(timer); resolveHold(); };
+          });
+        }
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'Synthetic result', tags: [], suggestedFolderId: null }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    await page.locator('#start-analysis').click();
+    const timedOut = await page.locator('#analysis-failures').innerText();
+    assert.match(timedOut, /took too long/);
+    assert.match(timedOut, /Retry failures/);
+    assert.match(timedOut, /This batch was not saved/);
+    assert.equal(timedOut.includes('You stopped this batch'), false);
+    assert.equal(timedOut.includes('could not be reached'), false);
+    await page.locator('#retry-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
+    const running = await page.locator('#analysis-failures').innerText();
+    assert.match(running, /Pause stops this batch/);
+    assert.equal(running.includes('when this page closed'), false);
+    await page.locator('#pause-analysis').click();
+    await page.evaluate(() => window.releaseAnalysis?.());
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('You stopped this batch'));
+    const stopped = await page.locator('#analysis-failures').innerText();
+    assert.match(stopped, /Use “Resume”/);
+    assert.equal(stopped.includes('Retry failures'), false);
+    await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Done 1'));
+    assert.equal(await page.evaluate(() => window.analysisCalls), 3);
+    await page.evaluate(() => {
+      window.testData.analysisJob = {
+        ...window.testData.analysisJob,
+        pending: [],
+        processing: [0],
+        complete: [],
+        failed: [],
+        current: 0,
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('when this page closed'));
+    const closed = await page.locator('#analysis-failures').innerText();
+    assert.match(closed, /Resume marks it interrupted/);
+    assert.equal(closed.includes('You stopped this batch'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const zh = await page.locator('#analysis-failures').innerText();
+    assert.match(zh, /上次关掉时还在分析/);
+    assert.match(zh, /继续任务/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

@@ -23,6 +23,7 @@ export function classifyProviderError(error) {
   if (/\(401\)/.test(message)) return 'unauthorized';
   if (/\(403\)/.test(message)) return 'forbidden';
   if (/\(404\)/.test(message)) return 'not-found';
+  if (/\(408\)/.test(message)) return 'timeout';
   if (/\(429\)/.test(message)) return 'rate-limit';
   if (/\([45]\d\d\)/.test(message) || message.includes('服务请求失败')) return 'http-error';
   if (message.includes('不是有效的 JSON') || message.includes('格式无效') || message.includes('无效数据') || message.includes('无法读取') || message.includes('响应过大') || message.includes('向量')) return 'invalid-results';
