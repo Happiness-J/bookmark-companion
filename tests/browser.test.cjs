@@ -882,7 +882,7 @@ test('duplicates explain why they match and activity says if undo is possible', 
     assert.match(dup, /trailing slash/);
     assert.match(dup, /Nothing is merged/);
     assert.match(dup, /Nothing is removed until you confirm/);
-    assert.match(dup, /Showing 1 of 1 groups/);
+    assert.match(dup, /Showing 1 of 1 group/);
     const group = page.locator('.duplicate-group');
     await group.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
     await group.getByRole('button', { name: 'Remove the other 1' }).click();
@@ -1539,7 +1539,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     await dialog.waitFor();
     const copy = await dialog.innerText();
     assert.match(copy, /Check links in “Bookmarks bar”/);
-    assert.match(copy, /This pass will look at 1 bookmarks/);
+    assert.match(copy, /This pass will look at 1 bookmark\./);
     assert.match(copy, /Nothing is deleted/);
     assert.equal(await page.evaluate(() => window.permissionRequests.length), 0);
     await dialog.getByRole('button', { name: 'Not now' }).click();
@@ -3066,7 +3066,7 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('[data-view="health"]').click();
     const englishHealth = await page.locator('#health-list').innerText();
     assert.match(englishHealth, /1 saved checks could not be read/);
-    assert.match(englishHealth, /Showing 1 \/ 1 results/);
+    assert.match(englishHealth, /Showing 1 \/ 1 result/);
     await page.locator('[data-view="activity"]').click();
     const englishActivity = await page.locator('#activity-list').innerText();
     assert.match(englishActivity, /could not be read/);
@@ -3577,10 +3577,10 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#start-analysis').click();
     await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Shelf'));
     const running = await page.locator('#analysis-progress').textContent();
-    assert.match(running, /21 from “Bookmarks bar \/ Shelf”/);
+    assert.match(running, /21 bookmarks from “Bookmarks bar \/ Shelf”/);
     await page.locator('#scope-select').selectOption('4');
     await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('not whatever the folder menu shows now'));
-    assert.match(await page.locator('#analysis-progress').textContent(), /21 from “Bookmarks bar \/ Shelf”/);
+    assert.match(await page.locator('#analysis-progress').textContent(), /21 bookmarks from “Bookmarks bar \/ Shelf”/);
     assert.match(await page.locator('#summary').textContent(), /Bookmarks0/);
     const sent = await page.evaluate(() => {
       const body = window.testRequests.find(item => String(item.url).includes('/chat/completions'))?.body || '';
