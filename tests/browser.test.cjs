@@ -1346,6 +1346,162 @@ test('local model presets fill the form and do not request or change bookmarks',
   }
 });
 
+test('export journey keeps special characters, duplicate addresses and says import adds', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless:true });
+    const context = await browser.newContext({ locale:'zh-CN' });
+    const tree = [{id:'0',title:'',children:[
+      {id:'1',title:'Bookmarks bar',parentId:'0',index:0,children:[]},
+      {id:'2',title:'Other bookmarks',parentId:'0',index:1,children:[]},
+    ]}];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testDownloads = []; });
+    const page = await context.newPage();
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({state:'visible'});
+    await page.evaluate(() => window.chrome.storage.local.set({ language: 'zh' }));
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await page.locator('#library-list').innerText(), /还没有书签/);
+    await page.locator('[data-view="settings"]').click();
+    const card = await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText();
+    assert.match(card, /导出插件数据/);
+    assert.match(card, /不是整份书签库/);
+    assert.match(card, /导出书签（HTML）/);
+    assert.match(card, /不含这些笔记/);
+    assert.match(card, /不含按意思找的向量索引/);
+    const emptyHtml = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    assert.match(emptyHtml.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.html$/);
+    const emptyFile = readFileSync(await emptyHtml.path(), 'utf8');
+    assert.equal(emptyFile.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
+    assert.equal(emptyFile.includes('<DT>'), false);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const other = window.testTree[0].children[1];
+      bar.children = [
+        {id:'shelf', title:'Shelf / Inner', parentId:'1', index:0, dateAdded:1700000001000, children:[
+          {id:'kept', title:'Kept "page"', url:'https://example.com/kept?q=1&x=2', parentId:'shelf', index:0, dateAdded:1700000002000},
+        ]},
+        {id:'empty', title:'Empty shelf', parentId:'1', index:1, dateAdded:1700000003000, children:[]},
+        {id:'again', title:'Again', url:'https://example.com/kept?q=1&x=2', parentId:'1', index:2, dateAdded:1700000004000},
+      ];
+      other.children = [
+        {id:'other-item', title:'Other page', url:'https://example.com/other', parentId:'2', index:0, dateAdded:1700000005000},
+      ];
+    });
+    await page.evaluate(() => window.chrome.storage.local.set({
+      metadata: { kept: { note: 'Keep this note', summary: 'Short summary', tags: ['guide', 'local'] } },
+      checks: { kept: { status: 'online' } },
+      history: [{ id: 'h1', bookmarkId: 'kept', title: 'Kept "page"', url: 'https://example.com/kept?q=1&x=2', fromPath: 'Shelf', toPath: 'Inner', at: 1 }],
+      protectionRules: { shelf: { protect: true } },
+      profiles: [{ id: 'p1', name: 'Local', baseUrl: 'http://127.0.0.1:9/v1', model: 'mock' }],
+      analysisJob: { jobId: 'j1', pending: ['kept'], complete: [] },
+      semanticIndex: { vectors: [[1, 0.5]] },
+    }));
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelector('#export-bookmarks').textContent.includes('Shelf / Inner'));
+    const scoped = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    assert.match(scoped.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}-\d{4}-Shelf Inner\.html$/);
+    const html = readFileSync(await scoped.path(), 'utf8');
+    assert.equal(html.includes('Shelf / Inner'), true);
+    assert.equal(html.includes('Kept &quot;page&quot;'), true);
+    assert.equal(html.includes('https://example.com/kept?q=1&amp;x=2'), true);
+    assert.equal(html.includes('Keep this note'), false);
+    assert.equal(html.includes('Short summary'), false);
+    assert.equal(html.includes('Empty shelf'), false);
+    assert.equal(html.includes('Other page'), false);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => document.querySelector('#export-bookmarks').textContent === '导出书签（HTML）');
+    const full = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const fullHtml = readFileSync(await full.path(), 'utf8');
+    assert.equal(fullHtml.split('https://example.com/kept?q=1&amp;x=2').length - 1, 2);
+    assert.equal(fullHtml.includes('>Empty shelf</H3>'), true);
+    assert.equal(fullHtml.includes('Other page'), true);
+    assert.equal(fullHtml.includes('Keep this note'), false);
+    await page.evaluate(() => {
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    assert.match(dataFile.suggestedFilename(), /^bookmark-companion-data-\d{4}-\d{2}-\d{2}-\d{4}\.json$/);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && (document.querySelector('#toast')?.textContent || '').includes('不能把该文件再读回来'), dataFile.suggestedFilename());
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    assert.equal(payload.metadata.kept.note, 'Keep this note');
+    assert.equal(payload.metadata.kept.summary, 'Short summary');
+    assert.deepEqual(payload.metadata.kept.tags, ['guide', 'local']);
+    assert.equal(payload.checks.kept.status, 'online');
+    assert.equal(payload.history[0].title, 'Kept "page"');
+    assert.equal(payload.history[0].url, 'https://example.com/kept?q=1&x=2');
+    assert.equal(payload.protectionRules.shelf.protect, true);
+    assert.equal(payload.profiles[0].model, 'mock');
+    assert.equal(payload.analysisJob.jobId, 'j1');
+    assert.equal(payload.semanticIndex, undefined);
+    assert.equal(JSON.stringify(payload).includes('apiKey'), false);
+    const before = await page.evaluate(() => window.testTree[0].children[0].children.length);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push(
+        {id:'added-1', title:'Added one', url:'https://example.com/added', parentId:'1', dateAdded:Date.now()},
+        {id:'added-2', title:'Added two', url:'https://example.com/kept?q=1&x=2', parentId:'1', dateAdded:Date.now()},
+        {id:'shelf-2', title:'Shelf / Inner', parentId:'1', children:[
+          {id:'added-3', title:'Inner page', url:'https://example.com/inner', parentId:'shelf-2', dateAdded:Date.now()},
+        ]},
+      );
+      bar.children.forEach((item, index) => { item.index = index; });
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 3 条/);
+    assert.match(notice, /没有合并/);
+    assert.match(notice, /并排留下/);
+    assert.match(notice, /这是追加/);
+    const after = await page.evaluate(() => window.testTree[0].children[0].children.length);
+    assert.equal(after, before + 3);
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('bookmark html export downloads netscape html for the selected scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');

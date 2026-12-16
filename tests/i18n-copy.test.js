@@ -438,6 +438,10 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
     assert.match(shown(language, 'exportUnconfirmed'), /\{file\}/);
     const data = shown(language, 'dataText');
+    assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
+    assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);
+    assert.match(data, language === 'zh' ? /导出书签（HTML）/ : /Export bookmarks \(HTML\)/);
+    assert.match(data, language === 'zh' ? /不含这些笔记/ : /does not include these notes/);
     assert.match(data, language === 'zh' ? /摘要和标签/ : /summaries and tags/);
     assert.match(data, language === 'zh' ? /文件名带本机日期和时间/ : /file name includes the local date and time/);
     assert.match(data, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);

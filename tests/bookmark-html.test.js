@@ -55,6 +55,21 @@ test('empty scope exports a valid empty file', () => {
   assert.equal(html.endsWith('</DL><p>\n'), true);
 });
 
+test('duplicate addresses and quote characters stay in the file', () => {
+  const html = buildBookmarkHtml({
+    bookmarks: [
+      { id: 'one', parentId: '1', index: 0, title: 'Quote "a"', url: 'https://example.com/same', dateAdded: 1700000003000 },
+      { id: 'two', parentId: '1', index: 1, title: 'Quote "b"', url: 'https://example.com/same', dateAdded: 1700000004000 },
+    ],
+    folders: [{ id: '1', parentId: '0', title: 'Bookmarks bar', index: 0, dateAdded: 1700000000000 }],
+    scopeId: 'all',
+  });
+  assert.equal(html.split('https://example.com/same').length - 1, 2);
+  assert.equal(html.includes('Quote &quot;a&quot;'), true);
+  assert.equal(html.includes('Quote &quot;b&quot;'), true);
+  assert.equal(html.includes('Quote "a"'), false);
+});
+
 test('export filename uses the local date', () => {
   assert.equal(bookmarkExportFilename(new Date(2026, 11, 3, 9, 5)), 'bookmarks-2026-12-03-0905.html');
   assert.equal(bookmarkExportFilename(new Date(2026, 11, 3, 9, 5), '笔记'), 'bookmarks-2026-12-03-0905-笔记.html');
