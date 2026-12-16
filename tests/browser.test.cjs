@@ -5386,6 +5386,13 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     assert.match(health, /只列出前 200 条/);
     assert.match(health, /不是已经画出来的条数/);
     assert.equal(await page.locator('#health-list .bookmark-row').count(), 200);
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').waitFor();
+    const healthAsk = await page.locator('#health-confirm').innerText();
+    assert.match(healthAsk, /这次会查看 500 条书签/);
+    assert.match(healthAsk, /符合条件的有 1027 条/);
+    assert.match(healthAsk, /其余 527 条不打开/);
+    await page.locator('#health-confirm').getByRole('button', { name: '暂时不用' }).click();
     await page.locator('[data-view="activity"]').click();
     const activity = await page.locator('#activity-list').innerText();
     assert.match(activity, /还有 20 条更早的记录没列在这一页/);
@@ -5402,6 +5409,8 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     const indexAsk = await indexDialog;
     assert.match(indexAsk, /1027 条书签/);
     assert.match(indexAsk, /分批发送/);
+    assert.match(indexAsk, /每批最多 32 条/);
+    assert.match(indexAsk, /大约 33 批/);
     assert.equal(indexAsk.includes('test-key'), false);
     const status = await page.locator('#semantic-status').textContent();
     assert.match(status, /你取消了/);

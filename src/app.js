@@ -3,7 +3,7 @@ import { analyzeBookmarks, classifyProviderError, providerFailureCopy, validateP
 import { effectiveRules, expandedRules, RULES } from './protection.js';
 import { findDuplicateGroups, withoutTrackingParameters } from './duplicates.js';
 import { applyBulkMoves } from './bulk-organize.js';
-import { embedTexts, rankSemantic } from './semantic.js';
+import { SEMANTIC_LIMITS, embedTexts, rankSemantic } from './semantic.js';
 import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexState, listSemanticIndex, runSemanticIndex, semanticHitReason, semanticInventoryLine, semanticProgressLine, semanticSearchLine, withSemanticIndexLock } from './semantic-index.js';
 import { createAnalysisJob, runAnalysisJob, resetFailed } from './analysis-queue.js';
 import { fetchPageEvidence } from './page-analysis.js';
@@ -2549,7 +2549,12 @@ async function semanticAction(build) {
   const query = $('#semantic-query').value.trim();
   if (build && !candidates.length) return toast(t('noData'));
   if (!build && !query) return toast(language === 'zh' ? '请输入搜索词。' : 'Enter a search query.');
-  const description = build ? `${candidates.length} ${language === 'zh' ? '条书签的标题、完整 URL 和摘要可能被分批发送给服务商；已有有效索引会跳过。' : 'bookmark titles, complete URLs and summaries may be sent in batches; unchanged entries are skipped.'}` : `${language === 'zh' ? '搜索词将发送至服务商：' : 'Query will be sent to provider: '}${query}`;
+  const indexBatches = Math.ceil(candidates.length / SEMANTIC_LIMITS.batchSize) || 0;
+  const description = build
+    ? (language === 'zh'
+      ? `${candidates.length} 条书签的标题、完整 URL 和摘要可能被分批发送给服务商。每批最多 ${SEMANTIC_LIMITS.batchSize} 条，这次大约 ${indexBatches} 批。已有有效索引的会跳过，实际发送可能更少。`
+      : `${englishCount(candidates.length, 'bookmark')} may have titles, complete URLs and summaries sent in batches. At most ${SEMANTIC_LIMITS.batchSize} per batch, about ${englishCount(indexBatches, 'batch', 'batches')} this time. An entry that already has a valid index is skipped, so fewer may be sent.`)
+    : `${language === 'zh' ? '搜索词将发送至服务商：' : 'Query will be sent to provider: '}${query}`;
   const provider = new URL(baseUrl); const origin = `${provider.protocol}//${provider.hostname}/*`;
   // Ask for the address while the click is still a user gesture. A confirm()
   // dialog spends that gesture, and the permission request then fails closed.
