@@ -30,6 +30,7 @@ const strings = {
   }
 };
 let language = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+let languageChoice = '';
 const SEARCH_ENGINE_IDS = ['google', 'bing', 'ddg', 'baidu'];
 function storedObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -174,6 +175,10 @@ function syncBookmarkDenial() {
 }
 function translate() {
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+  const libraryList = $('#library-list');
+  if (libraryList && $('#search-input')?.value.trim()) libraryList.setAttribute('aria-label', language === 'zh' ? '搜索结果' : 'Search results');
+  document.querySelectorAll('[data-note-editor] textarea').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '笔记' : 'Note'));
+  document.querySelectorAll('[data-tag-editor] input').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '标签' : 'Tags'));
   document.querySelectorAll('[data-i18n]').forEach(node => { const text = t(node.dataset.i18n); if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text); else node.textContent = text; });
   syncBookmarkDenial();
   document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
@@ -343,7 +348,8 @@ async function refresh({ reportImport = false } = {}) {
   const engines = storedSearchEngines(data.searchEngines);
   for (const id of SEARCH_ENGINE_IDS) $(`#engine-${id}`).checked = engines.includes(id);
   const previousLanguage = language;
-  language = storedLanguage(data.language, language);
+  const storedViewLanguage = storedLanguage(data.language, language);
+  if (!(languageChoice && storedViewLanguage === previousLanguage)) language = storedViewLanguage;
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = storedLibrarySort(data.librarySort);
   const newOnlyControl = $('#new-only');
@@ -3014,9 +3020,15 @@ function renderAppVersion() {
 renderAppVersion();
 $('#language-toggle').addEventListener('click', () => {
   const previous = language;
-  language = language === 'zh' ? 'en' : 'zh';
+  const next = language === 'zh' ? 'en' : 'zh';
+  languageChoice = next;
+  language = next;
   translate();
-  chrome.storage.local.set({ language }).catch(error => {
+  chrome.storage.local.set({ language: next }).then(() => {
+    if (languageChoice === next) languageChoice = '';
+  }).catch(error => {
+    if (languageChoice !== next) return;
+    languageChoice = '';
     language = previous;
     translate();
     toast(storageFailureText(error));
@@ -3113,7 +3125,7 @@ function scheduleBookmarkRefresh(reportImport = false) {
   },400);
 }
 chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false }).then(result => {
-  language = storedLanguage(result.language, language);
+  if (!languageChoice) language = storedLanguage(result.language, language);
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = storedLibrarySort(result.librarySort);
   const newOnlyControl = $('#new-only');

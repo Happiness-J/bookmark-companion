@@ -2451,6 +2451,13 @@ test('another page language and sort show up without a manual refresh', { skip: 
     const titles = await page.locator('#library-list .bookmark-title').allTextContents();
     assert.deepEqual(titles.slice(0, 2), ['Alpha', 'Zebra']);
     assert.deepEqual(errors, []);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForTimeout(500);
+    assert.match(await page.locator('#library-count').textContent(), /2 条书签/);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /正在看/);
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'zh-CN');
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
