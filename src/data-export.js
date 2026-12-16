@@ -42,6 +42,18 @@ export function serializeExportPayload(payload) {
   return JSON.stringify(payload, null, 2);
 }
 
+// Local clock, same fields as the bookmark HTML filename, so two exports in
+// the same minute do not share a name and the toast can name this file.
+export function extensionDataExportFilename(date = new Date()) {
+  const value = new Date(date);
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  const hour = String(value.getHours()).padStart(2, '0');
+  const minute = String(value.getMinutes()).padStart(2, '0');
+  return `bookmark-companion-data-${year}-${month}-${day}-${hour}${minute}.json`;
+}
+
 // Clears the IndexedDB semantic index first, then resets the stored
 // extension data. Storage is left untouched when the index clear fails,
 // mirroring the handler's await order. `store` is the object returned by

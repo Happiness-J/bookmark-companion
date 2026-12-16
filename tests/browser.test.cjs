@@ -741,7 +741,7 @@ function chromeMock(tree) {
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
-    downloads:{search:async query=>{ if (window.testDownloads!==undefined) return window.testDownloads; return [{filename:'export.bin', state:'complete'}]; }}
+    downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
   };
 }
 
@@ -1335,6 +1335,12 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
       page.locator('#export-bookmarks').click(),
     ]).then(([file]) => file);
     assert.match(download.suggestedFilename(), /^bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.html$/);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name), download.suggestedFilename());
+    assert.match(await page.locator('#toast').innerText(), /may not have been saved/);
+    const exportCard = await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText();
+    assert.match(exportCard, /local date and time/);
+    assert.match(exportCard, /summaries and tags/);
+    assert.match(exportCard, /cannot read that file back in/);
     const exported = require('node:fs').readFileSync(await download.path(), 'utf8');
     assert.equal(exported.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
     assert.equal(exported.includes('<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">'), true);
@@ -1362,9 +1368,111 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
     assert.equal(scoped.includes('https://example.com/guide'), true);
     assert.equal(scoped.includes('https://example.com/tutorial'), false);
     assert.equal(scoped.includes('Test B'), false);
-    const exportOps = await page.evaluate(() => ({ ops: window.testBookmarkOps, requests: window.testRequests.length }));
+    await page.evaluate(() => {
+      window.testData.metadata = { a: { note: 'Keep this note', summary: 'Short summary', tags: ['guide', 'local'] } };
+      window.testData.checks = { a: { status: 'online' } };
+      window.testData.history = [{ id: 'h1', title: 'Docs', url: 'https://example.com/docs', action: 'move' }];
+      window.testData.protectionRules = { '2': { protect: true } };
+      window.testData.profiles = [{ id: 'p1', name: 'Local', baseUrl: 'http://127.0.0.1:9/v1', model: 'mock' }];
+      window.testDownloads = [];
+    });
+    const dataDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    assert.match(dataDownload.suggestedFilename(), /^bookmark-companion-data-\d{4}-\d{2}-\d{2}-\d{4}\.json$/);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && (document.querySelector('#toast')?.textContent || '').includes('may not have been saved'), dataDownload.suggestedFilename());
+    assert.match(exportCard, /notes you wrote/);
+    assert.match(exportCard, /summaries and tags/);
+    assert.match(exportCard, /not the whole bookmark library|search-by-meaning index/);
+    const payload = JSON.parse(require('node:fs').readFileSync(await dataDownload.path(), 'utf8'));
+    assert.equal(payload.metadata.a.note, 'Keep this note');
+    assert.equal(payload.metadata.a.summary, 'Short summary');
+    assert.deepEqual(payload.metadata.a.tags, ['guide', 'local']);
+    assert.equal(payload.checks.a.status, 'online');
+    assert.equal(payload.history[0].title, 'Docs');
+    assert.equal(payload.history[0].url, 'https://example.com/docs');
+    assert.equal(payload.protectionRules['2'].protect, true);
+    assert.equal(payload.profiles[0].model, 'mock');
+    assert.equal(payload.semanticIndex, undefined);
+    assert.equal(Object.hasOwn(payload, 'language'), false);
+    const stamp = dataDownload.suggestedFilename().match(/(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})/);
+    const exportedAt = new Date(payload.exportedAt);
+    assert.equal(exportedAt.getFullYear(), Number(stamp[1]));
+    assert.equal(exportedAt.getMonth() + 1, Number(stamp[2]));
+    assert.equal(exportedAt.getDate(), Number(stamp[3]));
+    assert.equal(exportedAt.getHours(), Number(stamp[4]));
+    assert.equal(exportedAt.getMinutes(), Number(stamp[5]));
+    await page.locator('#scope-select').selectOption('all');
+    await page.evaluate(() => { window.testTree[0].children[0].children = []; });
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.length), 0);
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const emptyDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && !(document.querySelector('#toast')?.textContent || '').includes('may not have been saved'), emptyDownload.suggestedFilename());
+    assert.match(await page.locator('#toast').innerText(), /cannot read that file back in/);
+    const emptyPayload = JSON.parse(require('node:fs').readFileSync(await emptyDownload.path(), 'utf8'));
+    assert.equal(emptyPayload.metadata.a.note, 'Keep this note');
+    assert.deepEqual(emptyPayload.metadata.a.tags, ['guide', 'local']);
+    assert.equal(emptyPayload.history.length, 1);
+    assert.equal(emptyPayload.analysisJob, null);
+    assert.equal(emptyPayload.semanticIndex, undefined);
+    await page.evaluate(() => window.chrome.storage.local.set({
+      metadata: {}, checks: {}, history: [], protectionRules: {}, profiles: [], analysisJob: null,
+    }));
+    const clearedDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name), clearedDownload.suggestedFilename());
+    const cleared = JSON.parse(require('node:fs').readFileSync(await clearedDownload.path(), 'utf8'));
+    assert.deepEqual(cleared.metadata, {});
+    assert.deepEqual(cleared.checks, {});
+    assert.deepEqual(cleared.history, []);
+    assert.deepEqual(cleared.protectionRules, {});
+    assert.deepEqual(cleared.profiles, []);
+    assert.equal(cleared.analysisJob, null);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    const emptyHtml = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const emptyFile = require('node:fs').readFileSync(await emptyHtml.path(), 'utf8');
+    assert.equal(emptyFile.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
+    assert.equal(emptyFile.includes('<DT>'), false);
+    await page.locator('#refresh-button').click();
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: '9', title: 'Brought', parentId: '1', index: 0, children: [
+        { id: 'n1', title: 'Docs', url: 'https://example.com/docs', parentId: '9', index: 0 },
+        { id: 'n2', title: 'Extra', url: 'https://example.com/extra', parentId: '9', index: 1 },
+      ] });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Import finished'));
+    const imported = await page.locator('#toast').innerText();
+    assert.match(imported, /2 added/);
+    assert.match(imported, /The library now has 2/);
+    assert.match(imported, /Nothing was merged or skipped|No address was already here/);
+    assert.match(imported, /cannot be undone here/);
+    assert.equal(payload.metadata.a.note, 'Keep this note');
+    const exportOps = await page.evaluate(() => ({ ops: window.testBookmarkOps, requests: window.testRequests.length, metadata: window.testData.metadata }));
     assert.deepEqual(exportOps.ops, { move: 0, remove: 0, update: 0, create: 0 });
     assert.equal(exportOps.requests, 0);
+    assert.deepEqual(exportOps.metadata, {});
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
@@ -2262,6 +2370,21 @@ test('an import says what was added, what already existed, and that it cannot be
     assert.match(notice, /cannot be undone here/);
     assert.match(await page.locator('#library-count').innerText(), /3/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#language-toggle').click();
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: '10', title: 'Recipes', parentId: '1', index: 2, children: [
+        { id: 'd', title: 'Another soup', url: 'https://example.com/p18/another', parentId: '10', index: 0 },
+      ] });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('导入结束'));
+    const zhNotice = await page.locator('#toast').innerText();
+    assert.match(zhNotice, /新增 1 条/);
+    assert.match(zhNotice, /现在一共 4 条/);
+    assert.match(zhNotice, /没有合并，也没有跳过|没有和原来重复的网址/);
+    assert.match(zhNotice, /这是追加/);
+    assert.match(zhNotice, /这里不能撤销/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -3655,10 +3778,16 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.locator('[data-view="settings"]').click();
     await page.evaluate(() => {
       window.exportedFiles = [];
+      window.testDownloads = [];
       const original = URL.createObjectURL;
       URL.createObjectURL = function (blob) {
         blob.text().then(text => window.exportedFiles.push(text));
         return original.call(URL, blob);
+      };
+      const anchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+        return anchorClick.call(this);
       };
     });
     await page.locator('#export-data').click();

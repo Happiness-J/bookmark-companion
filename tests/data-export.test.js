@@ -1,7 +1,7 @@
 // Run directly with Node's built-in test runner; no browser or network required.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExportPayload, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, serializeExportPayload } from '../src/data-export.js';
+import { buildExportPayload, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, extensionDataExportFilename, serializeExportPayload } from '../src/data-export.js';
 
 const sampleData = {
   metadata: { b1: { summary: 'Example summary', tags: ['example'] } },
@@ -121,4 +121,21 @@ test('clear rejects unavailable store or storage instead of silently succeeding'
   await assert.rejects(() => clearExtensionData({ storage: makeStorage(order) }), /store unavailable/);
   await assert.rejects(() => clearExtensionData({ store: makeStore(order) }), /storage unavailable/);
   assert.deepEqual(order, []);
+});
+
+test('extension data filename uses the local date and minute', () => {
+  assert.equal(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28)), 'bookmark-companion-data-2026-12-16-1028.json');
+  assert.notEqual(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28)), extensionDataExportFilename(new Date(2026, 11, 16, 10, 29)));
+});
+
+test('an empty library still exports every section and the same clock as the filename', () => {
+  const when = new Date(2026, 11, 16, 10, 28);
+  const payload = buildExportPayload({}, when);
+  assert.equal(payload.exportedAt, when.toISOString());
+  assert.deepEqual(payload.metadata, {});
+  assert.deepEqual(payload.history, []);
+  assert.equal(extensionDataExportFilename(when).includes('2026-12-16-1028'), true);
+  const text = serializeExportPayload(payload);
+  assert.equal(JSON.parse(text).analysisJob, null);
+  assert.equal(text.includes('semanticIndex'), false);
 });
