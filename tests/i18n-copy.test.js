@@ -469,8 +469,9 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
     assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);
     assert.match(data, language === 'zh' ? /导出书签（HTML）/ : /Export bookmarks \(HTML\)/);
-    assert.match(data, language === 'zh' ? /不含这些笔记/ : /does not include these notes/);
-    assert.match(data, language === 'zh' ? /摘要和标签/ : /summaries and tags/);
+    assert.match(data, language === 'zh' ? /不含这些笔记、摘要和标签/ : /does not include these notes/);
+    assert.match(data, language === 'zh' ? /笔记、AI 摘要和标签/ : /summaries and tags/);
+    assert.doesNotMatch(data, language === 'zh' ? /插件数据导出、/ : /never-a-split-export-sentence/);
     assert.match(data, language === 'zh' ? /文件名带本机日期和时间/ : /file name includes the local date and time/);
     assert.match(data, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
     assert.match(data, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);

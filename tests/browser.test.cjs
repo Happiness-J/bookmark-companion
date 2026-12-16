@@ -1061,7 +1061,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#library-sort').selectOption('recent');
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
     assert.match(await page.locator('#library-list .bookmark-why').first().textContent(), /Matched title/);
     await page.locator('#search-input').fill('tutrl');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
@@ -1078,7 +1078,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
     // (b) Switching folder while a search is showing re-scopes only that
     // current search: 'Guide' lives in folder A, so it vanishes from folder B.
     await page.locator('#search-input').fill('Guide');
@@ -1092,7 +1092,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Guide');
     await page.getByText('Guide',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#scope-select').inputValue(),'3');
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. No AI request.');
+    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
     // Clearing the search returns to browsing the selected folder (1 item),
     // which is the only lasting effect of the folder switch.
@@ -3047,6 +3047,11 @@ test('a written note is edited, searched, kept across a move, and restored with 
     await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('超过 4000'));
     assert.equal(await page.evaluate(() => window.testData.metadata.n1), undefined);
+    assert.equal(await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).isDisabled(), false);
+    await page.locator('.note-editor textarea').fill('   ');
+    await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已去掉'));
+    await page.locator('#library-list').getByRole('button', { name: '加笔记' }).click();
     await page.locator('.note-editor textarea').fill('只有笔记里有 violet-token');
     await page.locator('.note-editor').getByRole('button', { name: '保存笔记' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已保存'));
@@ -3092,6 +3097,164 @@ test('a written note is edited, searched, kept across a move, and restored with 
   }
 });
 
+
+test('notes tags and a handwritten summary stay through search, analysis, move and restore', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    if (res.headersSent) return;
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://example.test/kept', parentId: 'shelf', index: 0 },
+        { id: 'inner', title: 'Inner', parentId: 'shelf', children: [] },
+      ] },
+      { id: 'again', title: 'Again page', url: 'https://example.test/again', parentId: '1', index: 1 },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const dialogs = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#library-list').getByRole('button', { name: 'Add note' }).first().waitFor();
+    assert.match(await page.locator('#search-input').getAttribute('placeholder'), /summaries or tags/);
+    const kept = () => page.locator('.bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Kept page' }) });
+    await kept().getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.locator('[data-note-editor="kept"] textarea').fill('n'.repeat(4001));
+    await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('over 4,000'));
+    assert.equal(await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).isDisabled(), false);
+    await page.locator('[data-note-editor="kept"] textarea').fill('   ');
+    await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note removed'));
+    await kept().getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.locator('[data-note-editor="kept"] textarea').fill('pond note');
+    await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
+    await kept().getByRole('button', { name: 'Add tags', exact: true }).click();
+    await page.locator('[data-tag-editor="kept"] input').fill('one, two, three, four, five, six, seven, eight, nine');
+    await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('More than 8 tags'));
+    assert.equal(await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).isDisabled(), false);
+    await page.locator('[data-tag-editor="kept"] input').fill('maple, ' + 't'.repeat(41));
+    await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('over 40 characters'));
+    await page.locator('[data-tag-editor="kept"] input').fill('maple, cedar');
+    await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags saved'));
+    assert.deepEqual(await kept().locator('.tag').allInnerTexts(), ['maple', 'cedar']);
+    await kept().getByRole('button', { name: 'Edit tags', exact: true }).click();
+    await page.locator('[data-tag-editor="kept"] input').fill(' , ');
+    await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags removed'));
+    await kept().getByRole('button', { name: 'Add tags', exact: true }).click();
+    await page.locator('[data-tag-editor="kept"] input').fill('maple, cedar');
+    await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags saved'));
+    await kept().getByRole('button', { name: 'Write summary', exact: true }).click();
+    await page.locator('[data-summary-editor="kept"] textarea').fill('s'.repeat(2001));
+    await page.locator('[data-summary-editor="kept"]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('over 2,000'));
+    assert.equal(await page.locator('[data-summary-editor="kept"]').getByRole('button', { name: 'Save summary' }).isDisabled(), false);
+    await page.locator('[data-summary-editor="kept"] textarea').fill('hand brief about ponds');
+    await page.locator('[data-summary-editor="kept"]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Summary saved'));
+    await page.locator('#search-input').fill('ponds');
+    await page.waitForFunction(() => (document.querySelector('.bookmark-why')?.textContent || '').includes('Matched summary'));
+    assert.match(await page.locator('#search-scope-hint').innerText(), /summaries and tags are included/);
+    await page.locator('#search-input').fill('maple');
+    await page.waitForFunction(() => (document.querySelector('.bookmark-why')?.textContent || '').includes('Matched tag'));
+    await page.locator('#search-input').fill('pond note');
+    await page.waitForFunction(() => (document.querySelector('.bookmark-why')?.textContent || '').includes('Matched note'));
+    await page.locator('#search-input').fill('Kept page');
+    await kept().getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('mock-model');
+    await page.locator('#ai-key').fill('mock-key');
+    await page.locator('#run-ai').click();
+    await page.waitForFunction(() => /summary you edited/i.test(document.querySelector('#ai-status')?.textContent || ''));
+    assert.match(dialogs.at(-1) || '', /Kept page/);
+    await page.locator('[data-view="library"]').click();
+    const after = await kept().innerText();
+    assert.match(after, /hand brief about ponds/);
+    assert.match(after, /Summary you edited/);
+    assert.match(after, /pond note/);
+    assert.match(after, /test/);
+    assert.doesNotMatch(after, /Synthetic result/);
+    await page.locator('#search-input').fill('Kept page');
+    await page.locator('#library-list .move-select').first().selectOption('inner');
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Bookmark moved'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.kept.note), 'pond note');
+    assert.equal(await page.evaluate(() => window.testData.metadata.kept.summary), 'hand brief about ponds');
+    await page.evaluate(() => {
+      const inner = window.testTree[0].children[0].children[0].children.find(item => item.id === 'inner');
+      inner.children.push({ id: 'copy', title: 'Kept page', url: 'https://example.test/kept', parentId: 'inner', index: 1 });
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    await page.locator('.duplicate-group').getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await page.locator('.duplicate-group').getByRole('button', { name: /Remove the other/ }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed'));
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    const carried = await page.evaluate(() => window.testData.metadata);
+    assert.equal(carried.kept, undefined);
+    const restored = Object.values(carried).find(item => item.note === 'pond note');
+    assert.equal(restored.summary, 'hand brief about ponds');
+    assert.equal(restored.summaryEdited, true);
+    assert.deepEqual(restored.tags, ['test']);
+    await page.locator('[data-view="settings"]').click();
+    const dataDownload = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const dataFile = await (await dataDownload).createReadStream();
+    const chunks = [];
+    for await (const chunk of dataFile) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const exported = Object.values(payload.metadata).find(item => item.note === 'pond note');
+    assert.equal(exported.summary, 'hand brief about ponds');
+    assert.deepEqual(exported.tags, ['test']);
+    assert.equal('semanticIndex' in payload, false);
+    const htmlDownload = page.waitForEvent('download');
+    await page.locator('#export-bookmarks').click();
+    const htmlFile = await (await htmlDownload).createReadStream();
+    const htmlChunks = [];
+    for await (const chunk of htmlFile) htmlChunks.push(chunk);
+    const html = Buffer.concat(htmlChunks).toString('utf8');
+    assert.match(html, /Kept page/);
+    assert.doesNotMatch(html, /pond note|hand brief|maple/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await page.locator('[data-i18n="dataText"]').innerText(), /笔记、AI 摘要和标签/);
+    assert.match(await page.locator('[data-i18n="dataText"]').innerText(), /不含这些笔记、摘要和标签/);
+    assert.doesNotMatch(await page.locator('[data-i18n="dataText"]').innerText(), /插件数据导出、/);
+    assert.match(await page.locator('#search-input').getAttribute('placeholder'), /摘要或标签/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
 
 test('a note and a summary are named apart, and the index count is the rows saved', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
@@ -5090,6 +5253,7 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     await page.locator('#search-input').fill('Bulk sample 500');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 2 / 共 1027'));
     assert.match(await page.locator('#search-scope-hint').textContent(), /正在搜索全部书签/);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /摘要和标签都会比对/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
     assert.match(await page.locator('#library-list').innerText(), /只在库里/);
     await page.locator('#search-input').fill('');
