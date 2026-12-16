@@ -2845,10 +2845,48 @@ function paintSearchToggle() {
   const button = $('#toggle-search');
   if (!button) return;
   button.textContent = t(searchEnabled && searchReminderActive ? 'enabled' : 'disabled');
+  const locked = Boolean(searchReminderActive);
+  const lockText = locked
+    ? (language === 'zh' ? '搜索提醒开着，勾选已锁定。先关掉提醒，再改搜索引擎。' : 'Search reminders are on, so these boxes stay locked. Turn reminders off before changing a search engine.')
+    : '';
   for (const id of ['google','bing','ddg','baidu']) {
     const box = $(`#engine-${id}`);
-    if (box) box.disabled = Boolean(searchReminderActive);
+    if (!box) continue;
+    const label = box.closest('label');
+    if (locked && (box.dataset.lockedChecked === '1' || box.dataset.lockedChecked === '0')) box.checked = box.dataset.lockedChecked === '1';
+    box.disabled = locked;
+    if (locked) box.dataset.lockedChecked = box.checked ? '1' : '0';
+    else delete box.dataset.lockedChecked;
+    if (label) {
+      label.classList.toggle('is-locked', locked);
+      if (locked) label.title = lockText;
+      else label.removeAttribute('title');
+    }
   }
+  const row = document.querySelector('.engine-row');
+  if (row) {
+    for (const extra of document.querySelectorAll('#engine-lock-note')) {
+      if (extra.previousElementSibling !== row) extra.remove();
+    }
+    let note = row.nextElementSibling?.id === 'engine-lock-note' ? row.nextElementSibling : null;
+    if (locked) {
+      if (!note) {
+        note = document.createElement('p');
+        note.id = 'engine-lock-note';
+        note.className = 'small';
+        row.after(note);
+      }
+      note.textContent = lockText;
+    } else note?.remove();
+  }
+}
+function guardLockedSearchEngines(event) {
+  if (!searchReminderActive) return;
+  const box = event.target?.closest?.('#engine-google, #engine-bing, #engine-ddg, #engine-baidu');
+  if (!box) return;
+  event.preventDefault();
+  event.stopPropagation();
+  paintSearchToggle();
 }
 async function syncSearchReminder() {
   const wanted = searchEnabled;
@@ -3627,9 +3665,18 @@ $('#library-sort').addEventListener('change', () => {
   renderLibrary();
 });
 for (const id of ['google','bing','ddg','baidu']) {
-  $(`#engine-${id}`).addEventListener('change', () => {
-    if (searchReminderActive) return;
-    const box = $(`#engine-${id}`);
+  const box = $(`#engine-${id}`);
+  const label = box.closest('label');
+  label?.addEventListener('click', guardLockedSearchEngines, true);
+  box.addEventListener('keydown', event => {
+    if (!searchReminderActive || (event.key !== ' ' && event.key !== 'Enter')) return;
+    guardLockedSearchEngines(event);
+  });
+  box.addEventListener('change', () => {
+    if (searchReminderActive) {
+      paintSearchToggle();
+      return;
+    }
     const searchEngines = selectedSearchEngineIds();
     chrome.storage.local.set({ searchEngines }).catch(error => {
       box.checked = !box.checked;

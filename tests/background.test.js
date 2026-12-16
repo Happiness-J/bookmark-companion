@@ -207,6 +207,12 @@ test('accepting a bookmark id still opens that bookmark and keeps search protect
   protectionRules = {'1':{noSearch:true}};
   await omnibox.entered('a');
   assert.deepEqual(created, []);
+  assert.equal(omnibox.defaults.at(-1).description, 'This bookmark stays hidden. It was not opened.');
+  uiLanguage = 'zh';
+  await omnibox.entered('a');
+  assert.deepEqual(created, []);
+  assert.equal(omnibox.defaults.at(-1).description, '这条书签保持隐藏，没有打开。');
+  uiLanguage = 'en';
   protectionRules = {};
   created.length = 0;
   await omnibox.entered('b');

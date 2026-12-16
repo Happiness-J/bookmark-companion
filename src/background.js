@@ -49,6 +49,7 @@ const OMNIBOX_COPY = {
     needPermission: 'Bookmark access is required. Press Enter to open Bookmark Companion and allow it',
     match: 'Press Enter to open the first match: {title}',
     none: 'No matching bookmarks. Press Enter to open Bookmark Companion',
+    hidden: 'This bookmark stays hidden. It was not opened.',
     more: 'Showing 5 of {total}. Press Enter to open the first: {title}. Open Bookmark Companion to see the rest'
   },
   zh: {
@@ -56,6 +57,7 @@ const OMNIBOX_COPY = {
     needPermission: '需要先允许访问书签。按回车打开 Bookmark Companion 去授权',
     match: '按回车打开第一条匹配：{title}',
     none: '没有匹配的书签。按回车打开 Bookmark Companion',
+    hidden: '这条书签保持隐藏，没有打开。',
     more: '只列出 5 条，一共 {total} 条。按回车打开第一条：{title}。其余的到 Bookmark Companion 里看'
   }
 };
@@ -114,7 +116,10 @@ chrome.omnibox.onInputEntered.addListener(async text => {
     const {bookmarks, hidden, matches} = await omniboxMatches(text);
     const selected = bookmarks.find(item => item.id === text);
     if (selected) {
-      if (hidden.has(selected.id)) return;
+      if (hidden.has(selected.id)) {
+        setOmniboxDefault(omniboxText('hidden'));
+        return;
+      }
       const url = bookmarkUrl(selected.url);
       if (url) await chrome.tabs.create({url});
       return;
