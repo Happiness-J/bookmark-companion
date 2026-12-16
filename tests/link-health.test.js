@@ -434,7 +434,7 @@ test('a stopped run keeps finished results and names what was not checked', () =
     old: { status: 'redirect' }
   };
   const summary = summarizeHealthResults(bookmarks, checks);
-  assert.deepEqual(summary, { total: 4, shown: 4, ok: 1, failed: 1, review: 0, redirect: 1, notChecked: 1 });
+  assert.deepEqual(summary, { total: 4, shown: 4, ok: 1, failed: 1, review: 0, redirect: 1, skipped: 0, notChecked: 1 });
   assert.deepEqual(filterHealthResults(bookmarks, checks, 'redirect').map(item => item.id), ['old']);
   assert.deepEqual(filterHealthResults(bookmarks, checks, 'failed').map(item => item.id), ['slow']);
   assert.deepEqual(filterHealthResults(bookmarks, checks, 'not-checked').map(item => item.id), ['wait']);
@@ -510,8 +510,27 @@ test('an unsupported address says it was not checked, not that the link failed',
   }
   const other = describeHealthCheck({ status: 'skipped', reason: 'aborted' }, 'zh');
   assert.match(other.why, /没有发出检查/);
-  assert.equal(healthFilterKey({ status: 'skipped', reason: 'unsupported-or-local' }), 'review');
+  assert.equal(healthFilterKey({ status: 'skipped', reason: 'unsupported-or-local' }), 'skipped');
+  assert.equal(healthFilterKey({ status: 'skipped', reason: 'aborted' }), 'skipped');
   assert.equal(healthFilterKey({ status: 'redirect' }), 'redirect');
+  const mixed = summarizeHealthResults(
+    [{ id: 'local' }, { id: 'login' }, { id: 'ok' }],
+    {
+      local: { status: 'skipped', reason: 'unsupported-or-local' },
+      login: { status: 'auth' },
+      ok: { status: 'online' }
+    }
+  );
+  assert.equal(mixed.skipped, 1);
+  assert.equal(mixed.review, 1);
+  assert.deepEqual(filterHealthResults([{ id: 'local' }, { id: 'login' }], {
+    local: { status: 'skipped', reason: 'unsupported-or-local' },
+    login: { status: 'auth' }
+  }, 'review').map(item => item.id), ['login']);
+  assert.deepEqual(filterHealthResults([{ id: 'local' }, { id: 'login' }], {
+    local: { status: 'skipped', reason: 'unsupported-or-local' },
+    login: { status: 'auth' }
+  }, 'skipped').map(item => item.id), ['local']);
 });
 
 test('a redirect says it redirected instead of looking uncertain', () => {

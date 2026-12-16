@@ -477,6 +477,8 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.zh.emptyFolderBatchConfirmed.includes('{count} 条'), true);
   assert.equal(strings.en.emptyFoldersLeft.includes('{remaining} not listed'), true);
   assert.equal(strings.zh.emptyFoldersLeft.includes('{remaining} 个空文件夹'), true);
+  assert.equal(strings.en.healthFilterSkipped, 'Skipped');
+  assert.equal(strings.zh.healthFilterSkipped, '已跳过');
   assert.equal(strings.en.healthCountLine, 'Listed {shown} of {total} in this filter');
   assert.equal(strings.zh.healthCountLine, '已列出 {shown} / 这个筛选 {total} 条');
   assert.equal(strings.en.inboxListed, '{count} to review · {listed} listed');
@@ -494,6 +496,7 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /englishCount\(total, 'group'\)/);
   assert.match(app, /englishCount\(total - shownCount, 'more group'\)/);
   assert.match(app, /englishCount\(items\.length, 'result'\)/);
+  assert.match(app, /'skipped','healthFilterSkipped'/);
   assert.match(app, /t\('inboxListed'/);
   assert.match(app, /englishCount\(Math\.ceil\(job\.bookmarks\.length\/20\), 'batch'\)/);
   assert.match(app, /const count = language === 'zh' \? `\$\{total\} 条` : englishCount\(total, 'bookmark'\)/);
