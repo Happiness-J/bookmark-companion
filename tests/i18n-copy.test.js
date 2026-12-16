@@ -538,7 +538,10 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.en.inboxListed, '{count} to review · {listed} listed');
   assert.equal(strings.zh.inboxListed, '{count} 条待处理 · 已列出 {listed}');
   assert.match(strings.en.inboxEmpty, /folder you are looking at/);
+  assert.match(strings.en.inboxEmpty, /no longer added since access/);
+  assert.equal(strings.en.inboxEmpty.includes('recently added'), false);
   assert.match(strings.zh.inboxEmpty, /现在看的这个目录/);
+  assert.match(strings.zh.inboxEmpty, /不再算新添加/);
   assert.match(app, /inboxScope = looking === 'all' \? allBookmarks : scopedBookmarks/);
   assert.equal(strings.en.duplicateGroupCount, 'Showing {shown} of {total}');
   assert.equal(strings.zh.duplicateGroupCount, '显示 {shown} / {total} 组');

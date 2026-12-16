@@ -2794,7 +2794,7 @@ test('an import says what was added, what already existed, and that it cannot be
     await page.locator('#import-notice').waitFor();
     await page.locator('#refresh-button').click();
     await page.locator('#import-notice').waitFor();
-    assert.match(await page.locator('#import-notice').innerText(), /The library now has 3/);
+    assert.match(await page.locator('#import-notice').innerText(), /The library now has 3 bookmarks/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('导入结束'));
@@ -2866,6 +2866,23 @@ test('an import says what was added, what already existed, and that it cannot be
     await page.locator('#new-only').check();
     assert.equal(await page.locator('#library-list').getByText('Older page', { exact: true }).count(), 0);
     assert.equal(await page.locator('#library-list').getByText('Kept page', { exact: true }).count(), 1);
+    await page.evaluate(() => {
+      function drop(node) {
+        if (!node.children) return;
+        node.children = node.children.filter(child => child.id !== 'kept');
+        node.children.forEach(drop);
+      }
+      drop(window.testTree[0]);
+      window.emitBookmark('removed');
+    });
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('现在一共 1 条'));
+    const afterDelete = await page.locator('#import-notice').innerText();
+    assert.match(afterDelete, /导入结束时一共 2 条/);
+    assert.match(afterDelete, /不标成新书签/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0 条待处理'));
+    assert.equal(await page.locator('#inbox-list').getByText('Kept page', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#inbox-list').getByText('Older page', { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
