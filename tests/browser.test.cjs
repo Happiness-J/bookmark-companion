@@ -2289,7 +2289,7 @@ test('large duplicate lists say what is hidden and undo the newest removal first
     const list = await page.locator('#duplicates-list').innerText();
     assert.match(list, /Showing 100 of 105 groups/);
     assert.match(list, /5 more groups are not on this page/);
-    assert.match(list, /One group at a time/);
+    assert.match(list, /At most 20 groups at once/);
     assert.match(list, /Quote "keep"/);
     assert.equal(await page.locator('.duplicate-group').count(), 100);
     assert.equal(list.includes('Only this title'), false);
@@ -2454,6 +2454,132 @@ test('duplicate near-matches name the difference and a moved bookmark stops the 
     assert.match(zh, /只差 # 后面/);
     assert.match(zh, /尾斜杠/);
     assert.match(zh, /参数顺序/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('duplicate groups keep their own choice and process together', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'exact-keep', title:'Kept page', url:'https://dup.example/page', parentId:'shelf', index:0 },
+        { id:'exact-drop', title:'Kept page', url:'https://dup.example/page#later', parentId:'shelf', index:1 },
+      ]},
+      { id:'inner', title:'Inner', parentId:'1', children:[
+        { id:'track-keep', title:'Again', url:'https://dup.example/page?utm_source=mail', parentId:'inner', index:0 },
+        { id:'second-keep', title:'Second page', url:'https://dup.example/second', parentId:'inner', index:1 },
+        { id:'other-title', title:'Other title', url:'https://dup.example/other', parentId:'inner', index:2 },
+        { id:'other-twin', title:'Other title', url:'https://dup.example/elsewhere', parentId:'inner', index:3 },
+      ]},
+      { id:'later', title:'Later', parentId:'1', children:[
+        { id:'second-drop', title:'Second page', url:'https://dup.example/second#end', parentId:'later', index:0 },
+      ]},
+      { id:'locked', title:'Locked', parentId:'1', children:[
+        { id:'lock-a', title:'Stay', url:'https://dup.example/locked', parentId:'locked', index:0 },
+        { id:'lock-b', title:'Stay copy', url:'https://dup.example/locked', parentId:'locked', index:1 },
+      ]},
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local.set({
+        metadata: {
+          'exact-keep': { note: 'Keep this note', tags: ['recipe'] },
+          'exact-drop': { note: 'Drop this note', tags: ['old'] },
+          'track-keep': { summary: 'A short summary' },
+        },
+        protectionRules: { locked: { protect: true } },
+      });
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 4 of 4 groups/);
+    assert.match(list, /Exact duplicate · 2/);
+    assert.match(list, /Possible duplicate · 3/);
+    assert.match(list, /same title with a different address is not in this group/i);
+    assert.equal(list.includes('Other title'), false);
+    const exact = page.locator('.duplicate-group', { hasText: 'Kept page' }).first();
+    const second = page.locator('.duplicate-group', { hasText: 'Second page' });
+    const possible = page.locator('.duplicate-group', { hasText: 'Again' });
+    await exact.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await second.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await page.locator('#refresh-button').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const exactAfter = page.locator('.duplicate-group', { hasText: 'Kept page' }).first();
+    const secondAfter = page.locator('.duplicate-group', { hasText: 'Second page' });
+    const possibleAfter = page.locator('.duplicate-group', { hasText: 'Again' });
+    assert.equal(await exactAfter.getByRole('radio', { name: 'Keep this one' }).nth(1).isChecked(), true);
+    assert.equal(await secondAfter.getByRole('radio', { name: 'Keep this one' }).nth(1).isChecked(), true);
+    await exactAfter.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await possibleAfter.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await page.getByRole('button', { name: 'Confirm and process 2 selected' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('share a bookmark'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await exactAfter.getByRole('checkbox', { name: 'Process this group too' }).uncheck();
+    await secondAfter.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await page.getByRole('button', { name: 'Confirm and process 2 selected' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const confirm = await dialog.innerText();
+    assert.match(confirm, /Process the 2 selected groups/);
+    assert.match(confirm, /Group 1/);
+    assert.match(confirm, /Group 2/);
+    assert.match(confirm, /Has a note/);
+    assert.match(confirm, /Has tags: recipe/);
+    assert.match(confirm, /does not remove that note/);
+    assert.match(confirm, /still have a note/);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    assert.match(await page.locator('#toast').innerText(), /Nothing was changed/);
+    await page.getByRole('button', { name: 'Confirm and process 2 selected' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 3'));
+    assert.equal(await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const inner = window.testTree[0].children[0].children.find(item => item.id === 'inner');
+      const later = window.testTree[0].children[0].children.find(item => item.id === 'later');
+      return shelf.children.map(item => item.id).join(',') === 'exact-keep'
+        && inner.children.map(item => item.id).join(',') === 'other-title,other-twin'
+        && later.children.map(item => item.id).join(',') === 'second-drop';
+    }), true);
+    const locked = page.locator('.duplicate-group').filter({ hasText: 'Stay copy' });
+    await locked.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be moved or removed'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).first().click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /不会单独成组/);
+    assert.match(zh, /分开选/);
+    assert.match(zh, /一次最多 20 组/);
+    assert.match(zh, /完全重复 · 2/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

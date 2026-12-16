@@ -258,7 +258,7 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /这条现在不能移动或删除，所以没有删/);
   assert.match(app, /cannot be moved or removed now, so it was not removed/);
   assert.match(app, /duplicateExtraNote/);
-  assert.match(app, /countPhrase\(extras.length, 'bookmark'\)/);
+  assert.match(app, /countPhrase\(item.extras.length, 'bookmark'\)/);
   assert.match(app, /这一组/);
   assert.match(app, /只差 # 后面的内容也算完全一样/);
   assert.match(app, /Only the part after # is ignored/);
@@ -266,6 +266,14 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /different order/);
   assert.match(app, /Capital letters in the site name still match/);
   assert.match(app, /网站名的大小写仍算一样/);
+  assert.match(strings.en.duplicateOneAtATime, /At most 20 groups/);
+  assert.match(strings.zh.duplicateOneAtATime, /一次最多 20 组/);
+  assert.match(strings.en.duplicatesHow, /not its own group/);
+  assert.match(strings.zh.duplicatesHow, /不会单独成组/);
+  assert.match(strings.en.duplicateBatchPartial, /remaining groups were left/);
+  assert.match(strings.zh.duplicateBatchPartial, /其余组没有动/);
+  assert.match(strings.en.duplicateBatchOverlap, /share a bookmark/);
+  assert.match(strings.zh.duplicateBatchOverlap, /不重叠/);
   assert.equal(strings.en.justNow, 'Just now');
   assert.equal(strings.zh.justNow, '刚刚');
 });
