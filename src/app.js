@@ -4,7 +4,7 @@ import { effectiveRules, expandedRules, RULES } from './protection.js';
 import { findDuplicateGroups, withoutTrackingParameters } from './duplicates.js';
 import { applyBulkMoves } from './bulk-organize.js';
 import { embedTexts, rankSemantic } from './semantic.js';
-import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexState, listSemanticIndex, runSemanticIndex, semanticInventoryLine, semanticProgressLine, semanticSearchLine, withSemanticIndexLock } from './semantic-index.js';
+import { createIndexedDBSemanticStore, deleteSemanticIndex, getSemanticIndexState, listSemanticIndex, runSemanticIndex, semanticHitReason, semanticInventoryLine, semanticProgressLine, semanticSearchLine, withSemanticIndexLock } from './semantic-index.js';
 import { createAnalysisJob, runAnalysisJob, resetFailed } from './analysis-queue.js';
 import { fetchPageEvidence } from './page-analysis.js';
 import { deriveSummaryEvidence } from './summary-evidence.js';
@@ -2287,22 +2287,22 @@ async function semanticAction(build) {
     } else {
       $('#semantic-results').replaceChildren();
       const indexState = await getSemanticIndexState({store,baseUrl,model});
-      if (!indexState.dimension || !indexState.state?.indexed) {
+      const records = [];
+      for await (const page of listSemanticIndex({store,baseUrl,model,bookmarks:indexItems,checkBatch})) records.push(...page);
+      if (!indexState.dimension || !indexState.state?.indexed || !records.length) {
         showSemanticStatus(language === 'zh'
           ? '这个模型还没有可搜索的索引，所以这次不搜索，也没有发送搜索词。先点「建立或继续索引」。书签没有改动。'
           : 'This model has no searchable index yet, so this search did not run and the search text was not sent. Choose “Build or resume index” first. Bookmarks were not changed.');
         return;
       }
       const [vector] = await embedTexts({baseUrl,model,apiKey,texts:[query],signal:semanticController.signal});
-      const records = [];
-      for await (const page of listSemanticIndex({store,baseUrl,model,bookmarks:indexItems,checkBatch})) records.push(...page);
       const byId = new Map(candidates.map(item=>[item.id,item]));
       const ranked = rankSemantic(vector,records,10); const container = $('#semantic-results');
       let shown = 0;
       for (const item of ranked) {
         const bookmark = byId.get(records[item.index].id); const indexItem = indexById.get(bookmark?.id);
         if (!bookmark || !indexItem || !await checkBatch([indexItem])) continue;
-        const row = bookmarkRow(bookmark); row.main.append(el('div','small',`${language === 'zh' ? '相似度' : 'Similarity'}: ${item.score.toFixed(3)}`)); container.append(row.row);
+        const row = bookmarkRow(bookmark); row.main.append(el('div','bookmark-why',`${language === 'zh' ? '相似度' : 'Similarity'}: ${item.score.toFixed(3)} · ${semanticHitReason(language)}`)); container.append(row.row);
         shown += 1;
       }
       if (!container.children.length) empty(container, language === 'zh' ? '按意思找没有列出书签。换个说法，或先看下面有没有还没重建索引的书签。书签没有改动。' : 'Search by meaning did not list a bookmark. Try another phrase, or see below if some bookmarks still need the index rebuilt. Bookmarks were not changed.');
@@ -2970,7 +2970,11 @@ $('#build-index').addEventListener('click',()=>semanticAction(true).catch(()=>to
 $('#pause-index').addEventListener('click',()=>semanticController?.abort());
 $('#semantic-search').addEventListener('click',()=>semanticAction(false).catch(()=>toast(t('aiError'))));
 for (const id of ['#ai-endpoint', '#embedding-model', '#ai-key']) {
-  $(id)?.addEventListener('change', () => { if ($('#semantic-status')) delete $('#semantic-status').dataset.hold; if (!semanticActive) rememberSemanticStatus({ modelChanged: id === '#embedding-model' }).catch(()=>{}); });
+  $(id)?.addEventListener('change', () => {
+    if ($('#semantic-status')) delete $('#semantic-status').dataset.hold;
+    if (id === '#embedding-model') $('#semantic-results')?.replaceChildren();
+    if (!semanticActive) rememberSemanticStatus({ modelChanged: id === '#embedding-model' }).catch(()=>{});
+  });
 }
 $('#test-provider').addEventListener('click',async()=>{
   const baseUrl=$('#ai-endpoint').value.trim(), model=$('#ai-model').value.trim(), apiKey=$('#ai-key').value;

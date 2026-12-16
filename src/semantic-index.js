@@ -114,8 +114,8 @@ export function semanticSearchLine({ language = 'en', shown = 0, eligible = 0, s
     : `${fresh.searchable} of ${fresh.eligible} indexable bookmarks still match their saved vectors.`;
   const stale = fresh.stale
     ? (zh
-      ? `有 ${fresh.stale} 条是新建、改过或删过之后还没重建索引，所以不会出现在这次结果里。点「建立或继续索引」才会补上。`
-      : `${fresh.stale} ${fresh.stale === 1 ? 'was' : 'were'} added, edited or removed since the index was built, so ${fresh.stale === 1 ? 'it does' : 'they do'} not appear. Choose “Build or resume index” to include ${fresh.stale === 1 ? 'it' : 'them'}.`)
+      ? `有 ${fresh.stale} 条是新建或改过之后还没重建索引，所以不会出现在这次结果里。删掉的书签本来就不会再列出来。点「建立或继续索引」才会补上还在的那几条。`
+      : `${fresh.stale} ${fresh.stale === 1 ? 'was' : 'were'} added or edited since the index was built, so ${fresh.stale === 1 ? 'it does' : 'they do'} not appear. A removed bookmark is simply not listed. Choose “Build or resume index” to include ${fresh.stale === 1 ? 'the one that is still saved' : 'the ones that are still saved'}.`)
     : (zh ? '当前这些书签的索引是新的。' : 'The index matches the bookmarks it can include.');
   const held = fresh.heldBack
     ? (zh
@@ -281,6 +281,16 @@ export async function withSemanticIndexLock(namespace, callback) {
  * build. Null stored means the store cannot count, so do not invent a number.
  * A note is not part of a vector. Moving a bookmark does not change its vector.
  */
+/**
+ * Why a semantic hit is listed. The score compares vectors, not the words.
+ * A vector is only the title, address and summary, so a note can never be the reason.
+ */
+export function semanticHitReason(language = 'en') {
+  return language === 'zh'
+    ? '因为标题、网址或摘要的向量接近。笔记不在向量里，不会成为这次命中的原因。'
+    : 'Because the title, address or summary vector is close. A note is not in the vector, so it is not why this matched.';
+}
+
 export function semanticInventoryLine({ language = 'en', stored = null, dimension = null } = {}) {
   const zh = language === 'zh';
   const width = Number.isInteger(dimension) && dimension > 0

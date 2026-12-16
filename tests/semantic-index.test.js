@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runSemanticIndex, listSemanticIndex, getSemanticIndexState, deleteSemanticIndex,
   createIndexedDBSemanticStore, withSemanticIndexLock, semanticProgressLine, semanticSearchLine,
-  semanticFreshness, semanticInventoryLine } from '../src/semantic-index.js';
+  semanticFreshness, semanticHitReason, semanticInventoryLine } from '../src/semantic-index.js';
 
 const baseUrl = 'https://api.example.com/v1';
 const model = 'embedding-v1';
@@ -146,7 +146,15 @@ test('search copy says which bookmarks are stale, empty or held back from AI', (
   const stale = semanticSearchLine({ language: 'zh', shown: 2, eligible: 4, searchable: 3, heldBack: 1, querySent: true });
   assert.match(stale, /列出 2 条/);
   assert.match(stale, /可索引 4 条，其中 3 条向量还对得上/);
-  assert.match(stale, /有 1 条是新建、改过或删过之后还没重建索引/);
+  assert.match(stale, /有 1 条是新建或改过之后还没重建索引/);
+  assert.match(stale, /删掉的书签本来就不会再列出来/);
+  assert.doesNotMatch(stale, /删过之后/);
+  const reason = semanticHitReason('zh');
+  assert.match(reason, /标题、网址或摘要/);
+  assert.match(reason, /笔记不在向量里/);
+  const english = semanticHitReason('en');
+  assert.match(english, /title, address or summary/);
+  assert.match(english, /not why this matched/);
   assert.match(stale, /禁止发送 AI/);
   assert.match(stale, /搜索词已经发给这个服务/);
   const empty = semanticSearchLine({ language: 'en', shown: 0, eligible: 2, searchable: 2, heldBack: 0, querySent: true });

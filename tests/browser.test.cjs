@@ -519,6 +519,19 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(order[0], /Docs|Guide|Tutorial/);
     const scores = order.map(line => Number((line.match(/Similarity: ([0-9.]+)/) || [])[1]));
     assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
+    assert.match(order[0], /Because the title, address or summary vector is close/);
+    assert.match(order[0], /A note is not in the vector/);
+    await page.evaluate(() => {
+      window.testData.metadata = { a: { note: 'orchid-mark only in the note', summary: 'Stored summary' } };
+    });
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => document.querySelector('#semantic-search').click());
+    await page.waitForTimeout(1000);
+    const noted = await page.locator('#semantic-results').innerText();
+    assert.match(noted, /A note is not in the vector/);
+    assert.equal(noted.includes('orchid-mark'), false);
+    const noteRequests = await page.evaluate(() => window.testRequests.filter(item => String(item.body || '').includes('orchid-mark')).length);
+    assert.equal(noteRequests, 0);
     await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'a').title = 'Modified after index'; });
     page.once('dialog', dialog => dialog.accept());
     await page.evaluate(() => document.querySelector('#semantic-search').click());
@@ -526,7 +539,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     const afterEdit = { rows: await page.locator('#semantic-results .bookmark-row').count(), status: await page.locator('#semantic-status').textContent() };
     if (afterEdit.rows !== 2) throw new Error('edit ' + JSON.stringify(afterEdit));
     const stale = await page.locator('#semantic-status').textContent();
-    if (!stale.includes('added, edited or removed')) throw new Error('stale ' + stale);
+    if (!stale.includes('added or edited')) throw new Error('stale ' + stale);
     assert.match(await page.locator('#semantic-status').textContent(), /The search text was sent/);
     const exported = await page.evaluate(async () => {
       const data = await window.chrome.storage.local.get(['metadata', 'checks', 'history', 'protectionRules', 'profiles', 'analysisJob']);
@@ -539,10 +552,39 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.evaluate(() => document.querySelector('#semantic-search').click());
     await page.waitForTimeout(1200);
     const added = await page.locator('#semantic-status').textContent();
-    if (!added.includes('were added, edited or removed')) throw new Error('added ' + added);
+    if (!added.includes('were added or edited')) throw new Error('added ' + added);
     const fresh = await page.locator('#semantic-status').textContent();
-    assert.match(fresh, /were added, edited or removed/);
+    assert.match(fresh, /were added or edited/);
+    assert.match(fresh, /A removed bookmark is simply not listed/);
     assert.equal((await page.locator('#semantic-results').textContent()).includes('Added after index'), false);
+    await page.locator('#embedding-model').fill('other-embed');
+    await page.locator('#embedding-model').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('This model has no index'));
+    const switched = await page.locator('#semantic-status').textContent();
+    assert.match(switched, /not used for this one/);
+    assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
+    await page.locator('#semantic-query').fill('example');
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => document.querySelector('#semantic-search').click());
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('no searchable index'));
+    assert.match(await page.locator('#semantic-status').textContent(), /search text was not sent/);
+    const otherModelRequests = await page.evaluate(() => window.testRequests.filter(item => String(item.body || '').includes('"model":"other-embed"')).length);
+    assert.equal(otherModelRequests, 0);
+    await page.locator('#embedding-model').fill('embedding-model');
+    await page.locator('#embedding-model').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('This model has'));
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#clear-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('is deleted'));
+    const deleted = await page.locator('#semantic-status').textContent();
+    assert.match(deleted, /another model stays/);
+    assert.match(deleted, /needs a new index/);
+    assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
+    await page.locator('#ai-key').fill('');
+    await page.locator('#ai-key').dispatchEvent('change');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('still missing'));
+    assert.match(await page.locator('#semantic-status').textContent(), /The key is still missing/);
+    await page.locator('#ai-key').fill('fake-key');
     assert.deepEqual(errors,[]);
     await page.evaluate(() => {
       Object.assign(window.testData, {
@@ -634,7 +676,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     const clearDialog = await page.locator('#action-confirm').innerText();
     assert.match(clearDialog, /笔记 0 条，摘要 1 条，标签 0 条/);
     assert.match(clearDialog, /检查结果 1 条，操作记录 1 条，AI 任务 1 个/);
-    assert.match(clearDialog, /按意思找的向量 3 条/);
+    assert.match(clearDialog, /按意思找的向量 0 条/);
     assert.match(clearDialog, /已记下的空目录 1 条，待处理视图 1 个，自定义本地预设 1 个/);
     assert.match(clearDialog, /不会清掉：Chrome 书签/);
     assert.match(clearDialog, /授权起点/);
