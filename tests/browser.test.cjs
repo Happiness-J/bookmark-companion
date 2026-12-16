@@ -2129,12 +2129,17 @@ test('analysis scope names the first 20 and a failed reply says bookmarks stay',
       window.fetch = async () => new Response(JSON.stringify({ choices:[{ message:{ content:'not-json' } }] }), { status:200, headers:{ 'content-type':'application/json' } });
     });
     await page.locator('[data-view="library"]').click();
-    await page.locator('#library-list').getByRole('button', { name:'Analyze with AI' }).first().click();
+    await page.locator('#scope-select').selectOption('all');
+    const only = page.locator('#library-list .bookmark-row').filter({ hasText: 'Scope 21' });
+    await only.getByRole('button', { name:'Analyze with AI' }).click();
     assert.equal(await page.locator('#run-ai').textContent(), 'Analyze selected bookmark');
     await page.locator('#run-ai').click();
     await page.waitForTimeout(300);
     const single = dialogs.at(-1) || '';
     assert.match(single, /Only this one bookmark/);
+    assert.match(single, /\n1 bookmark\n/);
+    assert.doesNotMatch(single, /1 bookmarks/);
+    assert.doesNotMatch(single, /条书签/);
     assert.doesNotMatch(single, /first 20/);
     await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('not usable'));
     const statusNow = await page.locator('#ai-status').textContent();
@@ -4401,7 +4406,7 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#run-ai').click();
     await page.waitForTimeout(200);
     if (dialogs.length < 1) throw new Error('no dialog');
-    assert.match(dialogs[0], /these 3 bookmarks/);
+    assert.match(dialogs[0], /Send 3 bookmarks/);
     assert.match(dialogs[0], /Fresh page/);
     assert.match(dialogs[0], /Old page/);
     assert.doesNotMatch(dialogs[0], /Scope 21/);
@@ -4820,7 +4825,7 @@ test('access baseline counts only bookmarks added after it', { skip: (!playwrigh
     let confirm = '';
     page.once('dialog', async dialog => { confirm = dialog.message(); await dialog.dismiss(); });
     await page.locator('#run-ai').click();
-    assert.match(confirm, /these 4 bookmarks/);
+    assert.match(confirm, /Send 4 bookmarks/);
     assert.match(confirm, /Renamed page/);
     assert.match(confirm, /Imported page/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);

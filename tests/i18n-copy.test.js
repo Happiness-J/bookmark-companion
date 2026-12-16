@@ -555,4 +555,11 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /englishCount\(Math\.ceil\(job\.bookmarks\.length\/20\), 'batch'\)/);
   assert.match(app, /const count = language === 'zh' \? `\$\{total\} 条` : englishCount\(total, 'bookmark'\)/);
   assert.equal(app.includes("'batches (charges depend on usage)'"), false);
+  assert.match(app, /Send \$\{englishCount\(selected\.length, 'bookmark'\)\} in this scope/);
+  assert.match(app, /const sentCount = language === 'zh' \? `\$\{selected\.length\} \$\{t\('scopeResults'\)\}` : englishCount\(selected\.length, 'bookmark'\)/);
+  assert.equal(app.includes('Send these ${selected.length} bookmarks'), false);
+  assert.match(app, /That bookmark is marked New in Review\. Added since access shows it too\./);
+  assert.equal(app.includes('shows them too.'), true);
+  assert.equal(app.includes('\\n${selected.length} ${t(\'scopeResults\')}'), false);
+
 });

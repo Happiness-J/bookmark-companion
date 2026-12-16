@@ -670,7 +670,7 @@ function bookmarkImportCopy(change, marked) {
         ? `待处理里这 ${marked} 条标成新书签。勾选「授权后新添加」也能看到。`
         : '这些书签的添加时间早于这次允许访问，待处理里不标成新书签。「授权后新添加」里也看不到。')
       : (marked
-        ? `${marked === 1 ? 'That bookmark is marked New in Review' : `Those ${marked} are marked New in Review`}. Added since access shows them too.`
+        ? (marked === 1 ? 'That bookmark is marked New in Review. Added since access shows it too.' : `Those ${marked} are marked New in Review. Added since access shows them too.`)
         : 'Their dates are before this access, so Review does not mark them New. Added since access does not show them either.'));
   return language === 'zh'
     ? `导入结束。新增 ${change.added} 条，现在一共 ${change.total} 条。${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}`
@@ -3464,9 +3464,10 @@ async function runAi() {
     : (selected.length < 20
       ? (language === 'zh'
         ? `发送当前范围里这 ${selected.length} 条书签和可选目录名称？不发送网页正文。`
-        : `Send these ${selected.length} bookmarks in this scope, plus the available folder names? Page content is not sent.`)
+        : `Send ${englishCount(selected.length, 'bookmark')} in this scope, plus the available folder names? Page content is not sent.`)
       : t('aiConfirm'));
-  if (!confirm(`${confirmLead}\n\n${language === 'zh' ? '服务地址' : 'Provider'}: ${baseUrl}\n${selected.length} ${t('scopeResults')}${limitNote ? `\n${limitNote}` : ''}\n${selected.map(item => `• ${item.title} — ${item.url}`).join('\n')}\n\n${language === 'zh' ? '可选目录' : 'Available folders'} (${folderChoices.length}):\n${folderChoices.map(folder => `• ${folder.path}`).join('\n')}`)) { releaseSingleBusy(); return; }
+  const sentCount = language === 'zh' ? `${selected.length} ${t('scopeResults')}` : englishCount(selected.length, 'bookmark');
+  if (!confirm(`${confirmLead}\n\n${language === 'zh' ? '服务地址' : 'Provider'}: ${baseUrl}\n${sentCount}${limitNote ? `\n${limitNote}` : ''}\n${selected.map(item => `• ${item.title} — ${item.url}`).join('\n')}\n\n${language === 'zh' ? '可选目录' : 'Available folders'} (${folderChoices.length}):\n${folderChoices.map(folder => `• ${folder.path}`).join('\n')}`)) { releaseSingleBusy(); return; }
   const providerUrl = new URL(baseUrl);
   const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
   try {
