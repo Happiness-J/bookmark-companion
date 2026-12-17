@@ -535,6 +535,7 @@ async function translate() {
     const paragraph = healthDialog.querySelector('p');
     if (paragraph) paragraph.textContent = healthConfirmCopy();
   }
+  rewriteOpenImportCopy();
 }
 
 function rewriteHealthHold(text) {
@@ -742,8 +743,9 @@ async function showUpdateNotice() {
 async function refresh({ reportImport = false } = {}) {
   if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
 
-  const beforeBookmarks = reportImport ? allBookmarks : null;
-  const beforeFolders = reportImport ? allFolders : null;
+  const beforeBookmarks = reportImport ? (importSnapshot?.bookmarks || allBookmarks) : null;
+  const beforeFolders = reportImport ? (importSnapshot?.folders || allFolders) : null;
+  if (reportImport) importSnapshot = null;
   const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] });
   hasBookmarkPermission = allowed;
   $('#onboarding').hidden = allowed;
@@ -1027,10 +1029,39 @@ function bookmarkImportCopy(change, marked) {
       : `当前范围「${scopeName}」里没有这次新增的书签。${scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}这里的链接检查和重复组都不算它们。`)
     : (scope.addedHere
       ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts these ${scope.addedHere}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}`
-      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'one')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}Link check and duplicate groups here do not count them.`);
+      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}Link check and duplicate groups here do not count them.`);
   return language === 'zh'
     ? `导入结束。新增 ${change.added} 条，${still}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${scope.emptyAdded ? `这次新增的空目录有 ${scope.emptyAdded} 个。` : '这次没有新增空目录。'}${scope.emptyBeside ? `其中 ${scope.emptyBeside} 个名字和旁边的空目录一样，整理建议里会分开列出。` : ''}${scope.emptyHere !== scope.emptyAdded ? `当前范围里能看到 ${scope.emptyHere} 个。` : ''}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
-    : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${scope.emptyAdded ? `${englishCount(scope.emptyAdded, 'empty folder')} ${scope.emptyAdded === 1 ? 'was' : 'were'} added.` : 'No empty folder was added.'}${scope.emptyBeside ? ` ${englishCount(scope.emptyBeside, 'name')} ${scope.emptyBeside === 1 ? 'matches' : 'match'} an empty folder beside it, and Organize lists them apart.` : ''}${scope.emptyHere !== scope.emptyAdded ? ` This scope lists ${englishCount(scope.emptyHere, 'one')}.` : ''} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
+    : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${scope.emptyAdded ? `${englishCount(scope.emptyAdded, 'empty folder')} ${scope.emptyAdded === 1 ? 'was' : 'were'} added.` : 'No empty folder was added.'}${scope.emptyBeside ? ` ${englishCount(scope.emptyBeside, 'name')} ${scope.emptyBeside === 1 ? 'matches' : 'match'} an empty folder beside it, and Organize lists them apart.` : ''}${scope.emptyHere !== scope.emptyAdded ? ` This scope lists ${englishCount(scope.emptyHere, 'empty folder')}.` : ''} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
+}
+function importReportFrom(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const count = (item, key) => Number.isInteger(item?.[key]) && item[key] >= 0 ? item[key] : null;
+  const change = {
+    added: count(value, 'added'),
+    removed: count(value, 'removed'),
+    sameAddress: count(value, 'sameAddress'),
+    addedFolders: count(value, 'addedFolders'),
+    sameFolderName: count(value, 'sameFolderName'),
+    total: count(value, 'total'),
+  };
+  if (Object.values(change).some(item => item == null)) return null;
+  const ids = list => Array.isArray(list) ? list.filter(item => typeof item === 'string' && item && item.length <= 80).slice(0, 500) : [];
+  return { change, addedIds: ids(value.addedIds), addedFolderIds: ids(value.addedFolderIds) };
+}
+function applyImportReport(report, { announce = false } = {}) {
+  const readable = importReportFrom(report);
+  if (!readable) return false;
+  importNotice = readable;
+  if (pageBusyForRefresh()) {
+    rewriteOpenImportCopy();
+    return true;
+  }
+  if (announce) toast(bookmarkImportCopy(readable.change, readable.addedIds.filter(id => newBookmarkSet.has(id)).length));
+  if (view === 'library') renderLibrary();
+  else if (view === 'organize') renderOrganize();
+  else if (view === 'health') renderHealth();
+  return true;
 }
 function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
   const previous = beforeBookmarks || [];
@@ -1042,10 +1073,10 @@ function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nex
   const addedIds = next.filter(item => !previous.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
   const previousFolders = beforeFolders || [];
   const addedFolderIds = (nextFolders || []).filter(item => !previousFolders.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
-  importNotice = { change, addedIds, addedFolderIds };
-  const line = bookmarkImportCopy(change, addedIds.filter(id => newBookmarkSet.has(id)).length);
-  toast(line);
-  if (view === 'library') renderLibrary();
+  const report = { ...change, addedIds, addedFolderIds, at: Date.now() };
+  importReportStamp = report.at;
+  applyImportReport(report, { announce: true });
+  chrome.storage.local.set({ importReport: report }).catch(() => {});
 }
 function analysisFailureReason(code) {
   const zh = language === 'zh';
@@ -5180,7 +5211,7 @@ function notePeerProtection(changes) {
 function onStoredViewChanged(changes, area) {
   if (area !== 'local') return;
   const keys = Object.keys(changes);
-  const watched = ['language', 'librarySort', 'newOnly', 'searchEngines', 'emptyFolderActions', 'metadata', 'history', 'checks', 'semanticRevision', 'protectionRules', 'profiles', 'analysisJob', 'semanticProgress', REVIEW_TEMPLATE_KEY, LOCAL_PRESET_KEY];
+  const watched = ['language', 'librarySort', 'newOnly', 'searchEngines', 'emptyFolderActions', 'metadata', 'history', 'checks', 'semanticRevision', 'protectionRules', 'profiles', 'analysisJob', 'semanticProgress', 'importReport', REVIEW_TEMPLATE_KEY, LOCAL_PRESET_KEY];
   if (!keys.some(key => watched.includes(key))) return;
   const runningOnly = keys.every(key => key === 'semanticProgress' || key === 'analysisJob');
   const analysisSettled = 'analysisJob' in changes && analysisStillRunning(changes.analysisJob.oldValue) && !analysisStillRunning(changes.analysisJob.newValue);
@@ -5196,8 +5227,13 @@ function onStoredViewChanged(changes, area) {
     delete node.dataset.live;
     delete node.dataset.peerDetail;
   }
+  if ('importReport' in changes && changes.importReport.newValue?.at !== importReportStamp) applyImportReport(changes.importReport.newValue);
   if (runningOnly && !analysisSettled && !indexSettled && showPeerWork(changes)) return;
   showPeerWork(changes);
+  if (pageBusyForRefresh() && keys.every(key => key === 'importReport' || key === 'language')) {
+    followStoredView().catch(() => {});
+    return;
+  }
   scheduleBookmarkRefresh(false);
 }
 function subscribeBookmarkChanges() {
@@ -5209,16 +5245,35 @@ function subscribeBookmarkChanges() {
     if (!event?.addListener || event.hasListener?.(scheduleBookmarkRefresh)) continue;
     event.addListener(() => scheduleBookmarkRefresh(false));
   }
+  const began = chrome.bookmarks?.onImportBegan;
+  if (began?.addListener && !began.hasListener?.(onBookmarkImportBegan)) began.addListener(onBookmarkImportBegan);
   const imported = chrome.bookmarks?.onImportEnded;
   if (imported?.addListener && !imported.hasListener?.(onBookmarkImportEnded)) imported.addListener(onBookmarkImportEnded);
+}
+function onBookmarkImportBegan() {
+  importSnapshot = {
+    bookmarks: (allBookmarks || []).map(item => ({ id: item.id, url: item.url })),
+    folders: (allFolders || []).map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' })),
+  };
 }
 function onBookmarkImportEnded() {
   scheduleBookmarkRefresh(true);
 }
 let bookmarkImportRefresh = false;
+let importSnapshot = null;
+let importReportStamp = 0;
 function pageBusyForRefresh() {
   if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
   return Boolean($('#action-confirm') || operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen() || $('#health-confirm'));
+}
+function rewriteOpenImportCopy() {
+  if (!importNotice) return;
+  const marked = (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length;
+  const line = bookmarkImportCopy(importNotice.change, marked);
+  for (const id of ['import-notice', 'duplicate-import-notice', 'health-import-notice']) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = line;
+  }
 }
 async function followStoredView() {
   const kept = await chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, searchEngines: ['google', 'bing'] });

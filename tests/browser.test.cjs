@@ -112,7 +112,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
           }
         },
         storage:{local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>Object.assign(data,structuredClone(values))}},
-        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+        bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(tree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
         scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}}
       };
     });
@@ -830,7 +830,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item)); if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[]).filter(item => item !== 'bookmarks')], origins:[...(window.testOrigins||[])] }),request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if ((request?.permissions||[]).includes('bookmarks')) granted=true; window.testPermissions = [...new Set([...(window.testPermissions||[]), ...(request?.permissions||[])])]; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; return true; },remove:async request=>{ if (request?.permissions?.includes('bookmarks')) granted=false; return true; }},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];for (const key of names) delete data[key];}}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
   };
@@ -8820,6 +8820,148 @@ test('keyboard select, invert and the batch confirm stay in one focus loop', { s
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').startsWith('已选 0'));
     assert.equal(await firstBox.evaluate(node => document.activeElement === node && node.checked === false), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an import updates the other page, waits out its confirm, and rewrites in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'shelf',title:'Shelf',parentId:'1',children:[
+        {id:'kept',title:'Kept page',url:'https://pair.example/kept',parentId:'shelf',index:0,dateAdded:Date.now()-5000}
+      ]},
+      {id:'drawer',title:'Drawer',parentId:'1',children:[]}
+    ]}]}];
+    const shared = { data: {}, tree };
+    await context.exposeBinding('__bcRead', () => structuredClone(shared.data));
+    await context.exposeBinding('__bcWrite', async (_source, values) => {
+      const before = structuredClone(shared.data);
+      Object.assign(shared.data, structuredClone(values));
+      const changes = {};
+      for (const key of Object.keys(values)) changes[key] = { oldValue: before[key], newValue: shared.data[key] };
+      for (const other of context.pages()) {
+        other.evaluate(next => {
+          for (const listener of window.storageListeners || []) listener(next, 'local');
+        }, changes).catch(() => {});
+      }
+      return true;
+    });
+    await context.exposeBinding('__bcTree', () => structuredClone(shared.tree));
+    await context.exposeBinding('__bcImport', async () => {
+      for (const page of context.pages()) {
+        await page.evaluate(() => window.emitBookmark('import-began'));
+      }
+      const shelf = shared.tree[0].children[0].children[0];
+      const drawer = shared.tree[0].children[0].children[1];
+      shelf.children.push({ id: 'brought', title: 'Brought page', url: 'https://pair.example/brought', parentId: 'shelf', index: shelf.children.length, dateAdded: Date.now() });
+      drawer.children.push({ id: 'side', title: 'Side page', url: 'https://pair.example/kept', parentId: 'drawer', index: drawer.children.length, dateAdded: Date.now() });
+      drawer.children.push({ id: 'blank', title: 'Blank shelf', parentId: 'drawer', index: drawer.children.length, children: [] });
+      for (const page of context.pages()) {
+        await page.evaluate(() => window.emitBookmark('changed'));
+      }
+      await new Promise(resolve => setTimeout(resolve, 700));
+      for (const page of context.pages()) {
+        await page.evaluate(() => window.emitBookmark('imported'));
+      }
+      return true;
+    });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local = {
+        get: async keys => {
+          const source = await window.__bcRead();
+          if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+          if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+          return { ...keys, ...source };
+        },
+        set: async values => { await window.__bcWrite(values); },
+      };
+      window.chrome.bookmarks.getTree = async () => window.__bcTree();
+      const listeners = window.storageListeners || [];
+      const original = window.chrome.storage.onChanged.addListener.bind(window.chrome.storage.onChanged);
+      window.chrome.storage.onChanged.addListener = listener => { listeners.push(listener); original(listener); };
+      window.storageListeners = listeners;
+    });
+    const pageA = await context.newPage();
+    const pageB = await context.newPage();
+    const errors = [];
+    for (const page of [pageA, pageB]) page.on('pageerror', error => errors.push(error.message));
+    const url = `http://127.0.0.1:${server.address().port}/index.html`;
+    await pageA.goto(url);
+    await pageB.goto(url);
+    await pageA.locator('#grant-bookmarks').click();
+    await pageB.locator('#grant-bookmarks').click();
+    await pageA.locator('#workspace').waitFor({ state: 'visible' });
+    await pageB.locator('#workspace').waitFor({ state: 'visible' });
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#revoke-bookmarks').click();
+    await pageB.locator('#action-confirm').waitFor();
+    const confirmText = await pageB.locator('#action-confirm').innerText();
+    await pageA.evaluate(() => window.__bcImport());
+    await pageA.locator('#import-notice').waitFor();
+    const importing = await pageA.locator('#import-notice').innerText();
+    assert.match(importing, /2 added/);
+    assert.match(importing, /The library now has 3/);
+    assert.match(importing, /1 address already existed/);
+    assert.match(importing, /1 empty folder was added/);
+    assert.match(importing, /This scope, “All bookmarks”/);
+    assert.match(importing, /includes 2 bookmarks added just now/);
+    assert.match(importing, /Duplicate groups here: 1/);
+    assert.equal(await pageB.locator('#action-confirm').count(), 1);
+    assert.equal(await pageB.locator('#action-confirm').innerText(), confirmText);
+    assert.equal(await pageB.locator('#library-count').innerText().then(text => text.includes('3')), false);
+    await pageB.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await pageB.locator('[data-view="library"]').click();
+    await pageB.locator('#library-list').getByText('Brought page').waitFor();
+    await pageB.locator('#import-notice').waitFor();
+    const other = await pageB.locator('#import-notice').innerText();
+    assert.match(other, /2 added/);
+    assert.match(other, /The library now has 3/);
+    assert.match(other, /marked New in Review/);
+    assert.match(await pageB.locator('#library-count').innerText(), /3 bookmarks/);
+    assert.match(await pageB.locator('#library-list').innerText(), /Brought page/);
+    assert.match(await pageB.locator('#library-list').innerText(), /Side page/);
+    const shelfValue = await pageA.locator('#scope-select option', { hasText: 'Shelf' }).first().getAttribute('value');
+    await pageA.locator('#scope-select').selectOption(shelfValue);
+    await pageA.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('Shelf'));
+    const shelfNotice = await pageA.locator('#import-notice').innerText();
+    assert.match(shelfNotice, /includes 1 bookmark added just now/);
+    assert.match(shelfNotice, /1 address already existed/);
+    await pageB.locator('#language-toggle').click();
+    await pageA.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('导入结束'));
+    await pageB.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('导入结束'));
+    const chineseA = await pageA.locator('#import-notice').innerText();
+    const chineseB = await pageB.locator('#import-notice').innerText();
+    assert.match(chineseA, /新增 2 条/);
+    assert.match(chineseA, /现在一共 3 条/);
+    assert.match(chineseA, /当前范围「Shelf」里有这次新增的 1 条/);
+    assert.match(chineseB, /新增 2 条/);
+    assert.match(chineseB, /现在一共 3 条/);
+    assert.match(chineseB, /待处理里这 2 条标成新书签/);
+    await pageA.locator('#language-toggle').click();
+    await pageA.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('Import finished'));
+    await pageB.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('Import finished'));
+    const stored = await pageA.evaluate(async () => window.chrome.storage.local.get('importReport'));
+    assert.equal(JSON.stringify(stored).includes('Brought page'), false);
+    assert.equal(JSON.stringify(stored).includes('pair.example'), false);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
