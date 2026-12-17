@@ -12,7 +12,7 @@
 
 书签标题、网址、目录和日期来自你授权后的 Chrome 书签。你写的笔记、摘要、标签、检查结果、整理选择、目录保护规则、搜索页开关、清单模板、模型地址与模型名、操作记录和语义向量，都写在这个扩展自己的本地存储里。这些数据目前不加密。卸掉扩展后，Chrome 会删掉扩展存储；你的 Chrome 书签不会因此被删。
 
-导出是你主动点的。「导出插件数据」会下载一份包含上述扩展数据的 JSON，不含 API Key。「导出书签（HTML）」只下载当前范围内的书签标题、网址、目录和日期。两份文件都在你的电脑上，请自己保管。
+导出是你主动点的。「导出插件数据」会下载一份包含上述扩展数据的 JSON，不含 API Key。「导出书签（HTML）」只下载当前范围内的书签标题、网址、目录和日期。两份文件都在你的电脑上，请自己保管。导出之后，扩展用安装时就有的 `downloads` 权限，只在本机下载列表里查找刚才那个文件名，用来判断文件有没有保存。它不读取别的下载，也不把书签另存到开发者那边。
 
 ### 书签权限可选
 
@@ -34,7 +34,7 @@
 
 ### 卸载
 
-卸掉扩展会删除扩展本地存储，包括你写的笔记、摘要、检查结果、操作记录、保护规则、已保存的服务配置、待处理视图、本地预设和按意思找的向量。Chrome 书签仍由浏览器保存。升级同一份安装不会清掉这些数据，升级后第一次打开也不会分析或上传。已经申请的可选权限随扩展一起消失。已经下载到电脑上的导出文件不会被删除。
+卸掉扩展会删除扩展本地存储，包括你写的笔记、摘要、检查结果、操作记录、保护规则、已保存的服务配置、待处理视图、本地预设和按意思找的向量。Chrome 书签仍由浏览器保存。这和设置里的「清除插件数据」不是一回事：清除会留下保护规则、已保存的服务配置、授权起点、语言、排序和搜索设置，并按这次条数先确认。「删除索引」只删当前填写的地址和模型那一份向量。升级同一份安装不会清掉这些数据，升级后第一次打开也不会分析或上传。已经申请的可选权限随扩展一起消失。已经下载到电脑上的导出文件不会被删除。
 
 ### 本政策不承诺的事
 
@@ -50,7 +50,7 @@ Keyword search, same-site organization suggestions, duplicate comparison, and em
 
 Titles, addresses, folders, and dates come from Chrome bookmarks after you allow access. Summaries, tags, check results, tidy-up choices, folder rules, the search-page switch, list templates, model addresses and model names, activity history, and semantic vectors are stored in this extension’s local storage. That storage is not encrypted. Removing the extension deletes extension storage. It does not delete your Chrome bookmarks.
 
-Export happens only when you click it. “Export extension data” downloads a JSON file of the extension data above and does not include the API key. “Export bookmarks (HTML)” downloads titles, addresses, folders, and dates for the current scope only. Both files stay on your computer.
+Export happens only when you click it. “Export extension data” downloads a JSON file of the extension data above and does not include the API key. “Export bookmarks (HTML)” downloads titles, addresses, folders, and dates for the current scope only. Both files stay on your computer. After that, the extension uses the install-time `downloads` permission only to look up that filename in the download list on this device, so it can say whether the file was saved. It does not read other downloads or send the bookmarks anywhere.
 
 ### Bookmark access is optional
 
@@ -72,7 +72,7 @@ These are off by default. After you pick search engines and confirm, the extensi
 
 ### Removal
 
-Removing the extension deletes its local storage, including notes, summaries, check results, activity, protection rules, saved provider profiles, review views, local presets, and search-by-meaning vectors. Chrome keeps your bookmarks. Updating the same install keeps that extension data, and the first open after an update does not analyze or upload anything. Optional permissions go away with the extension. Export files already downloaded to your computer are not deleted.
+Removing the extension deletes its local storage, including notes, summaries, check results, activity, protection rules, saved provider profiles, review views, local presets, and search-by-meaning vectors. Chrome keeps your bookmarks. That is not the same as “Delete extension data” in Settings. Clearing leaves protection rules, saved provider profiles, the access baseline, language, sort, and search settings, and it asks with the current counts first. “Delete index” removes only the vectors for the address and model filled in now. Updating the same install keeps that extension data, and the first open after an update does not analyze or upload anything. Optional permissions go away with the extension. Export files already downloaded to your computer are not deleted.
 
 ### What this policy does not promise
 
