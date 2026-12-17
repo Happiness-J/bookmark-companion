@@ -7806,3 +7806,151 @@ test('denied access keeps the page, the settings, and the earlier start', { skip
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('mixed accept and skip names a missing or protected folder, then undo keeps the pause count', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'home', title: 'Home', parentId: '1', children: [
+        { id: 'keep-a', title: 'Keep alpha', url: 'https://home.example/alpha', parentId: 'home', index: 0 },
+        { id: 'keep-b', title: 'Keep beta', url: 'https://home.example/beta', parentId: 'home', index: 1 },
+        { id: 'keep-c', title: 'Keep gamma', url: 'https://home.example/gamma', parentId: 'home', index: 2 },
+      ] },
+      { id: 'loose', title: 'Loose', parentId: '1', children: [
+        { id: 'accept', title: 'Accept page', url: 'https://pair.example/accept', parentId: 'loose', index: 0 },
+        { id: 'skip', title: 'Skip page', url: 'https://pair.example/skip', parentId: 'loose', index: 1 },
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'loose', index: 2 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'loose', index: 3 },
+      ] },
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+      { id: 'batch', title: 'Batch shelf', parentId: '1', children: [
+        { id: 'one', title: 'Batch one', url: 'https://batch.example/one', parentId: 'batch', index: 0 },
+        { id: 'two', title: 'Batch two', url: 'https://batch.example/two', parentId: 'batch', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        accept: { suggestedFolderId: 'home', summary: 'Synthetic result', tags: ['sample'] },
+        skip: { suggestedFolderId: 'home', summary: 'Synthetic result', tags: ['sample'] },
+        gone: { suggestedFolderId: 'missing-shelf', summary: 'Synthetic result', tags: ['sample'] },
+        held: { suggestedFolderId: 'locked', summary: 'Synthetic result', tags: ['sample'] },
+      };
+      window.testData.protectionRules = { locked: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Gone page', { exact: true }).waitFor();
+    const goneRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Gone page' });
+    const heldRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Held page' });
+    assert.match(await goneRow.innerText(), /That suggested folder is no longer here/);
+    assert.equal((await goneRow.innerText()).includes('Put it in'), false);
+    assert.match(await heldRow.innerText(), /cannot be moved or removed now/);
+    assert.equal((await heldRow.innerText()).includes('Put it in'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await goneRow.innerText(), /建议的目录已经不在了/);
+    assert.match(await heldRow.innerText(), /不能移动或删除/);
+    assert.equal((await goneRow.innerText()).includes('建议放进'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const skipRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Skip page' });
+    await skipRow.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
+    assert.equal(await page.locator('#organize-list').getByText('Skip page', { exact: true }).count(), 0);
+    const acceptRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Accept page' });
+    await acceptRow.getByRole('button', { name: 'Move' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'home').children.some(item => item.id === 'accept'));
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).first().click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'loose').children.some(item => item.id === 'accept'));
+    assert.match(await page.locator('#toast').innerText(), /Undone/);
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Accept page', { exact: true }).waitFor();
+    await page.locator('#organize-list .bookmark-row').filter({ hasText: 'Accept page' }).locator('input[type="checkbox"]').check();
+    await page.locator('#organize-list .bookmark-row').filter({ hasText: 'Gone page' }).locator('input[type="checkbox"]').check();
+    await page.locator('#organize-list .bookmark-row').filter({ hasText: 'Held page' }).locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /Move 1 bookmark/);
+    assert.match(confirm, /Accept page/);
+    assert.equal(confirm.includes('Gone page'), false);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.textContent || '').includes('Moved 1'));
+    const mixed = await page.locator('#organize-result').innerText();
+    assert.match(mixed, /Skipped 2/);
+    assert.match(mixed, /Gone page: That folder is no longer here/);
+    assert.match(mixed, /Held page: .*cannot be moved or removed/);
+    assert.match(mixed, /were not moved and stay selected/);
+    await page.locator('#organize-result').getByRole('button', { name: 'Undo this batch' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'loose').children.some(item => item.id === 'accept'));
+    assert.match(await page.locator('#toast').innerText(), /Put 1 back/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#scope-select').selectOption('batch');
+    await page.evaluate(() => {
+      window.fetch = async (url, options) => {
+        window.testRequests.push({ url, body: options?.body });
+        if (!String(url).includes('/chat/completions')) throw new Error('unexpected');
+        const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+        await new Promise((resolveHold, rejectHold) => {
+          const timer = setTimeout(() => rejectHold(new Error('held too long')), 20000);
+          window.releaseAnalysis = () => { clearTimeout(timer); resolveHold(); };
+        });
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'Synthetic result', tags: [], suggestedFolderId: null }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
+    const running = await page.locator('#analysis-progress').innerText();
+    assert.match(running, /Done 0/);
+    assert.match(running, /Not started 0/);
+    assert.match(running, /Not finished 1/);
+    await page.locator('#pause-analysis').click();
+    await page.evaluate(() => window.releaseAnalysis?.());
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('You stopped this batch'));
+    const paused = await page.locator('#analysis-progress').innerText();
+    assert.match(paused, /Done 0/);
+    assert.match(paused, /Not finished 1/);
+    assert.match(paused, /Batch shelf/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="settings"]').click();
+    const zh = await page.locator('#analysis-progress').innerText();
+    assert.match(zh, /已完成 0/);
+    assert.match(zh, /没完成 1/);
+    assert.match(await page.locator('#analysis-failures').innerText(), /你停了这一批/);
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/chat/completions')).length), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

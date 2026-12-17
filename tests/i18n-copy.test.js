@@ -489,6 +489,14 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   assert.match(app, /not-found/);
   assert.equal(strings.en.aiFailFolder.includes('not in this library'), true);
   assert.equal(strings.zh.aiFailEmpty.includes('没有建议'), true);
+  assert.match(strings.en.suggestionFolderGone, /no longer here/);
+  assert.match(strings.en.suggestionFolderGone, /nothing was moved/i);
+  assert.match(strings.zh.suggestionFolderGone, /已经不在了/);
+  assert.match(strings.zh.suggestionFolderGone, /没有移动/);
+  assert.match(strings.en.suggestionFolderProtected, /cannot be moved or removed/);
+  assert.match(strings.zh.suggestionFolderProtected, /不能移动或删除/);
+  assert.match(app, /suggestion-fallback/);
+  assert.match(app, /finished \+ waiting \+ unfinished !== batches/);
 });
 
 test('a bad AI address says the format is wrong and nothing was sent', () => {
