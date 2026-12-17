@@ -2610,8 +2610,8 @@ test('duplicate groups keep their own choice and process together', { skip: (!pl
         && later.children.map(item => item.id).join(',') === 'second-drop';
     }), true);
     const locked = page.locator('.duplicate-group').filter({ hasText: 'Stay copy' });
-    await locked.getByRole('button', { name: 'Remove the other 1' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be moved or removed'));
+    assert.match(await locked.innerText(), /Only bookmarks that cannot be moved or removed are left/);
+    assert.equal(await locked.getByRole('button', { name: /cannot be removed/ }).isDisabled(), true);
     assert.equal(await page.locator('#action-confirm').count(), 0);
     await page.locator('[data-view="activity"]').click();
     await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).first().click();
@@ -5245,10 +5245,9 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
     assert.match(afterMove, /受保护丁/);
     assert.match(afterMove, /完全重复 · 2/);
     const blocked = page.locator('.duplicate-group').filter({ hasText: '受保护丁' });
-    await blocked.getByRole('button', { name: /删掉其余/ }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能移动或删除'));
+    assert.match(await blocked.innerText(), /这一组只剩不能移动或删除的书签/);
+    assert.equal(await blocked.getByRole('button', { name: /不能删除/ }).isDisabled(), true);
     assert.equal(await page.locator('#action-confirm').count(), 0);
-    assert.match(await page.locator('#toast').innerText(), /这一组都不删/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('.duplicate-group').first().waitFor();
@@ -5257,9 +5256,8 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
     assert.match(english, /Exact duplicate/);
     assert.match(english, /Possible duplicate/);
     const blockedEn = page.locator('.duplicate-group').filter({ hasText: '受保护丁' });
-    await blockedEn.getByRole('button', { name: /Remove the other/ }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be moved or removed'));
-    assert.match(await page.locator('#toast').innerText(), /not removed/);
+    assert.match(await blockedEn.innerText(), /Only bookmarks that cannot be moved or removed are left/);
+    assert.equal(await blockedEn.getByRole('button', { name: /cannot be removed/ }).isDisabled(), true);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -6611,8 +6609,8 @@ test('a failed link removal redraws duplicate groups and a duplicate removal dro
     await page.locator('#save-protection').click();
     await page.locator('[data-view="duplicates"]').click();
     const locked = page.locator('.duplicate-group').filter({ hasText: 'Held page' });
-    await locked.getByRole('button', { name: /删掉其余/ }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能移动或删除'));
+    assert.match(await locked.innerText(), /这一组只剩不能移动或删除的书签/);
+    assert.equal(await locked.getByRole('button', { name: /不能删除/ }).isDisabled(), true);
     assert.equal(await page.locator('#action-confirm').count(), 0);
     await page.locator('[data-view="health"]').click();
     await page.getByRole('button', { name:'打不开' }).click();
@@ -7948,6 +7946,139 @@ test('mixed accept and skip names a missing or protected folder, then undo keeps
     assert.match(zh, /没完成 1/);
     assert.match(await page.locator('#analysis-failures').innerText(), /你停了这一批/);
     assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/chat/completions')).length), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a protected duplicate stays listed, a mixed batch names it, and undo keeps the mark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'open', title: 'Open', parentId: '1', children: [
+        { id: 'keep', title: 'Keep page', url: 'https://pair.example/keep', parentId: 'open', index: 0 },
+        { id: 'extra', title: 'Extra page', url: 'https://pair.example/keep#later', parentId: 'open', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/keep', parentId: 'open', index: 2 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [
+        { id: 'only-a', title: 'Only page', url: 'https://pair.example/only', parentId: 'locked', index: 0 },
+        { id: 'only-b', title: 'Only twin', url: 'https://pair.example/only', parentId: 'locked', index: 1 },
+      ] },
+      { id: 'other', title: 'Other', parentId: '1', children: [
+        { id: 'side-a', title: 'Side page', url: 'https://pair.example/side', parentId: 'other', index: 0 },
+        { id: 'side-b', title: 'Side twin', url: 'https://pair.example/side', parentId: 'other', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.protectionRules = {
+        held: { protect: true, noCloud: false, noCheck: false, noSearch: false },
+        'only-a': { protect: true, noCloud: false, noCheck: false, noSearch: false },
+        'only-b': { protect: true, noCloud: false, noCheck: false, noSearch: false },
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const mixed = page.locator('.duplicate-group').filter({ hasText: 'Keep page' });
+    const only = page.locator('.duplicate-group').filter({ hasText: 'Only page' });
+    const side = page.locator('.duplicate-group').filter({ hasText: 'Side page' });
+    assert.match(await mixed.innerText(), /Cannot be moved or removed/);
+    assert.match(await mixed.innerText(), /1 bookmark in this group cannot be moved or removed/);
+    assert.match(await only.innerText(), /Only bookmarks that cannot be moved or removed are left/);
+    assert.equal(await only.getByRole('button', { name: /Only bookmarks that cannot/ }).isDisabled(), true);
+    assert.equal(await only.getByRole('checkbox', { name: 'Process this group too' }).isDisabled(), true);
+    assert.equal(await mixed.locator('.bookmark-row', { hasText: 'Held page' }).getByRole('radio').isChecked(), false);
+    await mixed.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await side.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await page.getByRole('button', { name: 'Confirm and process 2 selected' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const confirm = await dialog.innerText();
+    assert.match(confirm, /1 bookmark of the selected bookmarks cannot be moved or removed/);
+    assert.match(confirm, /Held page/);
+    assert.match(confirm, /Extra page/);
+    assert.match(confirm, /Side twin/);
+    assert.equal(confirm.includes('Only page'), false);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await dialog.innerText();
+    assert.match(zh, /所选里有 1 条不能移动或删除/);
+    assert.match(zh, /不能移动或删除/);
+    assert.match(await only.innerText(), /这一组只剩不能移动或删除的书签/);
+    await dialog.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除'));
+    assert.equal(await page.evaluate(() => {
+      const open = window.testTree[0].children[0].children.find(item => item.id === 'open');
+      const other = window.testTree[0].children[0].children.find(item => item.id === 'other');
+      return open.children.map(item => item.id).sort().join(',') === 'held,keep'
+        && other.children.map(item => item.id).join(',') === 'side-a';
+    }), true);
+    await page.locator('[data-view="activity"]').click();
+    const extraRow = page.locator('#activity-list .bookmark-row', { hasText: 'Extra page' });
+    await extraRow.getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复'));
+    const carried = await page.evaluate(() => {
+      const open = window.testTree[0].children[0].children.find(item => item.id === 'open');
+      const back = open.children.find(item => item.title === 'Extra page');
+      return {
+        back: Boolean(back),
+        old: window.testData.protectionRules.extra,
+        mark: back ? window.testData.protectionRules[back.id] : null,
+      };
+    });
+    assert.equal(carried.back, true);
+    assert.equal(carried.old, undefined);
+    assert.equal(carried.mark, undefined);
+    await page.locator('#refresh-button').click();
+    await page.evaluate(() => {
+      window.testData.protectionRules['side-b'] = { protect: true, noCloud: false, noCheck: false, noSearch: false };
+    });
+    const sideRow = page.locator('#activity-list .bookmark-row', { hasText: 'Side twin' });
+    await sideRow.getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => {
+      const other = window.testTree[0].children[0].children.find(item => item.id === 'other');
+      return other.children.some(item => item.title === 'Side twin');
+    });
+    const restoredMark = await page.evaluate(() => {
+      const other = window.testTree[0].children[0].children.find(item => item.id === 'other');
+      const back = other.children.find(item => item.title === 'Side twin');
+      return {
+        ids: other.children.map(item => item.title).sort(),
+        old: window.testData.protectionRules['side-b'],
+        mark: back ? window.testData.protectionRules[back.id]?.protect === true : false,
+      };
+    });
+    assert.match(await page.locator('#toast').innerText(), /已恢复/);
+    assert.deepEqual(restoredMark.ids, ['Side page', 'Side twin']);
+    assert.equal(restoredMark.old, undefined);
+    assert.equal(restoredMark.mark, true);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('.duplicate-group').filter({ hasText: 'Side twin' }).innerText(), /不能移动或删除/);
+    assert.match(await page.locator('.duplicate-group').filter({ hasText: 'Side twin' }).innerText(), /这一组只剩不能移动或删除的书签|不能移动或删除/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
