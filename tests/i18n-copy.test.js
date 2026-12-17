@@ -600,6 +600,15 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /labelKey: 'duplicateKept'/);
   assert.match(app, /titleKey: 'batchMoveTitle'/);
   assert.match(app, /titleKey: 'batchUndoTitle'/);
+  assert.equal(strings.en.batchUndoBody.includes('{shown}'), true);
+  assert.equal(strings.en.batchUndoBody.includes('{hidden}'), true);
+  assert.equal(strings.en.batchUndoBody.includes('500'), true);
+  assert.equal(strings.zh.batchUndoBody.includes('没列出来'), true);
+  assert.equal(strings.zh.batchUndoBody.includes('500'), true);
+  assert.match(app, /bodyKey: 'batchUndoBody'/);
+  assert.match(app, /rows\.slice\(0, previewCount\)/);
+  assert.equal(app.includes('done += 1;\n      await refresh();'), false);
+  assert.equal(app.includes('done += 1;\n      current.parentId = entry.fromId;'), false);
   assert.match(app, /titleKey: 'healthRemoveTitle'/);
   assert.match(app, /if \(node\.dataset\.i18n === 'batchMoveTitle'/);
 

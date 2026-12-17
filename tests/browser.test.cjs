@@ -7478,3 +7478,137 @@ test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a large batch names the limit, lists the total, and undoes without redrawing each row', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 180000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const loose = [];
+    const home = [];
+    for (let index = 0; index < 1000; index += 1) {
+      loose.push({ id: `bulk-${index}`, title: `Bulk page ${index}`, url: `https://pair.example/loose/${index}`, parentId: 'src', index });
+    }
+    for (let index = 0; index < 1001; index += 1) {
+      home.push({ id: `home-${index}`, title: `Home page ${index}`, url: `https://pair.example/home/${index}`, parentId: 'dst', index });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: '书签栏', parentId: '0', children: [
+      { id: 'src', title: '来源', parentId: '1', children: loose },
+      { id: 'dst', title: '到达', parentId: '1', children: home },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const started = Date.now();
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('1000'), null, { timeout: 20000 });
+    assert.match(await page.locator('#organize-count').textContent(), /1000 条建议/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 100);
+    await page.locator('#select-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').includes('已选 1000'));
+    const selected = await page.locator('#suggestion-selection').textContent();
+    assert.match(selected, /已选 1000 \/ 这个筛选共 1000 条建议/);
+    assert.match(selected, /已列出 100/);
+    await page.locator('#apply-suggestions').click();
+    const blocked = await page.locator('#toast').textContent();
+    assert.match(blocked, /选了 1000 条/);
+    assert.match(blocked, /一次最多移动 500 条/);
+    assert.match(blocked, /这次没有移动/);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.locator('#clear-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').startsWith('已选 0'));
+    for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+      if (pageIndex) {
+        await page.locator('#organize-list .load-more').click();
+        await page.waitForFunction(count => document.querySelectorAll('#organize-list .bookmark-row').length >= count, (pageIndex + 1) * 100);
+      }
+      await page.locator('#select-shown-suggestions').click();
+      await page.waitForFunction(count => (document.querySelector('#suggestion-selection')?.textContent || '').includes(`已选 ${count}`), (pageIndex + 1) * 100);
+    }
+    const beforeMove = await page.locator('#suggestion-selection').textContent();
+    assert.match(beforeMove, /已选 500 \/ 这个筛选共 1000 条建议/);
+    assert.match(beforeMove, /已列出 500/);
+    const moveStarted = Date.now();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /移动这 500 条/);
+    assert.match(ask, /下面列出 8 条/);
+    assert.match(ask, /还有 492 条没列出来/);
+    assert.match(ask, /一次最多 500 条/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('not listed'));
+    const englishAsk = await page.locator('#action-confirm').innerText();
+    assert.match(englishAsk, /Move 500 bookmarks\?/);
+    assert.match(englishAsk, /shows 8/);
+    assert.match(englishAsk, /492 are not listed/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('Moved 500'), null, { timeout: 120000 });
+    const movedMs = Date.now() - moveStarted;
+    const moved = await page.locator('#organize-result').innerText();
+    assert.match(moved, /Moved 500/);
+    assert.match(moved, /Skipped 0/);
+    assert.equal(moved.includes('still selected'), false);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /0 of 500 selected/);
+    const placed = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'dst').children.filter(item => String(item.id).startsWith('bulk-')).length);
+    assert.equal(placed, 500);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('已移动 500 条'));
+    assert.match(await page.locator('#organize-result').innerText(), /撤销这一批/);
+    const undoStarted = Date.now();
+    await page.locator('#organize-result').getByRole('button', { name: '撤销这一批' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const undoAsk = await page.locator('#action-confirm').innerText();
+    assert.match(undoAsk, /撤销这一批 500 条/);
+    assert.match(undoAsk, /下面列出 8 条/);
+    assert.match(undoAsk, /还有 492 条没列出来/);
+    assert.match(undoAsk, /最多留下 500 条/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('not listed'));
+    const englishUndo = await page.locator('#action-confirm').innerText();
+    assert.match(englishUndo, /Undo this batch of 500\?/);
+    assert.match(englishUndo, /shows 8/);
+    assert.match(englishUndo, /492 are not listed/);
+    assert.match(englishUndo, /At most 500 records are kept/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Put 500 back'), null, { timeout: 120000 });
+    const undoMs = Date.now() - undoStarted;
+    assert.match(await page.locator('#toast').textContent(), /Left 0 where they are/);
+    const back = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.filter(item => String(item.id).startsWith('bulk-')).length);
+    assert.equal(back, 1000);
+    const stayed = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'dst').children.filter(item => String(item.id).startsWith('home-')).length);
+    assert.equal(stayed, 1001);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /100 at a time|At most 500/);
+    assert.equal(await page.locator('#activity-list .bookmark-row').count(), 100);
+    assert.match(activity, /400 older records are not on this page/);
+    assert.match(activity, /At most 500 are kept/);
+    const kept = await page.evaluate(() => window.testData.history.length);
+    assert.equal(kept, 500);
+    assert.ok(movedMs < 90000);
+    assert.ok(undoMs < 90000);
+    assert.ok(Date.now() - started < 170000);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
