@@ -483,25 +483,26 @@ async function translate() {
   const healthDialog = $('#health-confirm');
   if (healthDialog) {
     const paragraph = healthDialog.querySelector('p');
-    if (paragraph) {
-      const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length;
-      const plan = healthRunPlan(eligible);
-      const limitNote = plan.beyondLimit
-        ? (language === 'zh'
-          ? `符合条件的有 ${eligible} 条。这次只检查前 ${plan.planned} 条，其余 ${plan.beyondLimit} 条不打开。`
-          : `${eligible} are eligible. This pass checks the first ${plan.planned}. The other ${plan.beyondLimit} are not opened.`)
-        : '';
-      paragraph.textContent = `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `\n\n${limitNote}` : ''}`;
-    }
+    if (paragraph) paragraph.textContent = healthConfirmCopy();
   }
 }
 
 function rewriteHealthHold(text) {
   const zh = language === 'zh';
   if (/这一条已删除|This one is removed/.test(text)) {
+    const left = scopedBookmarks.length;
+    const summary = summarizeHealthResults(scopedBookmarks, checks);
+    const groups = findDuplicateGroups(scopedBookmarks);
+    const groupCount = groups.exact.length + groups.possible.length;
     return zh
-      ? '这一条已删除。这次检查没有删除它，是你确认后删的。重复书签按现在还在的条数重画。'
-      : 'This one is removed. This check did not remove it. You confirmed the removal. Duplicate groups are redrawn from what is still here.';
+      ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left} 条。已保存的检查结果 ${summary.total} 条。重复组现在 ${groupCount} 组。`
+      : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left}. Saved checks: ${summary.total}. Duplicate groups: ${groupCount}.`;
+  }
+  if (/已恢复这一条|Restored this one/.test(text)) {
+    const summary = summarizeHealthResults(scopedBookmarks, checks);
+    return zh
+      ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。`
+      : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again.`;
   }
   const removed = text.match(/已删掉 (\d+) 条重复|Removed (\d+) duplicate/);
   if (removed) {
@@ -735,7 +736,7 @@ async function refresh({ reportImport = false } = {}) {
   const ruleReport = storedRuleReport(data.protectionRules);
   const profileReport = storedProfiles(data.profiles);
   metadata = notesReport.metadata;
-  checks = checkReport.checks;
+  if (!controller) checks = checkReport.checks;
   history = storedHistory(data.history);
   searchEnabled = storedSearchEnabled(data.searchEnabled);
   protectionRules = ruleReport.rules;
@@ -900,6 +901,22 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   }
   finally { store?.close(); }
 }
+function importScopeFacts(change) {
+  const addedIds = new Set(importNotice?.addedIds || []);
+  const addedHere = scopedBookmarks.filter(item => addedIds.has(item.id));
+  const addedElsewhere = Math.max(0, (change?.added || 0) - addedHere.length);
+  const sameHere = new Set();
+  const beforeUrls = new Set(allBookmarks.filter(item => !addedIds.has(item.id)).map(item => normalizeUrl(item.url)).filter(Boolean));
+  for (const item of addedHere) {
+    const url = normalizeUrl(item.url);
+    if (url && beforeUrls.has(url)) sameHere.add(url);
+  }
+  const groups = findDuplicateGroups(scopedBookmarks);
+  const groupCount = groups.exact.length + groups.possible.length;
+  const withCheck = addedHere.filter(item => readableHealthCheck(checks[item.id])).length;
+  const withoutCheck = addedHere.length - withCheck;
+  return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck };
+}
 function bookmarkImportCopy(change, marked) {
   const currentTotal = allBookmarks.length;
   const libraryCount = (count) => language === 'zh' ? `${count} 条` : englishCount(count, 'bookmark');
@@ -922,9 +939,19 @@ function bookmarkImportCopy(change, marked) {
   const notes = language === 'zh'
     ? '新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。'
     : 'A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them.';
+  const scope = importScopeFacts(change);
+  const scopeName = libraryScopeName();
+  const sameLibrary = change.sameAddress || 0;
+  const scopeLine = language === 'zh'
+    ? (scope.addedHere
+      ? `当前范围「${scopeName}」里有这次新增的 ${scope.addedHere} 条。上面写的 ${sameLibrary} 个重复网址是整个书签库；这个范围里原来就有的是 ${scope.sameHere} 个。${scope.sameHere ? '这些会进重复组。' : '这个范围里没有和原来完全相同的网址。'}${scope.groupCount ? `重复组现在是 ${scope.groupCount} 组。只差跟踪参数的也会进重复组，即使上面写成没有重复网址。` : '重复组现在是 0 组。'}链接检查会算上这 ${scope.addedHere} 条。${scope.withCheck ? `已有结果 ${scope.withCheck} 条，再检查时不会重新打开。` : ''}${scope.withoutCheck ? `还没有结果 ${scope.withoutCheck} 条，不会算进已列出的结果。` : ''}`
+      : `当前范围「${scopeName}」里没有这次新增的书签。${scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}这里的链接检查和重复组都不算它们。`)
+    : (scope.addedHere
+      ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts these ${scope.addedHere}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}`
+      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'one')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}Link check and duplicate groups here do not count them.`);
   return language === 'zh'
-    ? `导入结束。新增 ${change.added} 条，${still}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}`
-    : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review}`;
+    ? `导入结束。新增 ${change.added} 条，${still}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
+    : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
 }
 function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
   const previous = beforeBookmarks || [];
@@ -1896,6 +1923,11 @@ function renderDuplicates() {
   duplicateSelected = new Set([...duplicateSelected].filter(key => visibleKeys.has(key)));
   for (const key of [...duplicateKeep.keys()]) if (!visibleKeys.has(key)) duplicateKeep.delete(key);
   container.append(el('div','small', t('duplicateGroupCount', { shown: shownCount, total: language === 'zh' ? total : englishCount(total, 'group') })));
+  if (importNotice) {
+    const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
+    importLine.id = 'duplicate-import-notice';
+    container.append(importLine);
+  }
   container.append(el('div','bookmark-description duplicates-how', t('duplicatesHow')));
   container.append(el('div','bookmark-description', t('duplicateOneAtATime')));
   if (total > shownCount) container.append(el('div','small', t('duplicateMore', { rest: language === 'zh' ? (total - shownCount) : englishCount(total - shownCount, 'more group') })));
@@ -1953,7 +1985,7 @@ function renderDuplicates() {
     card.append(actions);
     container.append(card);
   });
-  if (!shownCount) empty(container,language === 'zh' ? '这个范围里没有重复书签。' : 'No duplicates in this view.');
+  if (!shownCount) container.append(el('div','empty',language === 'zh' ? '这个范围里没有重复书签。' : 'No duplicates in this view.'));
   if (total > shownCount) {
     const button = el('button','load-more', `${t('loadMore')} (${shownCount} / ${total})`);
     button.addEventListener('click', () => { duplicateLimit += 100; renderDuplicates(); });
@@ -2144,6 +2176,11 @@ function renderHealth() {
   container.replaceChildren();
   const scopeName = libraryScopeName();
   container.append(el('div','small', language === 'zh' ? `这些结果属于「${scopeName}」。换范围会清掉上面的结束行，已保存的检查还在。` : `These results are for “${scopeName}”. Changing the folder clears the finish line above. Saved checks stay.`));
+  if (importNotice) {
+    const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
+    importLine.id = 'health-import-notice';
+    container.append(importLine);
+  }
   container.append(el('div','small', t('healthKept')));
   const resume = healthResumeLine(summary.notChecked, language);
   if (resume && !controller) {
@@ -2176,6 +2213,8 @@ function renderHealth() {
     filters.append(button);
   }
   container.append(filters);
+  const addedIds = new Set(importNotice?.addedIds || []);
+  items.sort((a, b) => Number(addedIds.has(b.id)) - Number(addedIds.has(a.id)));
   const healthListed = Math.min(items.length, HEALTH_LIST_LIMIT);
   const healthTotal = language === 'zh' ? items.length : englishCount(items.length, 'result');
   const countLine = el('div','small', t('healthCountLine', { shown: healthListed, total: healthTotal }));
@@ -2185,7 +2224,7 @@ function renderHealth() {
     container.append(el('div','empty', language === 'zh' ? '这个筛选下没有结果。点「全部结果」可以看到这次留下的检查。' : 'Nothing matches this filter. Choose “All results” to see the checks that stayed.'));
     return;
   }
-  if (items.length > HEALTH_LIST_LIMIT) container.append(el('div','small',language === 'zh' ? `只列出前 ${HEALTH_LIST_LIMIT} 条。上面的「这个筛选」是全部 ${items.length} 条，不是已经画出来的条数。换个筛选，或把上方范围改到更小的文件夹，可以看到其余的。` : `Only the first ${HEALTH_LIST_LIMIT} are listed. “In this filter” above is all ${englishCount(items.length, 'result')}, not the rows drawn here. Change the filter, or pick a smaller folder above, to see the rest.`));
+  if (items.length > HEALTH_LIST_LIMIT) container.append(el('div','small',language === 'zh' ? `只列出前 ${HEALTH_LIST_LIMIT} 条。刚导入且已有结果的排在前面。上面的「这个筛选」是全部 ${items.length} 条，不是已经画出来的条数。换个筛选，或把上方范围改到更小的文件夹，可以看到其余的。` : `Only the first ${HEALTH_LIST_LIMIT} are listed. A just-imported bookmark with a result is listed first. “In this filter” above is all ${englishCount(items.length, 'result')}, not the rows drawn here. Change the filter, or pick a smaller folder above, to see the rest.`));
   const flaggedCount = items.filter(item=>isMarkedForRecheck(checks[item.id])).length;
   if (flaggedCount) container.append(el('div','small',`${flaggedCount} ${t('recheckCount')}`));
   for (const bookmark of items.slice(0, HEALTH_LIST_LIMIT)) {
@@ -2777,6 +2816,14 @@ async function undoRemoval(entry, button) {
       recentActivityId = entry.id;
       toast(t('restored'));
       await refresh();
+      const node = $('#check-progress');
+      if (node && !controller) {
+        const summary = summarizeHealthResults(scopedBookmarks, checks);
+        node.dataset.healthHold = '1';
+        node.textContent = language === 'zh'
+          ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。`
+          : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again.`;
+      }
     });
   } catch (error) {
     button.disabled = false;
@@ -3660,6 +3707,32 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
 function healthCheckPreviewCount() {
   return healthRunPlan(scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length).planned;
 }
+function healthConfirmCopy() {
+  const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length;
+  const plan = healthRunPlan(eligible);
+  const limitNote = plan.beyondLimit
+    ? (language === 'zh'
+      ? `符合条件的有 ${eligible} 条。这次只检查前 ${plan.planned} 条，其余 ${plan.beyondLimit} 条不打开。`
+      : `${eligible} are eligible. This pass checks the first ${plan.planned}. The other ${plan.beyondLimit} are not opened.`)
+    : '';
+  const imported = importNotice ? importScopeFacts(importNotice.change) : null;
+  const alreadyChecked = scopedBookmarks.filter(item => !hasRule(item, 'noCheck') && readableHealthCheck(checks[item.id]) && checks[item.id].status !== 'not-checked').length;
+  const willOpen = Math.max(0, plan.planned - alreadyChecked);
+  const importNote = imported
+    ? (language === 'zh'
+      ? (imported.addedHere
+        ? `这 ${plan.planned} 条里，刚才导入且还没有结果的有 ${imported.withoutCheck} 条。这次会打开 ${willOpen} 条。已有结果的 ${alreadyChecked} 条这次不打开。`
+        : '刚才导入的书签不在这个范围里，这次数不包含它们。')
+      : (imported.addedHere
+        ? `Of these ${plan.planned}, ${imported.withoutCheck} ${imported.withoutCheck === 1 ? 'was' : 'were'} added by the import and ${imported.withoutCheck === 1 ? 'has' : 'have'} no result yet. This pass opens ${willOpen}. ${alreadyChecked} already ${alreadyChecked === 1 ? 'has' : 'have'} a result and ${alreadyChecked === 1 ? 'is' : 'are'} not opened again.`
+        : 'The bookmarks added by that import are not in this scope, so this count leaves them out.'))
+    : '';
+  return `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
+
+${limitNote}` : ''}${importNote ? `
+
+${importNote}` : ''}`;
+}
 function confirmHealthCheck() {
   const existing = $('#health-confirm');
   if (existing) existing.remove();
@@ -3669,20 +3742,11 @@ function confirmHealthCheck() {
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'health-confirm-title');
   const card = el('div', 'confirm-card', '');
-  const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length;
-  const plan = healthRunPlan(eligible);
-  const limitNote = plan.beyondLimit
-    ? (language === 'zh'
-      ? `符合条件的有 ${eligible} 条。这次只检查前 ${plan.planned} 条，其余 ${plan.beyondLimit} 条不打开。`
-      : `${eligible} are eligible. This pass checks the first ${plan.planned}. The other ${plan.beyondLimit} are not opened.`)
-    : '';
   const healthTitle = el('h2', 'confirm-title', t('healthTitle'));
   healthTitle.id = 'health-confirm-title';
   healthTitle.dataset.i18n = 'healthTitle';
   card.append(healthTitle);
-  card.append(el('p', '', `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
-
-${limitNote}` : ''}`));
+  card.append(el('p', '', healthConfirmCopy()));
   const actions = el('div', 'button-row', '');
   const cancel = el('button', 'button subtle', t('notNow'));
   cancel.dataset.i18n = 'notNow';
@@ -3729,6 +3793,12 @@ async function checkLinks() {
     return toast(`${t('grantError')}${detail}`);
   }
   if (controller) return toast(t('healthAlreadyRunning'));
+  if (bookmarkImportRefresh) {
+    clearTimeout(refreshTimer);
+    const report = bookmarkImportRefresh;
+    bookmarkImportRefresh = false;
+    await refresh({ reportImport: report });
+  }
   const progressNode = $('#check-progress');
   if (progressNode) delete progressNode.dataset.healthHold;
   const latest = await chrome.storage.local.get({protectionRules:{}}); protectionRules = latest.protectionRules;
@@ -3767,6 +3837,11 @@ async function checkLinks() {
       return;
     }
     if (run.signal.aborted) return;
+    if (readableHealthCheck(checks[bookmark.id]) && checks[bookmark.id].status !== 'not-checked') {
+      counts = tallyHealthCheck(counts, 'skipped');
+      paintProgress();
+      return;
+    }
     inFlight += 1;
     openIds.add(bookmark.id);
     paintProgress();
@@ -3806,6 +3881,7 @@ async function checkLinks() {
   await chrome.storage.local.set({ checks });
   if (controller === run) controller = null;
   $('#check-links').disabled = false; $('#stop-check').disabled = true; $('#check-progress').textContent = progressLine(stopped); renderHealth();
+  if (bookmarkImportRefresh) scheduleBookmarkRefresh(false);
 }
 async function retryHealthCheck(bookmark, button) {
   if (controller || healthRetryActive || !bookmark) return;
@@ -3870,10 +3946,16 @@ async function removeCheckedBookmark(bookmark, button) {
       recentActivityId = entry.id;
       toast(t('healthRemoved'));
       const node = $('#check-progress');
-      if (node && !controller) node.dataset.healthHold = '1';
-      if (node && !controller) node.textContent = language === 'zh'
-        ? '这一条已删除。这次检查没有删除它，是你确认后删的。重复书签按现在还在的条数重画。'
-        : 'This one is removed. This check did not remove it. You confirmed the removal. Duplicate groups are redrawn from what is still here.';
+      if (node && !controller) {
+        node.dataset.healthHold = '1';
+        const left = scopedBookmarks.filter(item => item.id !== bookmark.id);
+        const summary = summarizeHealthResults(left, checks);
+        const groups = findDuplicateGroups(left);
+        const groupCount = groups.exact.length + groups.possible.length;
+        node.textContent = language === 'zh'
+          ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left.length} 条。已保存的检查结果 ${summary.total} 条。重复组现在 ${groupCount} 组。`
+          : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left.length}. Saved checks: ${summary.total}. Duplicate groups: ${groupCount}.`;
+      }
       await refresh();
       await noteIndexAfterChange('remove', removed ? 1 : 0, '#health-list');
     });
@@ -4755,7 +4837,7 @@ function onBookmarkImportEnded() {
 let bookmarkImportRefresh = false;
 function pageBusyForRefresh() {
   if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
-  return Boolean($('#action-confirm') || operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen());
+  return Boolean($('#action-confirm') || operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen() || $('#health-confirm'));
 }
 async function followStoredView() {
   const kept = await chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, searchEngines: ['google', 'bing'] });
@@ -4781,7 +4863,7 @@ function scheduleBookmarkRefresh(reportImport = false) {
   refreshTimer = setTimeout(()=>{
     if (pageBusyForRefresh()) {
       followStoredView().catch(()=>{});
-      return scheduleBookmarkRefresh(false);
+      return scheduleBookmarkRefresh(bookmarkImportRefresh);
     }
     const report = bookmarkImportRefresh;
     bookmarkImportRefresh = false;

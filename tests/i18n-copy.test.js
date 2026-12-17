@@ -369,7 +369,10 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.match(strings.zh.healthKept, /这次检查没有删除书签/);
   assert.match(strings.en.healthKept, /This check did not delete a bookmark/);
   assert.match(app, /rewriteHealthHold/);
-  assert.match(app, /Duplicate groups are redrawn/);
+  assert.match(app, /This scope now has/);
+  assert.match(app, /Saved checks:/);
+  assert.match(app, /Duplicate groups:/);
+  assert.match(app, /已恢复这一条/);
   assert.match(strings.en.healthAlreadyRunning, /did not start another/);
   assert.match(strings.zh.healthAlreadyRunning, /没有再开一轮/);
   assert.equal(strings.en.healthRetry, 'Try this one again');

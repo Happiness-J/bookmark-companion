@@ -7612,3 +7612,121 @@ test('a large batch names the limit, lists the total, and undoes without redrawi
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an import enters link check and a confirmed removal can be restored', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: '1', index: 0, dateAdded: 1 },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.includes('pair.example')) return new Response('', { status: 404, headers: { 'content-type': 'text/plain' } });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        return new Response('', { status: 404 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'));
+    await page.locator('[data-view="library"]').click();
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push(
+        { id: 'twin', title: 'Twin page', url: 'https://pair.example/kept#imported', parentId: '1', index: 1, dateAdded: Date.now() },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: '1', index: 2, dateAdded: Date.now() },
+      );
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#health-import-notice').waitFor();
+    const healthNotice = await page.locator('#health-import-notice').innerText();
+    assert.match(healthNotice, /2 added/);
+    assert.match(healthNotice, /The library now has 3/);
+    assert.match(healthNotice, /1 address already existed/);
+    assert.match(healthNotice, /includes 2 bookmarks added just now/);
+    assert.match(healthNotice, /1 address already existed\. Those appear in duplicate groups/);
+    assert.match(healthNotice, /Link check counts these 2/);
+    assert.match(healthNotice, /2 have no result yet/);
+    assert.match(healthNotice, /Duplicate groups here: 1/);
+    assert.match(await page.locator('#health-list').innerText(), /Listed 1 of 1 result/);
+    await page.locator('#check-links').click();
+    const confirm = await page.locator('#health-confirm').innerText();
+    assert.match(confirm, /look at 3 bookmarks/);
+    assert.match(confirm, /2 were added by the import and have no result yet/);
+    assert.match(confirm, /This pass opens 2/);
+    assert.match(confirm, /1 already has a result and is not opened again/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#health-list .bookmark-title')].some(node => node.textContent === 'Fresh page'));
+    const opened = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('pair.example')).map(item => item.url));
+    assert.equal(opened.filter(url => url.includes('/kept')).length, 2);
+    assert.equal(opened.filter(url => url.includes('/fresh')).length, 1);
+    assert.match(await page.locator('#health-list').innerText(), /Listed 3 of 3 results/);
+    const fresh = page.locator('#health-list .bookmark-row', { hasText: 'Fresh page' });
+    await fresh.getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('This scope now has 2'));
+    assert.match(await page.locator('#check-progress').innerText(), /Saved checks: 2/);
+    assert.match(await page.locator('#check-progress').innerText(), /Duplicate groups: 1/);
+    assert.match(await page.locator('#health-import-notice').innerText(), /includes 1 bookmark added just now/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('#duplicate-import-notice').waitFor();
+    const dup = await page.locator('#duplicates-list').innerText();
+    assert.match(dup, /Exact duplicate · 2/);
+    assert.match(dup, /Kept page/);
+    assert.match(dup, /Twin page/);
+    assert.match(dup, /Duplicate groups here: 1/);
+    await page.locator('[data-view="activity"]').click();
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    await page.locator('[data-view="health"]').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Restored this one'));
+    assert.match(await page.locator('#check-progress').innerText(), /This scope now has 3/);
+    assert.match(await page.locator('#check-progress').innerText(), /Saved checks: 2/);
+    assert.match(await page.locator('#check-progress').innerText(), /no new check yet/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#health-import-notice')?.textContent || '').includes('导入结束'));
+    const zh = await page.locator('#health-import-notice').innerText();
+    assert.match(zh, /新增 2 条/);
+    assert.match(zh, /现在一共 3 条/);
+    assert.match(zh, /链接检查会算上这 1 条/);
+    assert.match(zh, /已有结果 1 条，再检查时不会重新打开/);
+    assert.match(zh, /重复组现在是 1 组/);
+    assert.match(zh, /这个范围里原来就有的是 1 个/);
+    assert.match(await page.locator('#check-progress').innerText(), /已恢复这一条/);
+    assert.match(await page.locator('#check-progress').innerText(), /现在有 3 条/);
+    assert.equal(errors.filter(item => !/Failed to load resource/.test(item)).length, 0);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
