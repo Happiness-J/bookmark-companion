@@ -8730,3 +8730,99 @@ test('clearing data leaves the index empty, and a rebuild counts what is left to
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('keyboard select, invert and the batch confirm stay in one focus loop', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'shelf',title:'Shelf',parentId:'1',children:[
+      {id:'kept',title:'Kept page',url:'https://pair.example/kept',parentId:'shelf',index:0},
+      {id:'held',title:'Held page',url:'https://pair.example/held',parentId:'shelf',index:1},
+      {id:'side',title:'Side page',url:'https://pair.example/side',parentId:'shelf',index:2}
+    ]},
+    {id:'drawer',title:'Drawer',parentId:'1',children:[
+      {id:'plain',title:'Plain page',url:'https://pair.example/plain',parentId:'drawer',index:0}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list input[type="checkbox"]').length === 1);
+    const status = page.locator('#suggestion-selection');
+    assert.equal(await status.getAttribute('role'), 'status');
+    assert.equal(await status.getAttribute('aria-live'), 'polite');
+    await page.locator('#select-suggestions').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '') === '1 of 1 selected in this filter · 1 listed');
+    const firstBox = page.locator('#organize-list input[type="checkbox"]').first();
+    assert.equal(await firstBox.evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('#organize-list input[type="checkbox"]')].every(box => box.checked)), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#organize-list .bookmark-row').first().getByRole('button', { name: 'Move here' }).evaluate(node => document.activeElement === node), true);
+    await page.locator('#invert-suggestions').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '') === '0 of 1 selected in this filter · 1 listed');
+    assert.equal(await firstBox.evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('#organize-list input[type="checkbox"]')].every(box => !box.checked)), true);
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '') === '1 of 1 selected in this filter · 1 listed');
+    await page.locator('#apply-suggestions').focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Move 1 bookmark/);
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => document.getElementById('action-confirm').contains(document.activeElement)), true);
+    await page.evaluate(() => document.querySelector('#language-toggle').focus());
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('移动'));
+    assert.match(await status.textContent(), /已选 1 \/ 这个筛选共 1 条建议/);
+    assert.match(await status.textContent(), /已列出 1/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#apply-suggestions').evaluate(node => document.activeElement === node), true);
+    const parents = await page.evaluate(() => {
+      const found = {};
+      (function walk(node){ if (node.url) found[node.id] = node.parentId; for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found;
+    });
+    assert.equal(parents.plain, 'drawer');
+    assert.equal(parents.kept, 'shelf');
+    await page.locator('#clear-suggestions').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').startsWith('已选 0'));
+    assert.equal(await firstBox.evaluate(node => document.activeElement === node && node.checked === false), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

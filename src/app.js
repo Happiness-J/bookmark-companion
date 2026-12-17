@@ -393,6 +393,13 @@ function restoreEditorDrafts(drafts) {
     if (draft.focused) field.focus();
   }
 }
+function selectionFocusTarget() {
+  const active = document.activeElement;
+  if (!active || active.tagName !== 'BUTTON') return null;
+  const id = active.id || '';
+  if (!['select-suggestions', 'select-shown-suggestions', 'invert-suggestions', 'clear-suggestions', 'apply-suggestions'].includes(id)) return null;
+  return id;
+}
 function confirmFocusTarget() {
   const dialog = document.querySelector('.confirm-dialog');
   const active = document.activeElement;
@@ -438,6 +445,7 @@ function restoreConfirmReturn(target) {
 }
 async function translate() {
   const drafts = editorDrafts();
+  const selectionFocus = selectionFocusTarget();
   const confirmFocus = confirmFocusTarget();
   const confirmTarget = confirmReturnTarget();
   const progress = $('#check-progress');
@@ -446,6 +454,7 @@ async function translate() {
   const libraryList = $('#library-list');
   if (libraryList && $('#search-input')?.value.trim()) libraryList.setAttribute('aria-label', language === 'zh' ? '搜索结果' : 'Search results');
   document.querySelectorAll('[data-note-editor] textarea').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '笔记' : 'Note'));
+  document.querySelectorAll('#organize-list input[type="checkbox"], #inbox-list input[type="checkbox"]').forEach(box => box.setAttribute('aria-label', language === 'zh' ? '选择此建议' : 'Select suggestion'));
   document.querySelectorAll('[data-tag-editor] input').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '标签' : 'Tags'));
   document.querySelectorAll('[data-i18n]').forEach(node => { if (!node.dataset.i18n) return; const text = t(node.dataset.i18n); if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text); else node.textContent = text; });
   syncBookmarkDenial();
@@ -485,6 +494,13 @@ async function translate() {
   restoreEditorDrafts(drafts);
   restoreConfirmReturn(confirmTarget);
   restoreConfirmFocus(confirmFocus);
+  if (selectionFocus) document.getElementById(selectionFocus)?.focus();
+  const selectionNode = $('#suggestion-selection');
+  if (selectionNode && view === 'organize' && hasBookmarkPermission) {
+    const listed = document.querySelectorAll('#organize-list .bookmark-row').length;
+    const total = suggestions().length;
+    selectionNode.textContent = suggestionSelectionCopy(total, listed);
+  }
   if (progress && progressHold) {
     progress.dataset.healthHold = '1';
     progress.textContent = rewriteHealthHold(progressHold);
@@ -1871,15 +1887,18 @@ function countPhrase(count, singular, plural = `${singular}s`) {
   if (language === 'zh') return `${number} 条`;
   return englishCount(number, singular, plural);
 }
-function updateSuggestionSelectionCount(total, listed) {
-  const node = $('#suggestion-selection');
-  if (!node) return;
+function suggestionSelectionCopy(total, listed) {
   const matched = Number.isInteger(total) ? total : 0;
   const visible = Number.isInteger(listed) ? listed : matched;
   const selected = batchSelection.size;
   const pageSelected = [...document.querySelectorAll('#organize-list input[type="checkbox"]')].filter(box => box.checked).length;
   const key = pageSelected === Math.min(selected, visible) ? 'suggestionSelection' : 'suggestionSelectionPage';
-  node.textContent = t(key, { selected, total: matched, listed: visible, pageSelected });
+  return t(key, { selected, total: matched, listed: visible, pageSelected });
+}
+function updateSuggestionSelectionCount(total, listed) {
+  const node = $('#suggestion-selection');
+  if (!node) return;
+  node.textContent = suggestionSelectionCopy(total, listed);
 }
 function batchSkipReason(detail) {
   if (detail.status === 'not-started') return t('batchReasonStopped');
@@ -3906,17 +3925,16 @@ function trapConfirmFocus(dialog) {
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     const active = document.activeElement;
+    const inside = dialog.contains(active);
+    const index = focusable.indexOf(active);
+    event.preventDefault();
     if (event.shiftKey) {
-      if (active === first || !dialog.contains(active)) {
-        event.preventDefault();
-        last.focus();
-      }
+      if (!inside || index <= 0) last.focus();
+      else focusable[index - 1].focus();
       return;
     }
-    if (active === last || !dialog.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
+    if (!inside || index < 0 || index >= focusable.length - 1) first.focus();
+    else focusable[index + 1].focus();
   });
 }
 function holdConfirmFocus(dialog) {
@@ -4604,10 +4622,17 @@ $('#clear-data').addEventListener('click',async()=>{
         : 'Nothing was cleared. Notes, activity and the search-by-meaning index are still here. Bookmarks were not changed.'));
   } finally { localDataClear = false; }
 });
-$('#select-suggestions').addEventListener('click',()=>{ batchSelection = new Set(suggestions().map(item=>item.bookmark.id)); renderOrganize(); });
+function focusAfterSelection(button) {
+  const row = document.querySelector('#organize-list .bookmark-row');
+  const box = row?.querySelector('input[type="checkbox"]');
+  if (box) box.focus();
+  else button?.focus();
+}
+$('#select-suggestions').addEventListener('click',()=>{ batchSelection = new Set(suggestions().map(item=>item.bookmark.id)); renderOrganize(); focusAfterSelection($('#select-suggestions')); });
 $('#select-shown-suggestions').addEventListener('click',()=>{
   for (const box of document.querySelectorAll('#organize-list input[type="checkbox"]')) batchSelection.add(box.closest('[data-bookmark-id]')?.dataset.bookmarkId);
   renderOrganize();
+  focusAfterSelection($('#select-shown-suggestions'));
 });
 $('#invert-suggestions').addEventListener('click',()=>{
   const next = new Set(batchSelection);
@@ -4617,8 +4642,9 @@ $('#invert-suggestions').addEventListener('click',()=>{
   }
   batchSelection = next;
   renderOrganize();
+  focusAfterSelection($('#invert-suggestions'));
 });
-$('#clear-suggestions').addEventListener('click',()=>{ batchSelection.clear(); renderOrganize(); });
+$('#clear-suggestions').addEventListener('click',()=>{ batchSelection.clear(); renderOrganize(); focusAfterSelection($('#clear-suggestions')); });
 $('#select-inbox').addEventListener('click',()=>selectInboxSuggestions());
 $('#apply-inbox').addEventListener('click',()=>applyInboxSuggestions());
 $('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions());

@@ -256,6 +256,9 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.suggestionSelectionPage.includes('on this page'), true);
   assert.equal(strings.zh.suggestionSelectionPage.includes('这一页已选'), true);
   assert.equal(html.includes('id="invert-suggestions"'), true);
+  assert.equal(html.includes('id="suggestion-selection" role="status" aria-live="polite"'), true);
+  assert.equal(app.includes('function suggestionSelectionCopy'), true);
+  assert.equal(app.includes('focusAfterSelection'), true);
   assert.equal(html.includes('id="select-shown-suggestions"'), true);
   assert.equal(app.includes('batchMoveResult'), true);
   assert.equal(app.includes("countPhrase(moves.length, 'bookmark')"), true);
