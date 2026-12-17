@@ -298,28 +298,35 @@ export function filterHealthResults(bookmarks, checks, filter = 'all') {
 }
 
 /** One progress sentence. `stopped` true/false is the ending line; omitted is mid-run. */
+function englishHealthCount(count, singular) {
+  const number = Math.max(0, Number(count) || 0);
+  return `${number} ${number === 1 ? singular : `${singular}s`}`;
+}
 export function healthOutcomeSentence(looked = 0, skipped = 0, failed = 0, language = 'en', broken = 0) {
   const zh = language === 'zh';
   const handled = looked + skipped + failed;
   const dead = Math.max(0, Number(broken) || 0);
+  const lookedAt = englishHealthCount(looked, 'bookmark');
+  const skippedCount = englishHealthCount(skipped, 'bookmark');
+  const failedCount = englishHealthCount(failed, 'bookmark');
   if (handled && looked === handled && dead === 0) {
     return zh
       ? `看过 ${looked} 条，都有回应，没有跳过，也没有检查失败`
-      : `Looked at ${looked}, and every one answered, with none skipped or left unchecked`;
+      : `Looked at ${lookedAt}, and ${looked === 1 ? 'it answered' : 'every one answered'}, with none skipped or left unchecked`;
   }
   if (handled && looked === handled && dead === looked && skipped === 0 && failed === 0) {
     return zh
       ? `看过 ${looked} 条，都没有打开，没有跳过，也没有还没查完的`
-      : `Looked at ${looked}, and none of them opened, with none skipped or left unchecked`;
+      : `Looked at ${lookedAt}, and ${looked === 1 ? 'it did not open' : 'none of them opened'}, with none skipped or left unchecked`;
   }
   if (handled && failed === handled) {
     return zh
       ? `没能检查 ${failed} 条，这次一条都没有查完`
-      : `Could not check ${failed}, and none of them finished`;
+      : `Could not check ${failedCount}, and ${failed === 1 ? 'it did not finish' : 'none of them finished'}`;
   }
   return zh
     ? `看过 ${looked} 条，跳过 ${skipped} 条，没能检查 ${failed} 条`
-    : `Looked at ${looked}, skipped ${skipped}, could not check ${failed}`;
+    : `Looked at ${lookedAt}, skipped ${skippedCount}, could not check ${failedCount}`;
 }
 
 export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, broken = 0, inFlight = 0, notChecked = 0, beyondLimit = 0, stopped } = {}) {
@@ -328,13 +335,13 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
   if (stopped === true) {
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
-      : (notChecked ? `${notChecked} were not checked this time. Finished results stay.` : 'Finished results stay.');
+      : (notChecked ? `${englishHealthCount(notChecked, 'bookmark')} ${notChecked === 1 ? 'was' : 'were'} not checked this time. Finished results stay.` : 'Finished results stay.');
     const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
     return zh ? `检查已停下。${counts}。${waiting}${again}` : `Check stopped. ${counts}. ${waiting} ${again}`;
   }
   if (stopped === false) {
     const rest = beyondLimit
-      ? (zh ? `还有 ${beyondLimit} 条这次没排上，没有发出检查。` : `${beyondLimit} were not queued this time, so they were not opened. `)
+      ? (zh ? `还有 ${beyondLimit} 条这次没排上，没有发出检查。` : `${englishHealthCount(beyondLimit, 'bookmark')} ${beyondLimit === 1 ? 'was' : 'were'} not queued this time, so ${beyondLimit === 1 ? 'it was' : 'they were'} not opened. `)
       : '';
     const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
     return zh ? `检查结束。${counts}。${rest}${again}` : `Check finished. ${counts}. ${rest}${again}`;

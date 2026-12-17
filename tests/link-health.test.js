@@ -460,6 +460,14 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.match(healthProgressLine({ language: 'en', looked: 500, skipped: 0, failed: 0, beyondLimit: 40, stopped: false }), /not queued/);
   assert.match(healthOutcomeSentence(12, 0, 0, 'zh'), /都有回应/);
   assert.match(healthOutcomeSentence(12, 0, 0, 'en'), /every one answered/);
+  assert.match(healthOutcomeSentence(1, 0, 0, 'en'), /Looked at 1 bookmark, and it answered/);
+  assert.equal(/1 bookmarks/.test(healthOutcomeSentence(1, 0, 0, 'en')), false);
+  assert.match(healthOutcomeSentence(1, 0, 0, 'en', 1), /1 bookmark, and it did not open/);
+  assert.match(healthOutcomeSentence(0, 0, 1, 'en'), /Could not check 1 bookmark, and it did not finish/);
+  assert.match(healthOutcomeSentence(1, 1, 0, 'en'), /Looked at 1 bookmark, skipped 1 bookmark/);
+  assert.match(healthProgressLine({ language: 'en', looked: 1, skipped: 0, failed: 0, notChecked: 1, stopped: true }), /1 bookmark was not checked this time/);
+  assert.match(healthProgressLine({ language: 'en', looked: 1, skipped: 0, failed: 0, beyondLimit: 1, stopped: false }), /1 bookmark was not queued this time/);
+
   assert.match(healthOutcomeSentence(12, 0, 0, 'zh', 12), /都没有打开/);
   assert.match(healthOutcomeSentence(12, 0, 0, 'en', 12), /none of them opened/);
   assert.match(healthOutcomeSentence(0, 0, 4, 'zh'), /一条都没有查完/);
