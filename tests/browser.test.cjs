@@ -3756,14 +3756,23 @@ test('damaged storage degrades in place and a large library counts what is liste
     const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Samples', parentId: '0', children }] }];
     await context.addInitScript(chromeMock, tree);
     await context.addInitScript(() => {
-      window.testData.metadata = 'not-notes';
-      window.testData.protectionRules = ['not-rules'];
-      window.testData.profiles = { id: 'wrong-shape' };
-      window.testData.localModelPresets = { id: 'wrong-preset' };
-      window.testData.reviewTemplates = 'not-a-list';
+      window.testData.metadata = {
+        'bulk-0': { note: 'pond note', summary: 12, tags: ['maple', 4], extraField: 'leave-me' },
+        'bulk-1': 'not-an-entry',
+      };
+      window.testData.protectionRules = { '1': { protect: 'yes', noCloud: true, spare: true }, '9': { spare: true } };
+      window.testData.profiles = [
+        { id: 'ok-setup', name: 'Plain setup', baseUrl: 'https://ai.example/v1', model: 'model-one', spare: 'leave-me' },
+        { id: 'keyed', name: 'Keyed setup', baseUrl: 'https://ai.example/v1', model: 'model-one', apiKey: 'secret-value' },
+        { name: 'Missing id' },
+      ];
+      window.testData.localModelPresets = [{ id: 'local-one', name: 'Local one', endpoint: 'http://127.0.0.1:9/v1', model: 'local-model' }, { id: 'broken-preset' }];
+      window.testData.reviewTemplates = [{ id: 'saved-view', name: 'Saved view', scope: 'all', filters: { new: true } }, 'not-a-view'];
+      window.testData.newBookmarksSince = 'yesterday';
+      window.testData.semanticProgress = 'not-progress';
       window.testData.semanticIndex = { vectors: 'too-big' };
       window.testData.history = [null, 'broken-row', { title: 'No place' }, { id: 'moved', bookmarkId: 'kept', url: 'https://example.com/kept', title: 'Kept sample', fromId: '1', toId: '1', fromPath: 'Samples', toPath: 'Samples', at: 1, state: 'applied' }];
-      window.testData.checks = { kept: 'not-a-check', 'bulk-0': { status: 'online', httpStatus: 200 } };
+      window.testData.checks = { kept: 'not-a-check', 'bulk-0': { status: 'online', httpStatus: 200, checkedAt: 'yesterday' } };
       window.testData.analysisJob = { bookmarks: 'not-a-list' };
       window.testData.language = 'nope';
       window.testData.librarySort = 'nope';
@@ -3783,8 +3792,20 @@ test('damaged storage degrades in place and a large library counts what is liste
       throw new Error(`library:${await page.locator('#library-count').textContent()} rows:${await page.locator('#library-list .bookmark-row').count()} errors:${errors.join('|')} body:${(await page.locator('#library-list').innerText()).slice(0, 180)}`);
     }
     const library = await page.locator('#library-count').textContent();
-    assert.match(library, /已列出 50 \/ 匹配 521/);
+    assert.match(library, /范围「全部书签」：已列出 50 \/ 匹配 521/);
     assert.match(library, /显示 521 \/ 共 521/);
+    assert.match(library, /2 条笔记有字段读不全/);
+    assert.match(library, /2 条目录规则读不全/);
+    assert.match(library, /1 条已保存配置读不全/);
+    assert.match(library, /带着密钥/);
+    assert.match(library, /1 条本地预设读不全/);
+    assert.match(library, /1 条待处理视图读不全/);
+    assert.match(library, /授权起点读不全/);
+    assert.match(library, /索引进度读不全/);
+    assert.match(await page.locator('#library-list').innerText(), /pond note/);
+    assert.match(await page.locator('#library-list').innerText(), /不发送给 AI/);
+    assert.match(await page.locator('#library-list').innerText(), /maple/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('secret-value'), false);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
     await page.locator('#search-input').fill('Bulk sample 500');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 1 / 共 521'));
@@ -3794,6 +3815,7 @@ test('damaged storage degrades in place and a large library counts what is liste
     const health = await page.locator('#health-list').innerText();
     assert.match(health, /1 条检查记录读不全/);
     assert.match(health, /已列出 1 \/ 这个筛选 1 条/);
+    assert.match(health, /检查时间读不全/);
     assert.match(health, /可达/);
     assert.equal((await page.locator('#health-list .bookmark-row').innerText()).includes('待复查'), false);
     await page.locator('[data-view="activity"]').click();
@@ -3806,6 +3828,9 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('[data-view="settings"]').click();
     await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    assert.match(await page.locator('#profile-select').innerText(), /Plain setup/);
+    assert.equal((await page.locator('#profile-select').innerText()).includes('Keyed setup'), false);
+    assert.match(await page.locator('[data-storage-notice="1"]').innerText(), /带着密钥/);
     const analysis = await page.locator('#analysis-progress').textContent();
     assert.match(analysis, /读不全/);
     assert.match(analysis, /没有移动/);
@@ -3831,16 +3856,18 @@ test('damaged storage degrades in place and a large library counts what is liste
     } catch (error) {
       throw new Error(`toast:${await page.locator('#toast').textContent()} hidden:${await page.locator('#toast').isHidden()} errors:${errors.join('|')}`);
     }
-    assert.match(await page.locator('#toast').textContent(), /没有写上/);
+    assert.match(await page.locator('#toast').textContent(), /本地预设这次没有写上/);
     assert.match(await page.locator('#toast').textContent(), /书签没有改动/);
     await page.evaluate(() => { window.chrome.storage.local.set = window.originalStorageSet; });
-    await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Your bookmarks, rediscovered.');
     await page.locator('[data-view="library"]').click();
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 521'), null, { timeout: 8000 });
     const englishLibrary = await page.locator('#library-count').textContent();
-    assert.match(englishLibrary, /Listed 50 of 521/);
+    assert.match(englishLibrary, /In “All bookmarks”: listed 50 of 521/);
     assert.match(englishLibrary, /Showing 521 of 521/);
+    assert.match(englishLibrary, /2 saved notes had a field/);
+    assert.match(englishLibrary, /included a key/);
+    assert.equal(englishLibrary.includes('secret-value'), false);
     await page.locator('[data-view="health"]').click();
     const englishHealth = await page.locator('#health-list').innerText();
     assert.match(englishHealth, /1 saved checks could not be read/);
@@ -3865,18 +3892,57 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('#save-local-preset').click();
     await page.waitForFunction(() => /nearly full/i.test(document.querySelector('#toast')?.textContent || ''));
     await page.evaluate(() => { window.chrome.storage.local.set = window.originalStorageSet; });
-    assert.match(await page.locator('#toast').textContent(), /not saved/);
+    assert.match(await page.locator('#toast').textContent(), /local preset was not saved/);
     assert.match(await page.locator('#toast').textContent(), /Bookmarks were not changed/);
     await page.evaluate(() => window.chrome.storage.local.set({
       metadata: {}, protectionRules: {}, profiles: [], localModelPresets: [], reviewTemplates: [], history: [], checks: {}, analysisJob: null, language: 'zh', librarySort: 'recent', searchEnabled: false, searchEngines: ['google', 'bing'], emptyFolderActions: {}
     }));
     await page.locator('[data-view="library"]').click();
     await page.locator('#refresh-button').click();
-    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#library-count')?.textContent || '').includes('已列出 50'));
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#library-count')?.textContent || '').includes('已列出 50'), null, { timeout: 20000 });
     await page.locator('[data-view="health"]').click();
     assert.equal((await page.locator('#health-list').innerText()).includes('读不全'), false);
     await page.locator('[data-view="activity"]').click();
     assert.match(await page.locator('#activity-list').innerText(), /还没有确认过的操作/);
+    await page.evaluate(() => {
+      window.testData.metadata = { 'bulk-0': { note: 'pond note', summary: 'kept brief', tags: ['maple'], spare: 'leave' } };
+      window.testData.profiles = [
+        { id: 'plain', name: 'Plain setup', baseUrl: 'https://ai.example/v1', model: 'model-one' },
+        { id: 'keyed', name: 'Keyed setup', baseUrl: 'https://ai.example/v1', model: 'model-one', apiKey: 'secret-value' },
+      ];
+      window.testData.protectionRules = { '1': { protect: true, noCloud: true } };
+      window.testData.checks = {};
+      window.testData.history = [];
+      window.testData.analysisJob = null;
+      window.testData.language = 'zh';
+      window.testData.newBookmarksSince = 1;
+      window.testData.semanticProgress = null;
+      window.testData.localModelPresets = [];
+      window.testData.reviewTemplates = [];
+      window.testData.emptyFolderActions = {};
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('pond') === false && (document.querySelector('#library-list')?.innerText || '').includes('pond note'), null, { timeout: 8000 });
+    assert.match(await page.locator('#library-list').innerText(), /kept brief/);
+    assert.match(await page.locator('#library-list').innerText(), /maple/);
+    assert.equal((await page.locator('body').innerText()).includes('secret-value'), false);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.match(await page.locator('#profile-select').innerText(), /Plain setup/);
+    assert.equal((await page.locator('#profile-select').innerText()).includes('Keyed'), false);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async () => { const error = new Error('quota'); error.name = 'QuotaExceededError'; throw error; };
+    });
+    await page.locator('#profile-name').fill('Night setup');
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('model-one');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这条配置'));
+    assert.match(await page.locator('#toast').textContent(), /快满了/);
+    assert.equal((await page.locator('#profile-select').innerText()).includes('Night setup'), false);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -5518,10 +5584,9 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     assert.match(analysisAsk, /前 20 条|这 20 条|20 条书签/);
     assert.equal(analysisAsk.includes('test-key'), false);
     assert.ok(Date.now() - started < 60000);
-    await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Your bookmarks, rediscovered.');
     await page.locator('[data-view="library"]').click();
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50 of 1027'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 1027'), null, { timeout: 20000 });
     await page.locator('[data-view="health"]').click();
     const englishHealth = await page.locator('#health-list').innerText();
     assert.match(englishHealth, /Listed 200 of 210 results in this filter/);
