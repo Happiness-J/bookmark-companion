@@ -3810,7 +3810,7 @@ test('damaged storage degrades in place and a large library counts what is liste
     await page.locator('#search-input').fill('Bulk sample 500');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 1 / 共 521'));
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
-    await page.locator('#search-input').fill('');
+    await page.evaluate(() => { document.querySelector('#search-input').value = ''; });
     await page.locator('[data-view="health"]').click();
     const health = await page.locator('#health-list').innerText();
     assert.match(health, /1 条检查记录读不全/);
@@ -8079,6 +8079,83 @@ test('a protected duplicate stays listed, a mixed batch names it, and undo keeps
     await page.locator('.duplicate-group').first().waitFor();
     assert.match(await page.locator('.duplicate-group').filter({ hasText: 'Side twin' }).innerText(), /不能移动或删除/);
     assert.match(await page.locator('.duplicate-group').filter({ hasText: 'Side twin' }).innerText(), /这一组只剩不能移动或删除的书签|不能移动或删除/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
+test('search results refresh after a move or removal, and undo keeps the search', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() + 120000 },
+        { id: 'copy', title: 'Kept copy', url: 'https://notes.example/kept', parentId: 'shelf', index: 1, dateAdded: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other page', url: 'https://notes.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#new-only').check();
+    await page.locator('#search-input').fill('notes.example/kept');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await kept.locator('.move-select').selectOption('drawer');
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Drawer'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'notes.example/kept');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Shelf'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'notes.example/kept');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
+    await kept.getByRole('button', { name: 'Remove bookmark' }).click();
+    assert.match(await page.locator('#action-confirm').innerText(), /search and the filters stay/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('No bookmarks match that search'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'notes.example/kept');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.match(await page.locator('#library-count').textContent(), /Showing 0 of 2/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 0 / 共 2'));
+    assert.match(await page.locator('#toast').textContent(), /已从搜索结果里删掉/);
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /搜索还留着的话/);
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Kept page'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'notes.example/kept');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.match(await page.locator('#library-count').textContent(), /显示 1 \/ 共 3/);
+    assert.match(await page.locator('#toast').textContent(), /搜索词还在/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
