@@ -585,5 +585,14 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /That bookmark is marked New in Review\. Added since access shows it too\./);
   assert.equal(app.includes('shows them too.'), true);
   assert.equal(app.includes('\\n${selected.length} ${t(\'scopeResults\')}'), false);
+  assert.match(app, /function confirmFocusTarget/);
+  assert.match(app, /function restoreConfirmFocus/);
+  assert.match(app, /titleArgs/);
+  assert.match(app, /labelKey: 'titleLabel'/);
+  assert.match(app, /labelKey: 'duplicateKept'/);
+  assert.match(app, /titleKey: 'batchMoveTitle'/);
+  assert.match(app, /titleKey: 'batchUndoTitle'/);
+  assert.match(app, /titleKey: 'healthRemoveTitle'/);
+  assert.match(app, /if \(node\.dataset\.i18n === 'batchMoveTitle'/);
 
 });

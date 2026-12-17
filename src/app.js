@@ -370,6 +370,23 @@ function restoreEditorDrafts(drafts) {
     if (draft.focused) field.focus();
   }
 }
+function confirmFocusTarget() {
+  const dialog = document.querySelector('.confirm-dialog');
+  const active = document.activeElement;
+  if (!dialog || !active || !dialog.contains(active)) return null;
+  const buttons = [...dialog.querySelectorAll('button')];
+  const index = buttons.indexOf(active);
+  if (index < 0) return null;
+  return { dialogId: dialog.id || '', index };
+}
+function restoreConfirmFocus(target) {
+  if (!target) return;
+  const dialog = target.dialogId ? document.getElementById(target.dialogId) : document.querySelector('.confirm-dialog');
+  if (!dialog) return;
+  const buttons = [...dialog.querySelectorAll('button')];
+  const button = buttons[target.index];
+  if (button) button.focus();
+}
 function confirmReturnTarget() {
   const dialog = document.querySelector('.confirm-dialog');
   if (!dialog) return null;
@@ -398,6 +415,7 @@ function restoreConfirmReturn(target) {
 }
 async function translate() {
   const drafts = editorDrafts();
+  const confirmFocus = confirmFocusTarget();
   const confirmTarget = confirmReturnTarget();
   const progress = $('#check-progress');
   const progressHold = progress?.dataset.healthHold === '1' ? progress.textContent : '';
@@ -436,13 +454,17 @@ async function translate() {
   if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
   restoreEditorDrafts(drafts);
   restoreConfirmReturn(confirmTarget);
+  restoreConfirmFocus(confirmFocus);
   if (progress && progressHold) {
     progress.dataset.healthHold = '1';
     progress.textContent = rewriteHealthHold(progressHold);
   }
   document.querySelectorAll('.confirm-dialog').forEach(dialog => {
     dialog.querySelectorAll('[data-i18n]').forEach(node => {
-      const text = node.tagName === 'H2' ? t(node.dataset.i18n).trim() : t(node.dataset.i18n);
+      let args = null;
+      try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
+      if (node.dataset.i18n === 'batchMoveTitle' && args && Number.isInteger(args.count)) args = { count: countPhrase(args.count, 'bookmark') };
+      const text = node.tagName === 'H2' ? t(node.dataset.i18n, args || undefined).trim() : t(node.dataset.i18n, args || undefined);
       if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
       else node.textContent = text;
     });
@@ -2606,11 +2628,13 @@ async function removeDuplicateGroups(plans, button) {
     ].filter(Boolean).join('\n');
   }).join('\n\n');
   const rows = prepared.flatMap(item => [
-    { label: t('duplicateKept'), value: `${item.keep.title}\n${item.keep.url}\n${item.keep.path}${duplicateExtraNote(item.keep)}` },
-    ...item.extras.map(bookmark => ({ label: t('duplicateRemoved'), value: `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}` }))
+    { label: t('duplicateKept'), labelKey: 'duplicateKept', value: `${item.keep.title}\n${item.keep.url}\n${item.keep.path}${duplicateExtraNote(item.keep)}` },
+    ...item.extras.map(bookmark => ({ label: t('duplicateRemoved'), labelKey: 'duplicateRemoved', value: `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}` }))
   ]);
   const title = prepared.length === 1 ? t('duplicateRemoveTitle') : t('duplicateBatchTitle', { count: prepared.length });
-  if (!(await confirmAction({ title, body: notes, rows }))) return toast(t('canceled'));
+  const titleKey = prepared.length === 1 ? 'duplicateRemoveTitle' : 'duplicateBatchTitle';
+  const titleArgs = prepared.length === 1 ? null : { count: prepared.length };
+  if (!(await confirmAction({ title, titleKey, titleArgs, body: notes, rows }))) return toast(t('canceled'));
   if (operationActive) return;
   button.disabled = true;
   operationActive = true;
@@ -2787,6 +2811,7 @@ async function undoBatchMoves(button) {
   if (!(await confirmAction({
     title: t('batchUndoTitle', { count: rows.length }),
     titleKey: 'batchUndoTitle',
+    titleArgs: { count: rows.length },
     body: t('batchUndoBody'),
     bodyKey: 'batchUndoBody',
     rows: rows.slice(0, 8).map(entry => ({ label: entry.title || '', value: `${entry.toPath} → ${entry.fromPath}` })),
@@ -2924,7 +2949,11 @@ async function applySelectedSuggestions() {
   const previewCount = Math.min(moves.length, 8);
   if (!(await confirmAction({
     title: t('batchMoveTitle', { count: countPhrase(moves.length, 'bookmark') }),
+    titleKey: 'batchMoveTitle',
+    titleArgs: { count: moves.length },
     body: t('batchMoveBody', { count: moves.length, shown: previewCount, hidden: moves.length - previewCount, max: maxMoves }),
+    bodyKey: 'batchMoveBody',
+    bodyArgs: { count: moves.length, shown: previewCount, hidden: moves.length - previewCount, max: maxMoves },
     rows: moves.slice(0, previewCount).map(item => ({ label: item.title, value: `${item.fromPath} → ${item.toPath}` })),
   }))) return toast(t('canceled'));
   operationActive = true;
@@ -3526,8 +3555,8 @@ function holdConfirmFocus(dialog) {
   };
 }
 let confirmInFlight = false;
-function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '', bodyArgs = null, clearCounts = null } = {}) {
-  const copy = { titleKey, bodyKey, bodyArgs };
+function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '', titleArgs = null, bodyArgs = null, clearCounts = null } = {}) {
+  const copy = { titleKey, bodyKey, titleArgs, bodyArgs };
 
   const existing = $('#action-confirm');
   if (existing) existing.remove();
@@ -3541,10 +3570,12 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
   const heading = el('h2', 'confirm-title', title);
   heading.id = 'action-confirm-title';
   if (copy.titleKey) heading.dataset.i18n = copy.titleKey;
+  if (copy.titleArgs) heading.dataset.confirmArgs = JSON.stringify(copy.titleArgs);
   card.append(heading);
   if (body) {
     const paragraph = el('p', 'confirm-body', body);
     if (copy.bodyKey) paragraph.dataset.confirmBody = copy.bodyKey;
+    if (copy.bodyArgs) paragraph.dataset.confirmArgs = JSON.stringify(copy.bodyArgs);
     if (clearCounts) paragraph.dataset.clearCounts = JSON.stringify(clearCounts);
     card.append(paragraph);
   }
@@ -3780,10 +3811,10 @@ async function retryHealthCheck(bookmark, button) {
 async function removeCheckedBookmark(bookmark, button) {
   if (operationActive || controller) return;
   const rows = [
-    { label: language === 'zh' ? '标题' : 'Title', value: bookmark.title || '' },
-    { label: language === 'zh' ? '原位置' : 'From', value: bookmark.path || '' }
+    { label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title || '' },
+    { label: t('from'), labelKey: 'from', value: bookmark.path || '' }
   ];
-  if (!(await confirmAction({ title: t('healthRemoveTitle'), body: t('healthRemoveBody'), rows }))) return toast(t('canceled'));
+  if (!(await confirmAction({ title: t('healthRemoveTitle'), titleKey: 'healthRemoveTitle', body: t('healthRemoveBody'), bodyKey: 'healthRemoveBody', rows }))) return toast(t('canceled'));
   if (operationActive) return;
   button.disabled = true;
   operationActive = true;

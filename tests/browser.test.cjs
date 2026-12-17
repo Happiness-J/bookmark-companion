@@ -7232,3 +7232,123 @@ test('html export and import keep special titles, count a repeated address, and 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Inbox',parentId:'1',children:[
+      {id:'a',title:'Key alpha',url:'https://pair.example/a',parentId:'2',index:0},
+      {id:'b',title:'Key beta',url:'https://pair.example/b',parentId:'2',index:1}
+    ]},
+    {id:'3',title:'Shelf',parentId:'1',children:[
+      {id:'c',title:'Already shelf',url:'https://pair.example/c',parentId:'3',index:0},
+      {id:'d',title:'Twin shelf',url:'https://pair.example/a',parentId:'3',index:1}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  const errors = [];
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Key alpha' });
+    await row.locator('button', { hasText: 'Add note' }).click();
+    const note = row.locator('[data-note-editor] textarea');
+    await note.fill('unsaved keyboard note');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#select-shown-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    const before = await dialog.innerText();
+    assert.match(before, /Move 4 bookmarks\?/);
+    assert.match(before, /4 selected/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('移动这 4 条'));
+    const chinese = await dialog.innerText();
+    assert.match(chinese, /选了 4 条/);
+    assert.match(chinese, /下面列出 4 条/);
+    assert.match(chinese, /暂时不用/);
+    assert.match(chinese, /继续/);
+    assert.equal(await dialog.getByRole('button', { name: '暂时不用' }).evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.locator('[data-note-editor] textarea').inputValue(), 'unsaved keyboard note');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.match(await page.locator('#toast').innerText(), /没有进行任何修改/);
+    const parents = await page.evaluate(() => {
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found;
+    });
+    assert.equal(parents.a, '2');
+    assert.equal(parents.b, '2');
+    assert.equal(parents.c, '3');
+    assert.equal(parents.d, '3');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const health = page.locator('#health-confirm');
+    await health.waitFor();
+    assert.equal(await health.getByRole('button', { name: '暂时不用' }).evaluate(node => document.activeElement === node), true);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('Nothing is deleted'));
+    assert.equal(await health.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await health.getByRole('button', { name: 'Continue the check' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Escape');
+    await health.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('[data-view="duplicates"]').click();
+    const dup = page.locator('#duplicates-list .duplicate-group', { hasText: 'Key alpha' }).first();
+    await dup.waitFor();
+    await dup.getByRole('button', { name: 'Remove the other 1' }).click();
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Keep/);
+    assert.match(await dialog.innerText(), /Remove/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('留下'));
+    const dupText = await dialog.innerText();
+    assert.match(dupText, /删掉这组里没选中的书签/);
+    assert.match(dupText, /留下/);
+    assert.match(dupText, /删掉/);
+    assert.equal(await dialog.getByRole('button', { name: '暂时不用' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(parents.a, await page.evaluate(() => {
+      let parent = '';
+      (function walk(node) {
+        if (node.id === 'a') parent = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return parent;
+    }));
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
