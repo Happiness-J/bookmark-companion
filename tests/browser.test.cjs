@@ -2108,7 +2108,7 @@ test('analysis scope names the first 20 and a failed reply says bookmarks stay',
     await page.locator('#run-ai').click();
     await page.waitForTimeout(300);
     assert.match(dialogs.at(-1) || '', /first 20/);
-    assert.match(dialogs.at(-1) || '', /This scope has 21/);
+    assert.match(dialogs.at(-1) || '', /21 can be sent/);
     assert.match(dialogs.at(-1) || '', /most recently added/);
     assert.match(dialogs.at(-1) || '', /not sent this time/);
     assert.equal((dialogs.at(-1).match(/• Scope /g) || []).length, 20);
@@ -4503,7 +4503,7 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
     await page.locator('#run-ai').click();
     await page.waitForTimeout(200);
     if (dialogs.length < 2) throw new Error('no second dialog ' + dialogs.length);
-    assert.match(dialogs[1], /This scope has 24/);
+    assert.match(dialogs[1], /24 can be sent/);
     assert.match(dialogs[1], /most recently added/);
     assert.match(dialogs[1], /Only these 20 are sent/);
     assert.match(dialogs[1], /The other 4 stay unsent/);
@@ -6741,13 +6741,13 @@ test('a batch move keeps the leftover selection, follows link results, and undoe
     if (!restored.some(item => item.startsWith('空壳:空内'))) throw new Error('RESTORE[' + restored.join(' | ') + '] TOAST[' + restoreToast + ']');
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
-        await page.locator('[data-view="organize"]').click();
-    await page.locator('#organize-list .bookmark-row', { hasText: 'Stay gamma' }).locator('input[type="checkbox"]').check();
-    const back = await page.locator('#organize-result').innerText();
-    if (!back.includes('还有 1 条没移动，选择还留着')) throw new Error('BACK[' + back + '] SEL[' + await page.locator('#suggestion-selection').textContent() + ']');
+    await page.locator('[data-view="organize"]').click();
+    const undone = await page.locator('#organize-result').innerText();
+    if (undone.includes('还有 1 条没移动')) throw new Error('UNDO STILL[' + undone.slice(0, 240) + ']');
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1' && (document.querySelector('#organize-result')?.innerText || '').includes('stayed selected'));
-    assert.match(await page.locator('#organize-result').innerText(), /stayed selected/);
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1');
+    const english = await page.locator('#organize-result').innerText();
+    if (!english.includes('Moved 1') || english.includes('were not moved')) throw new Error('EN[' + english.slice(0, 300) + ']');
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -7233,6 +7233,132 @@ test('html export and import keep special titles, count a repeated address, and 
   }
 });
 
+
+test('protection stays out of suggestions, analysis counts, and a skipped batch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const shelf = [1, 2, 3, 4].map(index => ({ id: 's' + index, title: 'Shelf ' + index, url: 'https://notes.example/shelf-' + index, parentId: '4', index: index - 1 }));
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Open',parentId:'1',children:[
+      {id:'stay',title:'Stay page',url:'https://notes.example/stay',parentId:'2',index:0},
+      {id:'twin',title:'Stay twin',url:'https://notes.example/twin',parentId:'2',index:1}
+    ]},
+    {id:'3',title:'Quiet',parentId:'1',children:[
+      {id:'held',title:'Held page',url:'https://notes.example/held',parentId:'3',index:0},
+      {id:'cloud',title:'Cloud page',url:'https://notes.example/cloud',parentId:'3',index:1}
+    ]},
+    {id:'4',title:'Shelf',parentId:'1',children:shelf},
+    {id:'5',title:'Later',parentId:'1',children:[]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  const errors = [];
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const dialogs = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('3');
+    await page.locator('#rule-protect').check();
+    await page.locator('#rule-noCloud').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (window.testData.protectionRules||{})['3']&&window.testData.protectionRules['3'].protect === true && window.testData.protectionRules['3']?.noCloud === true);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('not suggested'));
+    const organize = await page.locator('#organize-list').innerText();
+    assert.equal(organize.includes('Held page'), false);
+    assert.equal(organize.includes('Cloud page'), false);
+    assert.match(organize, /Stay page/);
+    assert.match(await page.locator('#organize-count').textContent(), /2 more cannot be moved or removed/);
+    const stay = page.locator('#organize-list .bookmark-row', { hasText: 'Stay page' });
+    await stay.getByRole('button', { name: 'Change folder' }).click();
+    await stay.locator('select').selectOption('5');
+    const twin = page.locator('#organize-list .bookmark-row', { hasText: 'Stay twin' });
+    await twin.getByRole('button', { name: 'Change folder' }).click();
+    await twin.locator('select').selectOption('5');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('5');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (window.testData.protectionRules||{})['5']&&window.testData.protectionRules['5'].protect === true);
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#select-shown-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.textContent || '').includes('cannot be moved or removed'));
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /Moved 0/);
+    assert.match(result, /Skipped 2/);
+    assert.match(result, /Stay page/);
+    assert.match(result, /2 were not moved and stay selected/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.map(item => item.id).join(',')), 'stay,twin');
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.textContent || '').includes('left out'));
+    assert.match(await page.locator('#organize-count').textContent(), /0 suggestions/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#inbox-template-name').fill('Open only');
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'Open only');
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('The list follows'));
+    assert.match(await page.locator('#inbox-count').textContent(), /Quiet/);
+    assert.equal(await page.locator('#inbox-list').getByText('Stay page', { exact: true }).count(), 0);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    await page.locator('#local-preset-select').selectOption('builtin-ollama-llama');
+    await page.locator('#apply-local-preset').click();
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'http://localhost:11434/v1');
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.waitForFunction(() => (document.querySelector('#run-ai')?.textContent || '').includes('not sent'));
+    assert.match(await page.locator('#run-ai').textContent(), /Analyze these 0 in scope, 2 not sent/);
+    dialogs.length = 0;
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#run-ai')?.textContent || '').includes('2 not sent'));
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(300);
+    assert.match(dialogs.at(-1) || '', /not in these 6/);
+    assert.match(dialogs.at(-1) || '', /2 more are set not to be sent/);
+    assert.doesNotMatch(dialogs.at(-1) || '', /Held page/);
+    assert.doesNotMatch(dialogs.at(-1) || '', /Cloud page/);
+    dialogs.length = 0;
+    await page.locator('#start-analysis').click();
+    await page.waitForTimeout(300);
+    assert.match(dialogs.at(-1) || '', /not in this run/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#run-ai')?.textContent || '').includes('条不发送'));
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.textContent || '').includes('不能移动或删除'));
+    assert.match(await page.locator('#organize-result').innerText(), /还留着/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
 
 test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;

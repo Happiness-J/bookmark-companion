@@ -216,6 +216,14 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(app.includes('batchReasonManaged'), true);
   assert.equal(app.includes('batchReasonCancelled'), true);
   assert.equal(app.includes('batchReasonProtected'), true);
+  assert.equal(strings.en.noSuggestions.includes('left out'), true);
+  assert.equal(strings.zh.noSuggestions.includes('不出现在这份建议里'), true);
+  assert.equal(app.includes('analysisScopeCounts'), true);
+  assert.equal(app.includes('leftSelected'), true);
+  assert.equal(strings.en.batchMoveStillSelected.includes('stay selected'), true);
+  assert.equal(strings.zh.batchMoveStillSelected.includes('选择还留着'), true);
+  assert.equal(app.includes('另外 ${heldBack} 条不能移动或删除'), true);
+  assert.equal(app.includes('not in these ${scopeCount}'), true);
   assert.equal(app.includes('batchReasonFolderChanged'), false);
   assert.match(app, /下面按现在的/);
   assert.match(app, /The list follows/);
