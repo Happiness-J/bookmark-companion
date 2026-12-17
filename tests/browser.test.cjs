@@ -4930,10 +4930,14 @@ test('access baseline counts only bookmarks added after it', { skip: (!playwrigh
     await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('earlier start still stands'));
     assert.equal(await page.evaluate(() => window.testData.newBookmarksSince), baseline);
     await page.locator('[data-view="inbox"]').click();
-    await page.locator('#inbox-filter-new').uncheck();
-    await page.locator('#inbox-filter-suggestions').uncheck();
-    await page.locator('#inbox-filter-links').uncheck();
-    await page.waitForFunction(() => document.querySelector('#inbox-list').textContent.includes('Nothing in the folder you are looking at'));
+    await page.locator('#inbox-filter-new').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-suggestions').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-links').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#inbox-list').textContent || '';
+      return text.includes('Imported page') && text.includes('Renamed page') && !text.includes('Already here');
+    });
     await page.evaluate(() => {
       const bar = window.testTree[0].children[0];
       bar.children.push({ id: 'later', title: 'Later page', url: 'https://example.test/later', parentId: '1', index: bar.children.length, dateAdded: Date.now() });
@@ -8393,6 +8397,126 @@ test('a link that did not open stays beside its folder suggestion, then both ret
     assert.match(zhHop, /发生了跳转/);
     assert.doesNotMatch(zhHop, /打不开/);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a noted bookmark stays in review, follows a move, and leaves with cleared data', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: 'shelf', index: 0, dateAdded: 40 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'plain', title: 'Plain page', url: 'https://notes.example/plain', parentId: 'drawer', index: 0, dateAdded: 30 },
+        { id: 'also', title: 'Also page', url: 'https://notes.example/also', parentId: 'drawer', index: 1, dateAdded: 20 },
+        { id: 'fresh', title: 'Fresh page', url: 'https://other.example/fresh', parentId: 'drawer', index: 2, dateAdded: Date.now() },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = { kept: { note: 'violet shelf note', tags: ['violet'], summary: 'short shelf line' } };
+      window.testData.newBookmarksSince = 1000;
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('4'));
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).waitFor();
+    const kept = await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).innerText();
+    assert.match(kept, /笔记: violet shelf note/);
+    assert.match(kept, /violet/);
+    assert.match(kept, /目录建议/);
+    assert.match(kept, /Drawer/);
+    const fresh = await page.locator('#inbox-list .bookmark-row', { hasText: 'Fresh page' }).innerText();
+    assert.match(fresh, /新书签/);
+    assert.doesNotMatch(fresh, /笔记/);
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).getByRole('button', { name: '移到这里' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记和标签还跟着这条'));
+    const followed = await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).innerText();
+    assert.match(followed, /笔记: violet shelf note/);
+    assert.match(followed, /Drawer/);
+    assert.match(followed, /violet/);
+    assert.match(followed, /笔记和标签还跟着这条/);
+    assert.doesNotMatch(followed, /目录建议/);
+    const moved = await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const drawer = bar.children.find(item => item.id === 'drawer');
+      const node = drawer.children.find(item => item.title === 'Kept page');
+      return { parent: node?.parentId, note: window.testData.metadata.kept.note, tags: window.testData.metadata.kept.tags };
+    });
+    assert.equal(moved.parent, 'drawer');
+    assert.equal(moved.note, 'violet shelf note');
+    assert.deepEqual(moved.tags, ['violet']);
+    await page.locator('#inbox-filter-new').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-suggestions').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-links').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#inbox-template-name').fill('Only fresh');
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => document.querySelector('#inbox-template-select option:checked')?.textContent === 'Only fresh');
+    await page.waitForFunction(() => !(document.querySelector('#inbox-list')?.textContent || '').includes('Kept page'));
+    assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
+    assert.equal((await page.evaluate(() => window.testData.metadata.kept.note)), 'violet shelf note');
+    await page.locator('#inbox-template-select').selectOption('builtin-all');
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).waitFor();
+    assert.match(await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).innerText(), /笔记: violet shelf note/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0'));
+    assert.equal((await page.locator('#inbox-list').innerText()).includes('Kept page'), false);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).waitFor();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const english = await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).innerText();
+    assert.match(english, /Note: violet shelf note/);
+    assert.match(english, /violet/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#clear-data').click();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /1 note/);
+    assert.match(dialog, /1 tag/);
+    assert.match(dialog, /1 saved review view/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Extension data is cleared'));
+    const after = await page.evaluate(() => ({ metadata: window.testData.metadata, views: window.testData.reviewTemplates }));
+    assert.deepEqual(after.metadata, {});
+    assert.deepEqual(after.views, []);
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Fresh page' }).waitFor();
+    const cleared = await page.locator('#inbox-list').innerText();
+    assert.doesNotMatch(cleared, /violet shelf note/);
+    assert.doesNotMatch(cleared, /Kept page/);
+    assert.match(cleared, /Fresh page/);
+    const stillMoved = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.title === 'Kept page'));
+    assert.equal(stillMoved, true);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.filter(url => !url.includes('127.0.0.1')).length, 0);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

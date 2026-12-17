@@ -225,6 +225,8 @@ const selectedDestinations = new Map();
 let hasBookmarkPermission = false;
 let bookmarkAccessDenied = false;
 let recentActivityId = '';
+let movedNoteId = '';
+let movedNoteView = '';
 let analysisJobUnreadable = false;
 Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View name', saveInboxTemplate:'Save current view', renameInboxTemplate:'Rename', deleteInboxTemplate:'Delete view', inboxTemplateSaved:'View saved. Bookmarks were not changed.', inboxTemplateRenamed:'View renamed.', inboxTemplateDeleted:'View deleted.', inboxTemplateBuiltin:'Built-in views cannot be renamed or deleted.', inboxTemplateNameInvalid:'Enter a view name (80 characters or fewer).', inboxFilterNew:'New bookmarks', inboxFilterSuggestions:'Folder suggestions', inboxFilterLinks:'Links to review', builtinAll:'All to review', builtinDead:'Dead links to review', navInbox:'Review inbox',navDuplicates:'Duplicates',inboxEyebrow:'A MOMENT TO REVIEW',inboxTitle:'Review inbox',inboxText:'New bookmarks, checks and suggestions that may need your attention.',duplicatesEyebrow:'DUPLICATES',duplicatesTitle:'Duplicate bookmarks',duplicatesText:'Same address, or the same address once tracking tags are ignored. Choose what stays, then confirm before anything else is removed. Nothing is removed until you confirm, and nothing is merged for you. A removed duplicate also leaves the link-check results. The one you keep keeps its result.',selectSuggestions:'Select every suggestion in this filter, including ones not listed', selectShownSuggestions:'Select suggestions listed here', invertSuggestions:'Invert selection in this filter', clearSuggestions:'Clear selection', suggestionSelection:'{selected} of {total} selected in this filter · {listed} listed', suggestionSelectionPage:'{selected} of {total} selected in this filter · {pageSelected} of {listed} on this page',applySuggestions:'Confirm and move selected',selectInbox:'Select shown suggestions',applyInbox:'Move selected',inboxMove:'Move here',inboxSkip:'Not now',inboxEmpty:'Nothing in the folder you are looking at matches this view. New bookmarks stay until they are no longer added since access. A skipped suggestion stays here, without its move button. A link leaves this list when its check says it opened. Folder suggestions and search still work without AI.',inboxSkippedStay:'Not moved. The folder suggestion stays hidden, so this row has no move button. It is still here because it is new or its link still needs a look.',inboxCount:'to review', inboxListed:'{count} to review · {listed} listed', justNow:'Just now', duplicateGroupCount:'Showing {shown} of {total}', duplicatesHow:'Choose the one to keep in each group. The same title with a different address is not its own group. Exact matches and tracking-tag matches keep their choices separate. Select the groups to process together, then confirm. Nothing is removed until you confirm.', duplicateKeep:'Keep this one', duplicateRemoveOthers:'Remove the other {count}', duplicateRemoveTitle:'Remove the bookmarks you did not keep?', duplicateKept:'Keep', duplicateRemoved:'Remove', duplicateWhere:'Original folder', duplicateRemovedToast:'Removed {count}. The one you kept stays where it was.', duplicateRemoveError:'Nothing in this group was removed. One bookmark was already deleted or moved. Refresh and look again.', duplicateNoneSelected:'Choose one to keep before processing this group.', duplicateBusy:'These groups are still being removed. Wait for this pass to finish before starting another.', duplicateMore:'{rest} are not on this page. Use Load more below to see them. Nothing was removed.', duplicateOneAtATime:'Several groups can be processed together. Choose which bookmark stays in each group. The confirmation lists each group. At most 20 groups at once. Nothing is removed until you confirm.', duplicateSelectGroup:'Process this group too', duplicateSelectedCount:'{selected} of {shown} groups on this page selected', duplicateProcessSelected:'Confirm and process {count} selected', duplicateBatchTitle:'Process the {count} selected groups?', duplicateBatchGroup:'Group {index} · 1 stays, {remove} would be removed', duplicateBatchTooMany:'At most {max} groups at once. Select fewer groups first.', duplicateBatchNone:'Select the groups to process together first.', duplicateBatchOverlap:'These groups share a bookmark. Only groups that do not overlap are processed together, so nothing was removed.', duplicateBatchPartial:'Processed {done} groups and removed {count}. A later group was not finished, so the remaining groups were left. Check the activity log.', duplicateRemoveBlocked:'This group has a bookmark that cannot be changed, so nothing in it is removed.', duplicatePartial:'Removed {count}. One of the others was already deleted or moved, so the rest of this group was left. Check the activity log.', duplicateKeepNote:'The one you keep has a note. Removing the others does not remove that note.', duplicateRemoveNote:'{count} to remove still have a note. A removed note comes back only if you restore that bookmark.', duplicateKeepTags:'The one you keep has tags. Removing the others does not remove those tags.', duplicateRemoveTags:'{count} to remove still have tags. Those tags come back only if you restore that bookmark.', duplicateKeepSummary:'The one you keep has a summary. Removing the others does not remove that summary.', duplicateRemoveSummary:'{count} to remove still have a summary. A removed summary comes back only if you restore that bookmark.', duplicateProtectedNamed:'{title} cannot be moved or removed, so this group is not removed.', duplicateProtectedHere:'{count} in this group cannot be moved or removed. Those stay. A group with only those cannot be removed.', duplicateProtectedRow:'Cannot be moved or removed', duplicateProtectedOnly:'Only bookmarks that cannot be moved or removed are left, so this group cannot be removed.', duplicateBatchProtected:'{count} of the selected bookmarks cannot be moved or removed. A group that includes one is not removed.',protectionTitle:'Keep a folder alone',protectionText:'Rules apply to the selected folder and its descendants. These are extension rules, not Chrome permissions. A protected bookmark is not suggested for a move or a removal. Saving updates this page now. An open search page keeps its old list until you refresh it.',protectedFolder:'Folder',ruleProtect:'Do not move',ruleNoCloud:'Do not send to AI',ruleNoCheck:'Do not contact websites',ruleNoSearch:'Hide on search pages and address bar',saveProtection:'Save folder rules',profileName:'Profile name',savedProfiles:'Saved profiles (no key)',saveProfile:'Save profile',deleteProfile:'Delete profile',localPresetTitle:'Local model presets',localPresetText:'Fill the endpoint and model from a local OpenAI-compatible service. Nothing is contacted, and the fields are not kept until you save a profile or a custom preset.',localPresetSelect:'Preset',localPresetName:'Custom preset name',applyLocalPreset:'Use this preset',saveLocalPreset:'Save current as preset',renameLocalPreset:'Rename',deleteLocalPreset:'Delete preset',localPresetApplied:'Endpoint and model filled. The API key was cleared. Save a profile if you want them next time. No request was sent.',localPresetSaved:'Preset saved locally. Bookmarks were not changed and no request was sent.',localPresetRenamed:'Preset renamed.',localPresetDeleted:'Preset deleted.',localPresetBuiltin:'Built-in presets cannot be renamed or deleted.',localPresetNameInvalid:'Enter a preset name (80 characters or fewer).',localPresetInvalid:'Enter an http(s) endpoint and a model name before saving a preset.',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'Fetch page content for AI analysis',analysisPagePrivacy:'The site sees your IP and URL path; page text will be sent to your AI provider. Login pages and internal hosts may not work; do not run on sensitive bookmarks.',startAnalysis:'Start batch analysis',resumeAnalysis:'Resume',pauseAnalysis:'Pause',retryAnalysis:'Retry failures',semanticTitle:'Search by meaning',semanticPrivacy:'This is not the library search above. It needs an embedding address, model and key. With nothing filled in, or with a saved address that has no key, nothing is sent. Building an index sends titles, full URLs and summaries, not notes you wrote. A later query sends the search text too. Vectors stay on this device and can be deleted. Another model keeps its own index until you build that one.',embeddingModel:'Embedding model',semanticQuery:'Semantic query',buildIndex:'Build or resume index',semanticSearch:'Search index',clearIndex:'Delete index',clearData:'Delete extension data', restoreDefaults:'Restore view defaults', confirmRestore:'Restore the view defaults?', confirmRestoreBody:'Puts language back to Chinese, sort back to recently added, and search engines back to Google and Bing.\nLeaves bookmarks, notes, rules, saved profiles and the API key alone. The key is never stored.', restoredDefaults:'View defaults restored. Bookmarks were not changed.'});
 Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'重复项',duplicatesTitle:'重复书签',duplicatesText:'网址完全一样，或去掉追踪参数后一样。先选留下哪一条，再确认才会删掉其余的。不确认就不会删除，也不会合并。删掉的那一条，链接检查里的结果也去掉。留下的那条，结果还在。',selectSuggestions:'选择这个筛选里的全部建议，含还没列出的', selectShownSuggestions:'选择这里列出的建议', invertSuggestions:'反选这个筛选', clearSuggestions:'清空选择', suggestionSelection:'已选 {selected} / 这个筛选共 {total} 条建议 · 已列出 {listed}', suggestionSelectionPage:'已选 {selected} / 这个筛选共 {total} 条建议 · 这一页已选 {pageSelected} / 已列出 {listed}',applySuggestions:'确认并移动所选',selectInbox:'选择显示中的建议',applyInbox:'移动所选',inboxMove:'移到这里',inboxSkip:'先不处理',inboxEmpty:'现在看的这个目录里，没有符合当前视图的待处理。新书签会一直留着，直到不再算新添加。跳过的建议还在这里，只是没有移动按钮。链接检查显示打开过之后，才会从这里消失。不用 AI，整理建议和搜索仍然可用。',inboxSkippedStay:'没有移动。目录建议不再出现，所以这一行没有移动按钮。它还在这里，是因为仍算新书签，或链接还要再看。',inboxCount:'条待处理', inboxListed:'{count} 条待处理 · 已列出 {listed}',protectionTitle:'让某个文件夹不被打扰',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。设了禁止移动的书签，不会出现在移动或删除建议里。保存后这一页马上按新规则重画。已经打开的搜索页还是旧的，要刷新那一页。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',localPresetTitle:'本地模型预设',localPresetText:'把本机 OpenAI 兼容服务的地址和模型名填进下面的输入框。不会连接模型。要下次还在，请保存配置，或存成自定义预设。',localPresetSelect:'预设',localPresetName:'自定义预设名称',applyLocalPreset:'使用此预设',saveLocalPreset:'把当前设置存为预设',renameLocalPreset:'改名',deleteLocalPreset:'删除预设',localPresetApplied:'已填入地址和模型，并清空密钥。要下次还在，请保存配置。没有发送任何请求。',localPresetSaved:'预设已保存在本机。没有改动书签，也没有发送请求。',localPresetRenamed:'已改名。',localPresetDeleted:'已删除预设。',localPresetBuiltin:'内置预设不能改名或删除。',localPresetNameInvalid:'请填写不超过 80 字的预设名称。',localPresetInvalid:'保存预设前请填写 http(s) 地址和模型名。',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'按意思找',semanticPrivacy:'这不是上面的书签搜索。需要填写向量地址、模型和密钥。什么都没填，或只保存了地址却没有密钥时，不会发送任何内容。建立索引会发送标题、完整网址和摘要，不发送你写的笔记。之后的查询也会发送搜索词。向量留在这台电脑上，可以删除。换一个模型时，原来的索引还在，要为新模型另外建立。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'建立或继续索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据', restoreDefaults:'恢复默认显示', confirmRestore:'恢复默认显示？', confirmRestoreBody:'语言回到中文，排序回到最近添加，搜索引擎回到 Google 和 Bing。\n不改书签、笔记、目录规则和已保存的配置。密钥本来就不会被保存。', restoredDefaults:'已恢复默认显示。没有改动书签。'});
@@ -2186,13 +2188,19 @@ function ancestorIdsOf(bookmark) {
   return ids;
 }
 function renderInbox() {
+  const drafts = editorDrafts();
+  const lookingNow = $('#scope-select')?.value || 'all';
+  const sameMovedView = !movedNoteView || movedNoteView === `${activeReviewTemplateId}|${lookingNow}`;
   const container = $('#inbox-list');
   const storedTemplate = currentInboxTemplate();
   const select = $('#inbox-template-select');
   if (select && select.dataset.applied !== storedTemplate.id) {
-    $('#inbox-filter-new').checked = storedTemplate.filters.new === true;
-    $('#inbox-filter-suggestions').checked = storedTemplate.filters.suggestions === true;
-    $('#inbox-filter-links').checked = storedTemplate.filters.linkReview === true;
+    if (select.dataset.keepFilters === '1') delete select.dataset.keepFilters;
+    else {
+      $('#inbox-filter-new').checked = storedTemplate.filters.new === true;
+      $('#inbox-filter-suggestions').checked = storedTemplate.filters.suggestions === true;
+      $('#inbox-filter-links').checked = storedTemplate.filters.linkReview === true;
+    }
     select.dataset.applied = storedTemplate.id;
   }
   const formFilters = inboxFiltersFromForm(storedTemplate);
@@ -2200,9 +2208,17 @@ function renderInbox() {
   const looking = $('#scope-select')?.value || 'all';
   const scopeDiffer = (storedTemplate.scope || 'all') !== looking;
   const template = { ...storedTemplate, filters: formFilters };
-  const recommended = new Set(suggestions().map(item=>item.bookmark.id));
   const inboxScope = looking === 'all' ? allBookmarks : scopedBookmarks;
+  const previousScope = scopedBookmarks;
+  scopedBookmarks = inboxScope;
+  let recommended;
+  try { recommended = new Set(suggestions().map(item => item.bookmark.id)); }
+  finally { scopedBookmarks = previousScope; }
   const items = filterInboxItems(inboxScope, { template: { ...template, scope: 'all' }, newIds: newBookmarkSet, suggestionIds: recommended, checks, ancestorsOf: ancestorIdsOf });
+  if (sameMovedView && movedNoteId && !items.some(item => item.id === movedNoteId)) {
+    const moved = scopedBookmarks.find(item => item.id === movedNoteId);
+    if (moved) items.unshift(moved);
+  }
   const bar = $('#inbox-templates');
   if (bar) {
     const select = $('#inbox-template-select');
@@ -2272,6 +2288,19 @@ function renderInbox() {
     const {row,main} = bookmarkRow(bookmark);
     row.dataset.bookmarkId = bookmark.id;
     if (newBookmarkSet.has(bookmark.id)) main.append(el('span','tag',language === 'zh' ? '新书签' : 'New'));
+    if (sameMovedView && bookmark.id === movedNoteId) {
+      const followed = metadata[bookmark.id];
+      const hasNote = Boolean(noteText(followed).trim());
+      const hasTags = Array.isArray(followed?.tags) && followed.tags.some(tag => typeof tag === 'string' && tag.trim());
+      const line = hasNote && hasTags
+        ? (language === 'zh' ? '刚移过来。笔记和标签还跟着这条。' : 'Just moved. The note and tags still follow this bookmark.')
+        : hasNote
+          ? (language === 'zh' ? '刚移过来。笔记还跟着这条。' : 'Just moved. The note still follows this bookmark.')
+          : hasTags
+            ? (language === 'zh' ? '刚移过来。标签还跟着这条。' : 'Just moved. The tags still follow this bookmark.')
+            : '';
+      if (line) main.append(el('div','bookmark-description moved-note', line));
+    }
     const suggestion = suggested.get(bookmark.id);
     const skippedSuggestion = Boolean(emptyFolderActions['bookmark:'+bookmark.id]);
     if (suggestion && !skippedSuggestion) main.append(el('span','tag',language === 'zh' ? '目录建议' : 'Folder suggestion'));
@@ -2301,6 +2330,8 @@ function renderInbox() {
     container.append(row);
   }
   if (items.length > inboxLimit) { const button=el('button','load-more',`${t('loadMore')} (${inboxLimit} / ${items.length})`); button.addEventListener('click',()=>{inboxLimit+=100;renderInbox();}); container.append(button); }
+  const visible = new Set(shown.map(item => item.id));
+  restoreEditorDrafts(drafts.filter(draft => visible.has(draft.id)));
 }
 async function persistReviewTemplates(next, activeId) {
   const stored = next.filter(item => !item.builtin);
@@ -2797,6 +2828,8 @@ async function moveBookmark(bookmark, folderId, button) {
     }
     recentActivityId = entry.id;
     const followed = metadata[bookmark.id];
+    movedNoteId = bookmark.id;
+    movedNoteView = `${activeReviewTemplateId}|${$('#scope-select')?.value || 'all'}`;
     const followedNote = Boolean(noteText(followed).trim());
     const followedTags = Array.isArray(followed?.tags) && followed.tags.some(tag => typeof tag === 'string' && tag.trim());
     const followLine = followedNote && followedTags
@@ -4505,6 +4538,8 @@ $('#clear-data').addEventListener('click',async()=>{
         }));
       });
     });
+    movedNoteId = '';
+    movedNoteView = '';
     await refresh();
     const accessStill = await chrome.permissions.contains({ permissions: ['bookmarks'] });
     const clearedLine = language === 'zh'
@@ -4803,7 +4838,24 @@ $('#restore-defaults').addEventListener('click', async () => {
   }
   toast(t('restoredDefaults'));
 });
-$('#inbox-template-select').addEventListener('change',()=>{ activeReviewTemplateId = $('#inbox-template-select').value; inboxLimit = 100; renderInbox(); });
+$('#inbox-template-select').addEventListener('change',()=>{
+  const drafts = editorDrafts().filter(draft => (draft.value || '').trim());
+  activeReviewTemplateId = $('#inbox-template-select').value;
+  inboxLimit = 100;
+  renderInbox();
+  const still = new Set([...document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]')].map(editor => editor.dataset.noteEditor || editor.dataset.tagEditor || editor.dataset.summaryEditor));
+  const dropped = drafts.filter(draft => !still.has(draft.id));
+  if (!dropped.length) return;
+  const kinds = new Set(dropped.map(draft => draft.kind));
+  const zh = [];
+  const en = [];
+  if (kinds.has('note')) { zh.push('没保存的笔记'); en.push('an unsaved note'); }
+  if (kinds.has('tag')) { zh.push('没保存的标签'); en.push('unsaved tags'); }
+  if (kinds.has('summary')) { zh.push('没保存的摘要'); en.push('an unsaved summary'); }
+  toast(language === 'zh'
+    ? `这条已经不在当前待处理里。${zh.join('、')}没有保存，书签没有改动。切回原来的视图可以再写。`
+    : `That bookmark is no longer in this review view. ${en.join(', ')} ${en.length === 1 ? 'was' : 'were'} not saved, and the bookmark was not changed. Switch back to write it again.`);
+});
 $('#inbox-filter-new').addEventListener('change',()=>{ inboxLimit = 100; renderInbox(); });
 $('#inbox-filter-suggestions').addEventListener('change',()=>{ inboxLimit = 100; renderInbox(); });
 $('#inbox-filter-links').addEventListener('change',()=>{ inboxLimit = 100; renderInbox(); });
@@ -4814,6 +4866,8 @@ $('#save-inbox-template').addEventListener('click',async()=>{
   try {
     const stored = saveReviewTemplate(reviewTemplates, { name, scope, filters });
     const saved = stored[0];
+    const select = $('#inbox-template-select');
+    if (select) select.dataset.keepFilters = '1';
     await persistReviewTemplates(stored, saved.id);
     $('#inbox-template-name').value = '';
     toast(t('inboxTemplateSaved'));
