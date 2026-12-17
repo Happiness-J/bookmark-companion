@@ -164,8 +164,8 @@ function storageNoticeLine() {
   const zh = language === 'zh';
   const parts = storageNotices.map(item => {
     const count = item.count;
-    if (item.kind === 'notes') return zh ? `${count} 条笔记有字段读不全。能读的还显示，读不全的字段不显示。书签还在。` : `${count} saved notes had a field that could not be read. Fields that can be read still show. The bookmarks stay.`;
-    if (item.kind === 'checks') return zh ? `${count} 条检查记录缺了检查时间，结果还在，时间不显示。` : `${count} saved checks are missing when they were checked. The result stays. The time is not shown.`;
+    if (item.kind === 'notes') return zh ? `${count} 条笔记有字段读不全。能读的还显示，读不全的字段不显示。书签还在。` : `${englishCount(count, 'saved note')} had a field that could not be read. Fields that can be read still show. The bookmarks stay.`;
+    if (item.kind === 'checks') return zh ? `${count} 条检查记录缺了检查时间，结果还在，时间不显示。` : `${englishCount(count, 'saved check')} ${count === 1 ? 'is' : 'are'} missing when ${count === 1 ? 'it was' : 'they were'} checked. The result stays. The time is not shown.`;
     if (item.kind === 'checks-gone') return zh ? `${count} 条检查记录读不全，没有算进结果。书签还在。` : `${count} saved checks could not be read, so they are not in the results. The bookmarks stay.`;
     if (item.kind === 'history') return zh ? `${count} 条操作记录缺了当时的位置，所以这里不能撤销。` : `${count} activity records are missing where they happened, so they cannot be undone here.`;
     if (item.kind === 'rules') return zh ? `${count} 条目录规则读不全。认识的开关仍套用，读不全的不套用。` : `${count} folder rules could not be read in full. Switches that can be read still apply. The rest do not.`;
@@ -179,6 +179,16 @@ function storageNoticeLine() {
     return zh ? '有一项已保存的数据读不全。' : 'One saved item could not be read.';
   });
   return parts.join(zh ? '' : ' ');
+}
+function importReportSaveFailure(error) {
+  const full = storageQuotaError(error);
+  return language === 'zh'
+    ? (full
+      ? '插件存储快满了，这次导入说明没有写上。书签已经导入，没有撤回。刷新后计数还在，另一页可能看不到这句说明。删掉一些笔记、检查结果或操作记录后再导入，说明才能记下。'
+      : '这次导入说明没有写上。书签已经导入，没有撤回。刷新后计数还在，另一页可能看不到这句说明。')
+    : (full
+      ? 'Extension storage is nearly full, so this import line was not saved. The bookmarks were imported and were not rolled back. The count stays after a refresh. Another page may not show this line. Remove some notes, check results or activity before the next import if you want the line saved.'
+      : 'This import line was not saved. The bookmarks were imported and were not rolled back. The count stays after a refresh. Another page may not show this line.');
 }
 function storageWriteKind(kind) {
   const zh = language === 'zh';
@@ -196,6 +206,11 @@ function storageWriteKind(kind) {
     empty: ['空文件夹记录', 'the empty-folder record'],
   };
   return names[kind] ? (zh ? names[kind][0] : names[kind][1]) : (zh ? '这项' : 'this');
+}
+function storageFailureFromDataset(value) {
+  const [code, kind] = String(value || '').split(':');
+  const error = code === 'quota' ? { name: 'QuotaExceededError' } : { message: 'write failed' };
+  return kind === 'import' ? importReportSaveFailure(error) : storageFailureText(error, kind || undefined);
 }
 function storageFailureText(error, kind) {
   const full = storageQuotaError(error);
@@ -345,6 +360,7 @@ function currentProviderStatus() {
 function toast(message, options = {}) {
   const node = $('#toast');
   node.textContent = message;
+  delete node.dataset.storageFailure;
   node.hidden = false;
   if (options.key) node.dataset.toastKey = options.key;
   else delete node.dataset.toastKey;
@@ -352,7 +368,10 @@ function toast(message, options = {}) {
   else delete node.dataset.toastArgs;
   toastShownAt = Date.now();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { if (node.textContent === message) node.hidden = true; }, 4000);
+  const stamp = toastShownAt;
+  node.dataset.toastStamp = String(stamp);
+  if (!node.dataset.storageFailure) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) node.hidden = true; }, 4000);
+  return node;
 }
 function syncBookmarkDenial() {
   const note = $('#bookmark-permission-note');
@@ -536,6 +555,8 @@ async function translate() {
     if (paragraph) paragraph.textContent = healthConfirmCopy();
   }
   rewriteOpenImportCopy();
+  const toastNode = $('#toast');
+  if (toastNode && !toastNode.hidden && toastNode.dataset.storageFailure) toastNode.textContent = storageFailureFromDataset(toastNode.dataset.storageFailure);
 }
 
 function rewriteHealthHold(text) {
@@ -743,9 +764,9 @@ async function showUpdateNotice() {
 async function refresh({ reportImport = false } = {}) {
   if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
 
-  const beforeBookmarks = reportImport ? (importSnapshot?.bookmarks || allBookmarks) : null;
-  const beforeFolders = reportImport ? (importSnapshot?.folders || allFolders) : null;
-  if (reportImport) importSnapshot = null;
+  const baseline = reportImport ? bookmarkImportBaseline() : null;
+  const beforeBookmarks = baseline ? baseline.bookmarks : null;
+  const beforeFolders = baseline ? baseline.folders : null;
   const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] });
   hasBookmarkPermission = allowed;
   $('#onboarding').hidden = allowed;
@@ -860,7 +881,11 @@ async function refresh({ reportImport = false } = {}) {
     pendingPeerIndex = false;
     confirmPeerIndexGone().catch(()=>{});
   }
-  if (reportImport) reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
+  if (reportImport) {
+    reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
+    importSnapshot = null;
+    bookmarkImportRefresh = false;
+  }
 }
 
 function semanticSetupGap(baseUrl, model, apiKey) {
@@ -1076,7 +1101,10 @@ function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nex
   const report = { ...change, addedIds, addedFolderIds, at: Date.now() };
   importReportStamp = report.at;
   applyImportReport(report, { announce: true });
-  chrome.storage.local.set({ importReport: report }).catch(() => {});
+  chrome.storage.local.set({ importReport: report }).catch(error => {
+    const node = toast(importReportSaveFailure(error));
+    if (node) node.dataset.storageFailure = `${storageQuotaError(error) ? 'quota' : 'write'}:import`;
+  });
 }
 function analysisFailureReason(code) {
   const zh = language === 'zh';
@@ -1682,15 +1710,23 @@ function renderLibrary() {
   const folderCount = matchedFolders.length ? (language === 'zh' ? `${matchedFolders.length} ${t('folders')}` : englishCount(matchedFolders.length, 'folder')) : '';
   const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
   const listed = Math.min(list.length, displayLimit);
-  const storedBit = storageNoticeLine();
   const counted = !query || searchAll
     ? countTotal
     : (recentOnly ? pool.filter(bookmark => newBookmarkSet.has(bookmark.id)).length : pool.length);
   const base = listed < list.length
     ? t('libraryScopeCount', { scope: scopeName, listed, matched: list.length, shown: list.length, total: counted })
     : libraryCountText(list.length, counted, '', listed, { searching: Boolean(query) });
-  $('#library-count').textContent = `${base}${countExtra}${storedBit ? ` ${storedBit}` : ''}`;
+  $('#library-count').textContent = `${base}${countExtra}`;
   const container = $('#library-list');
+  const storedBit = storageNoticeLine();
+  let storageLine = container.parentElement?.querySelector('#storage-notice');
+  if (storedBit && !query) {
+    if (!storageLine) {
+      storageLine = el('p', 'small', storedBit);
+      storageLine.id = 'storage-notice';
+      container.before(storageLine);
+    } else storageLine.textContent = storedBit;
+  } else storageLine?.remove();
   let importLine = container.parentElement?.querySelector('#import-notice');
   if (importNotice && !query) {
     if (!importLine) {
@@ -5020,7 +5056,9 @@ $('#language-toggle').addEventListener('click', () => {
   const next = language === 'zh' ? 'en' : 'zh';
   languageChoice = next;
   language = next;
+  const heldFailure = $('#toast')?.dataset.storageFailure || '';
   translate();
+  if (heldFailure && $('#toast')) $('#toast').dataset.storageFailure = heldFailure;
   if (view === 'organize') showBatchResult();
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (languageChoice === next) languageChoice = '';
@@ -5028,10 +5066,17 @@ $('#language-toggle').addEventListener('click', () => {
   }).catch(error => {
     if (languageChoice !== next) return;
     languageChoice = '';
-    language = previous;
-    translate();
-    if (view === 'organize') showBatchResult();
-    toast(storageFailureText(error, 'language'));
+    if (heldFailure) {
+      const node = $('#toast');
+      if (node) {
+        node.dataset.storageFailure = heldFailure;
+        node.textContent = storageFailureFromDataset(heldFailure);
+        node.hidden = false;
+      }
+      return;
+    }
+    const node = toast(storageFailureText(error, 'language'));
+    if (node) node.dataset.storageFailure = `${storageQuotaError(error) ? 'quota' : 'write'}:language`;
   });
   languageSave.finally(() => { delete document.documentElement.dataset.languageSave; });
   document.documentElement.dataset.languageSave = '1';
@@ -5251,13 +5296,23 @@ function subscribeBookmarkChanges() {
   if (imported?.addListener && !imported.hasListener?.(onBookmarkImportEnded)) imported.addListener(onBookmarkImportEnded);
 }
 function onBookmarkImportBegan() {
+  if (bookmarkImportRefresh) return;
   importSnapshot = {
     bookmarks: (allBookmarks || []).map(item => ({ id: item.id, url: item.url })),
     folders: (allFolders || []).map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' })),
   };
 }
+function bookmarkImportBaseline() {
+  if (importSnapshot) return importSnapshot;
+  return {
+    bookmarks: (allBookmarks || []).map(item => ({ id: item.id, url: item.url })),
+    folders: (allFolders || []).map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' })),
+  };
+}
 function onBookmarkImportEnded() {
-  scheduleBookmarkRefresh(true);
+  clearTimeout(refreshTimer);
+  bookmarkImportRefresh = true;
+  refresh({ reportImport: true }).catch(()=>toast(t('permissionMissing')));
 }
 let bookmarkImportRefresh = false;
 let importSnapshot = null;
@@ -5302,7 +5357,7 @@ function scheduleBookmarkRefresh(reportImport = false) {
       return scheduleBookmarkRefresh(bookmarkImportRefresh);
     }
     const report = bookmarkImportRefresh;
-    bookmarkImportRefresh = false;
+    if (report) bookmarkImportRefresh = false;
     refresh({ reportImport: report }).catch(()=>toast(t('permissionMissing')));
   },400);
 }

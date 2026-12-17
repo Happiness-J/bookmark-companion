@@ -3801,14 +3801,16 @@ test('damaged storage degrades in place and a large library counts what is liste
     const library = await page.locator('#library-count').textContent();
     assert.match(library, /范围「全部书签」：已列出 50 \/ 匹配 521/);
     assert.match(library, /显示 521 \/ 共 521/);
-    assert.match(library, /2 条笔记有字段读不全/);
-    assert.match(library, /2 条目录规则读不全/);
-    assert.match(library, /1 条已保存配置读不全/);
-    assert.match(library, /带着密钥/);
-    assert.match(library, /1 条本地预设读不全/);
-    assert.match(library, /1 条待处理视图读不全/);
-    assert.match(library, /授权起点读不全/);
-    assert.match(library, /索引进度读不全/);
+    assert.equal(/读不全|带着密钥/.test(library), false);
+    const stored = await page.locator('#storage-notice').innerText();
+    assert.match(stored, /2 条笔记有字段读不全/);
+    assert.match(stored, /2 条目录规则读不全/);
+    assert.match(stored, /1 条已保存配置读不全/);
+    assert.match(stored, /带着密钥/);
+    assert.match(stored, /1 条本地预设读不全/);
+    assert.match(stored, /1 条待处理视图读不全/);
+    assert.match(stored, /授权起点读不全/);
+    assert.match(stored, /索引进度读不全/);
     assert.match(await page.locator('#library-list').innerText(), /pond note/);
     assert.match(await page.locator('#library-list').innerText(), /不发送给 AI/);
     assert.match(await page.locator('#library-list').innerText(), /maple/);
@@ -3872,8 +3874,11 @@ test('damaged storage degrades in place and a large library counts what is liste
     const englishLibrary = await page.locator('#library-count').textContent();
     assert.match(englishLibrary, /In “All bookmarks”: listed 50 of 521/);
     assert.match(englishLibrary, /Showing 521 of 521/);
-    assert.match(englishLibrary, /2 saved notes had a field/);
-    assert.match(englishLibrary, /included a key/);
+    assert.equal(/could not be read|included a key/.test(englishLibrary), false);
+    const englishStored = await page.locator('#storage-notice').innerText();
+    assert.match(englishStored, /2 saved notes had a field/);
+    assert.match(englishStored, /included a key/);
+    assert.equal(englishStored.includes('secret-value'), false);
     assert.equal(englishLibrary.includes('secret-value'), false);
     await page.locator('[data-view="health"]').click();
     const englishHealth = await page.locator('#health-list').innerText();
@@ -8962,6 +8967,124 @@ test('an import updates the other page, waits out its confirm, and rewrites in b
     const stored = await pageA.evaluate(async () => window.chrome.storage.local.get('importReport'));
     assert.equal(JSON.stringify(stored).includes('Brought page'), false);
     assert.equal(JSON.stringify(stored).includes('pair.example'), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a partial note stays beside the import count, and a full store does not roll the import back', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() - 5000 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = { kept: { note: 'kept note', tags: ['maple', 4] } };
+      window.testData.checks = { kept: { status: 'online', httpStatus: 200, checkedAt: 'not-a-time' } };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => {
+      const host = new URL(request.url()).hostname;
+      if (host !== '127.0.0.1' && host !== 'localhost') errors.push(request.url());
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#storage-notice').waitFor();
+    const before = await page.locator('#storage-notice').innerText();
+    assert.match(before, /1 saved note had a field/);
+    assert.match(before, /1 saved check is missing when it was checked/);
+    assert.equal((await page.locator('#library-count').innerText()).includes('could not be read'), false);
+    assert.match(await page.locator('#library-list').innerText(), /kept note/);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children[0];
+      shelf.children.push({ id: 'brought', title: 'Brought page', url: 'https://pair.example/brought', parentId: 'shelf', index: 1, dateAdded: Date.now() });
+      shelf.children.push({ id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'shelf', index: 2, dateAdded: Date.now() });
+      shelf.children.push({ id: 'blank', title: 'Blank shelf', parentId: 'shelf', index: 3, children: [] });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /Import finished/);
+    assert.match(notice, /2 added/);
+    assert.match(notice, /The library now has 3/);
+    assert.match(notice, /1 empty folder was added/);
+    assert.match(notice, /Those 2 are marked New/);
+    const after = await page.locator('#storage-notice').innerText();
+    assert.match(after, /1 saved note had a field/);
+    assert.equal(notice.includes('could not be read'), false);
+    assert.equal(after.includes('2 added'), false);
+    assert.match(await page.locator('#library-count').innerText(), /3 bookmarks/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('导入结束'));
+    await page.waitForFunction(() => (document.querySelector('#storage-notice')?.textContent || '').includes('字段读不全'));
+    const chineseImport = await page.locator('#import-notice').innerText();
+    const chineseStored = await page.locator('#storage-notice').innerText();
+    assert.match(chineseImport, /新增 2 条/);
+    assert.match(chineseImport, /现在一共 3 条/);
+    assert.match(chineseImport, /这次新增的空目录有 1 个/);
+    assert.match(chineseStored, /1 条笔记有字段读不全/);
+    assert.match(chineseStored, /1 条检查记录缺了检查时间/);
+    assert.equal(chineseImport.includes('读不全'), false);
+    assert.equal(chineseStored.includes('新增 2 条'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('Import finished'));
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async () => {
+        const error = new Error('quota');
+        error.name = 'QuotaExceededError';
+        throw error;
+      };
+      window.emitBookmark('import-began');
+      const shelf = window.testTree[0].children[0].children[0];
+      shelf.children.push({ id: 'later', title: 'Later page', url: 'https://pair.example/later', parentId: 'shelf', index: shelf.children.length, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('nearly full'));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /import line was not saved/);
+    assert.match(failed, /were not rolled back/);
+    assert.match(await page.locator('#import-notice').innerText(), /1 added/);
+    assert.match(await page.locator('#import-notice').innerText(), /The library now has 4/);
+    assert.match(await page.locator('#library-list').innerText(), /Later page/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'later')), true);
+    const stored = await page.evaluate(async () => window.chrome.storage.local.get('importReport'));
+    assert.equal(JSON.stringify(stored).includes('Later page'), false);
+    assert.equal(JSON.stringify(stored).includes('pair.example'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const probe = await page.evaluate(() => ({
+      toast: document.querySelector('#toast')?.textContent || '',
+      hidden: document.querySelector('#toast')?.hidden,
+      failure: document.querySelector('#toast')?.dataset.storageFailure || '',
+      lang: document.documentElement.lang,
+    }));
+    if (!probe.toast.includes('快满了')) throw new Error(JSON.stringify(probe));
+    const chineseFail = await page.locator('#toast').innerText();
+    assert.match(chineseFail, /导入说明没有写上/);
+    assert.match(chineseFail, /没有撤回/);
+    assert.match(await page.locator('#import-notice').innerText(), /新增 1 条/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
