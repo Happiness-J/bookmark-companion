@@ -765,7 +765,8 @@ async function refresh({ reportImport = false } = {}) {
   await showUpdateNotice();
   const peerDetailNow = peerDetail($('#semantic-status'));
   const peerBusy = $('#semantic-status')?.dataset.peer === '1' && !peerDetailNow.clear && !peerDetailNow.indexGone;
-  rememberSemanticStatus({ external: true }).catch(()=>{});
+  if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
+  else rewritePeerWork();
   if (pendingPeerIndex && !peerBusy) {
     pendingPeerIndex = false;
     confirmPeerIndexGone().catch(()=>{});
@@ -3000,6 +3001,9 @@ function showSemanticStatus(text, detail) {
 }
 function semanticStatusFromDetail(detail) {
   if (!detail || typeof detail !== 'object') return '';
+  if (detail.kind === 'index') {
+    return `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`;
+  }
   if (detail.kind === 'search') {
     const unfinished = detail.done ? '' : (language === 'zh'
       ? `索引还没建完。${semanticProgressLine(detail.state || {}, language)}`
@@ -3029,6 +3033,11 @@ function semanticProgressText(state) {
 }
 async function semanticAction(build) {
   if (semanticActive || analysisController || aiSingleActive) return;
+  const peerNode = $('#semantic-status');
+  if (peerNode?.dataset.peer === '1') {
+    delete peerNode.dataset.peer;
+    delete peerNode.dataset.peerDetail;
+  }
   const latest = await chrome.storage.local.get({protectionRules:{},metadata:{}}); protectionRules = latest.protectionRules; metadata = latest.metadata;
   const live = flattenBookmarks(await chrome.bookmarks.getTree()); allBookmarks = live.bookmarks; allFolders = live.folders; folderMap = new Map(allFolders.map(item=>[item.id,item]));
   const baseUrl = $('#ai-endpoint').value.trim(), model = $('#embedding-model').value.trim(), apiKey = $('#ai-key').value;
@@ -3108,7 +3117,12 @@ async function semanticAction(build) {
         restart = true; state = await runSemanticIndex({...options,restart});
       }
       const saved = await getSemanticIndexState({ store, baseUrl, model });
-      showSemanticStatus(`${semanticProgressLine(state, language)} ${semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension })}`);
+      showSemanticStatus(`${semanticProgressLine(state, language)} ${semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension })}`, {
+        kind: 'index',
+        state,
+        stored: saved.records,
+        dimension: saved.dimension,
+      });
       pendingSemanticNotice = true;
     } else {
       $('#semantic-results').replaceChildren();
@@ -3573,10 +3587,11 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
       const back = dialog.returnFocus || returnFocus;
       if (back && back.isConnected && back !== document.body) back.focus();
     };
-    cancel.addEventListener('click', () => finish(false));
-    proceed.addEventListener('click', () => finish(true));
-    dialog.addEventListener('click', event => { if (event.target === dialog) finish(false); });
-    dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); finish(false); } });
+    const wakeRefresh = () => scheduleBookmarkRefresh(false);
+    cancel.addEventListener('click', () => { finish(false); wakeRefresh(); });
+    proceed.addEventListener('click', () => { finish(true); wakeRefresh(); });
+    dialog.addEventListener('click', event => { if (event.target === dialog) { finish(false); wakeRefresh(); } });
+    dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); finish(false); wakeRefresh(); } });
 
   });
 }
@@ -4079,13 +4094,15 @@ $('#clear-data').addEventListener('click',async()=>{
     });
     await refresh();
     const accessStill = await chrome.permissions.contains({ permissions: ['bookmarks'] });
-    showSemanticStatus(language === 'zh'
+    const clearedLine = language === 'zh'
       ? (accessStill
         ? '插件数据已清除，按意思找的本地向量索引也清掉了。书签、保护规则、已保存的服务配置和授权起点还在。书签权限没有撤销。要再按意思找，需要重新建立索引。'
         : '插件数据已清除，按意思找的本地向量索引也清掉了。保护规则、已保存的服务配置和授权起点还在。书签权限仍是关掉的，所以这里读不到书签。要再按意思找，先允许访问书签，再重新建立索引。')
       : (accessStill
         ? 'Extension data is cleared, including the local search-by-meaning index. Bookmarks, protection rules, saved provider profiles and the access baseline are still here. Bookmark access was not revoked. Search by meaning needs a new index.'
-        : 'Extension data is cleared, including the local search-by-meaning index. Protection rules, saved provider profiles and the access baseline are still here. Bookmark access is still off, so bookmarks cannot be read here. Allow bookmark access, then build the index again before searching by meaning.'));
+        : 'Extension data is cleared, including the local search-by-meaning index. Protection rules, saved provider profiles and the access baseline are still here. Bookmark access is still off, so bookmarks cannot be read here. Allow bookmark access, then build the index again before searching by meaning.');
+    showSemanticStatus(clearedLine);
+    toast(clearedLine);
     $('#semantic-results')?.replaceChildren();
   } catch (error) {
     if (error?.message === 'busy') {
@@ -4637,7 +4654,8 @@ function onStoredViewChanged(changes, area) {
   const runningOnly = keys.every(key => key === 'semanticProgress' || key === 'analysisJob');
   const analysisSettled = 'analysisJob' in changes && analysisStillRunning(changes.analysisJob.oldValue) && !analysisStillRunning(changes.analysisJob.newValue);
   const indexSettled = 'semanticRevision' in changes;
-  if (looksLikeDataClear(changes)) showPeerClear();
+  if (looksLikeDataClear(changes) && !semanticActive) showPeerClear();
+  else if (!semanticActive && $('#semantic-status')?.dataset.peer === '1' && peerDetail($('#semantic-status')).clear && !localDataClear) rewritePeerWork();
   else if ('semanticRevision' in changes && !('semanticProgress' in changes) && changes.semanticRevision.newValue !== changes.semanticRevision.oldValue) pendingPeerIndex = true;
   notePeerProtection(changes);
   const node = $('#semantic-status');
@@ -4667,12 +4685,36 @@ function onBookmarkImportEnded() {
   scheduleBookmarkRefresh(true);
 }
 let bookmarkImportRefresh = false;
+function pageBusyForRefresh() {
+  if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
+  return Boolean($('#action-confirm') || operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen());
+}
+async function followStoredView() {
+  const kept = await chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, searchEngines: ['google', 'bing'] });
+  const previous = language;
+  const storedViewLanguage = storedLanguage(kept.language, language);
+  if (languageChoice) language = languageChoice;
+  else if (document.documentElement.dataset.languageSave === '1' && (previous === 'en' || previous === 'zh')) language = previous;
+  else language = storedViewLanguage;
+  const sortControl = $('#library-sort');
+  if (sortControl) sortControl.value = storedLibrarySort(kept.librarySort);
+  const newOnlyControl = $('#new-only');
+  if (newOnlyControl) newOnlyControl.checked = kept.newOnly === true;
+  const engines = storedSearchEngines(kept.searchEngines);
+  for (const id of SEARCH_ENGINE_IDS) {
+    const box = $(`#engine-${id}`);
+    if (box) box.checked = engines.includes(id);
+  }
+  if (language !== previous) await translate();
+}
 function scheduleBookmarkRefresh(reportImport = false) {
   if (reportImport) bookmarkImportRefresh = true;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(()=>{
-    if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
-    if ($('#action-confirm') || operationActive || analysisController || semanticActive || aiSingleActive || controller || editingOperation || confirmInFlight || noteDraftsOpen()) return scheduleBookmarkRefresh(false);
+    if (pageBusyForRefresh()) {
+      followStoredView().catch(()=>{});
+      return scheduleBookmarkRefresh(false);
+    }
     const report = bookmarkImportRefresh;
     bookmarkImportRefresh = false;
     refresh({ reportImport: report }).catch(()=>toast(t('permissionMissing')));

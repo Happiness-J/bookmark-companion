@@ -3704,7 +3704,17 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     pageA.once('dialog', dialog => dialog.dismiss());
     await pageA.locator('#clear-data').click();
     await pageA.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
-    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('插件数据已清除'));
+    try {
+      await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('插件数据已清除'), null, { timeout: 5000 });
+    } catch (error) {
+      const probe = await pageA.evaluate(() => ({
+        status: document.querySelector('#semantic-status')?.textContent || '',
+        toast: document.querySelector('#toast')?.textContent || '',
+        dialog: document.querySelector('#action-confirm')?.textContent || '',
+        view: document.querySelector('.nav-button.active')?.textContent || '',
+      }));
+      throw new Error(`clear stuck ${JSON.stringify(probe)} ${error.message}`);
+    }
     await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页清除了插件数据'));
     assert.match(await pageB.locator('#semantic-status').textContent(), /目录规则/);
     await pageB.locator('#language-toggle').click();
@@ -6959,6 +6969,161 @@ test('revoking access keeps language and sort, and clearing data does not turn a
     assert.match(english, /Search pages: not allowed/);
     assert.equal(english.includes('not allowed yet'), false);
     assert.equal(await page.locator('#engine-ddg').isChecked(), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('one page clearing data updates the other page, and both clears do not double-wipe', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() },
+      ] },
+      { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: '1', index: 1, dateAdded: Date.now() - 1000 },
+    ] }] }];
+    const shared = { data: {} };
+    await context.exposeBinding('__bcRead', () => structuredClone(shared.data));
+    await context.exposeBinding('__bcWrite', async (_source, values) => {
+      const before = structuredClone(shared.data);
+      Object.assign(shared.data, structuredClone(values));
+      const changes = {};
+      for (const key of Object.keys(values)) changes[key] = { oldValue: before[key], newValue: shared.data[key] };
+      for (const other of context.pages()) {
+        other.evaluate(next => {
+          for (const listener of window.storageListeners || []) listener(next, 'local');
+        }, changes).catch(() => {});
+      }
+      return true;
+    });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local = {
+        get: async keys => {
+          const source = await window.__bcRead();
+          if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+          if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+          return { ...keys, ...source };
+        },
+        set: async values => { await window.__bcWrite(values); },
+      };
+    });
+    const pageA = await context.newPage();
+    const pageB = await context.newPage();
+    const errors = [];
+    for (const page of [pageA, pageB]) page.on('pageerror', error => errors.push(error.message));
+    const url = `http://127.0.0.1:${server.address().port}/index.html`;
+    await pageA.goto(url);
+    await pageB.goto(url);
+    await pageA.locator('#grant-bookmarks').click();
+    await pageB.locator('#grant-bookmarks').click();
+    await pageA.locator('#workspace').waitFor({ state: 'visible' });
+    await pageB.locator('#workspace').waitFor({ state: 'visible' });
+    await pageA.locator('#library-list').getByText('Kept page').waitFor();
+    await pageA.evaluate(() => window.chrome.storage.local.set({
+      metadata: { kept: { note: 'hand note stays here', summary: 'short brief', tags: ['guide-tag'] } },
+      checks: { kept: { status: 'online', httpStatus: 200, checkedAt: 1 } },
+      history: [{ id: 'moved', bookmarkId: 'kept', url: 'https://pair.example/kept', title: 'Kept page', fromId: '1', toId: 'shelf', fromPath: 'Bookmarks bar', toPath: 'Bookmarks bar / Shelf', at: 1, state: 'applied' }],
+      protectionRules: { shelf: { protect: true, noCloud: true } },
+      profiles: [{ id: 'setup', name: 'Mock setup', baseUrl: 'https://ai.example/v1', model: 'model-one', embeddingModel: 'embed-one' }],
+      librarySort: 'title',
+      searchEngines: ['google'],
+      emptyFolderActions: { shelf: { action: 'hide' } },
+      reviewTemplates: [{ id: 'saved-view', name: 'Saved view', scope: 'all', filters: { new: true } }],
+      localModelPresets: [{ id: 'local-one', name: 'Local one', endpoint: 'http://127.0.0.1:9/v1', model: 'local-model' }],
+      analysisJob: null,
+    }));
+    await pageA.locator('#library-list').getByText('hand note stays here').waitFor();
+    await pageB.locator('#library-list').getByText('hand note stays here').waitFor();
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#protection-card').evaluate(node => {
+      const fold = node.closest('details');
+      if (fold) fold.open = true;
+    });
+    await pageB.locator('#protected-folder').selectOption('shelf');
+    await pageB.locator('#rule-noCloud').check();
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#clear-data').scrollIntoViewIfNeeded();
+    await pageB.locator('#clear-data').click({ force: true });
+    await pageB.locator('#action-confirm').waitFor();
+    const openConfirm = await pageB.locator('#action-confirm').innerText();
+    assert.match(openConfirm, /笔记 1 条/);
+    assert.match(openConfirm, /摘要 1 条/);
+    assert.match(openConfirm, /标签 1 条/);
+    assert.match(openConfirm, /保护规则/);
+    await pageA.locator('#language-toggle').click();
+    await pageB.waitForFunction(() => document.documentElement.lang === 'en');
+    await pageB.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('1 note'));
+    const englishConfirm = await pageB.locator('#action-confirm').innerText();
+    assert.match(englishConfirm, /1 summary/);
+    assert.match(englishConfirm, /1 tag set/);
+    assert.match(englishConfirm, /Leaves Chrome bookmarks/);
+    assert.equal(await pageB.locator('#rule-noCloud').isChecked(), true);
+    assert.match(await pageB.locator('#protection-status').innerText(), /not saved|unsaved|Another page/i);
+    await pageB.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await pageA.locator('#language-toggle').click();
+    await pageB.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await pageA.locator('[data-view="settings"]').click();
+    await pageA.locator('#clear-data').click();
+    await pageA.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await pageA.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('插件数据已清除'));
+    await pageB.locator('[data-view="library"]').click();
+    await pageB.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('Kept page') && !(document.querySelector('#library-list')?.textContent || '').includes('hand note'));
+    assert.equal((await pageB.locator('#library-list').innerText()).includes('guide-tag'), false);
+    assert.match(await pageB.locator('#semantic-status').innerText(), /另一页清除了插件数据/);
+    assert.match(await pageB.locator('#semantic-status').innerText(), /目录规则/);
+    const keptRules = await pageB.evaluate(async () => (await window.chrome.storage.local.get('protectionRules')).protectionRules);
+    assert.equal(keptRules.shelf.protect, true);
+    assert.equal(keptRules.shelf.noCloud, true);
+    const stored = await pageA.evaluate(async () => window.chrome.storage.local.get(['metadata', 'checks', 'history', 'language', 'librarySort']));
+    assert.deepEqual(stored.metadata, {});
+    assert.deepEqual(stored.checks, {});
+    assert.deepEqual(stored.history, []);
+    assert.equal(stored.language, 'zh');
+    assert.equal(stored.librarySort, 'title');
+    await pageB.locator('[data-view="settings"]').click();
+    await pageB.locator('#clear-data').evaluate(node => node.click());
+    await pageB.locator('#action-confirm').waitFor();
+    const second = await pageB.locator('#action-confirm').innerText();
+    assert.match(second, /笔记 0 条/);
+    await pageB.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await pageB.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('插件数据已清除'));
+    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页清除了插件数据'));
+    await pageB.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await pageB.locator('#embedding-model').fill('embed-one');
+    await pageB.locator('#ai-key').fill('fake-key');
+    await pageB.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    pageB.once('dialog', dialog => dialog.accept());
+    await pageB.locator('#build-index').click();
+    await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('索引建完'));
+    const bodies = await pageB.evaluate(() => window.testRequests.map(item => String(item.body || '')));
+    assert.equal(bodies.some(body => body.includes('hand note')), false);
+    assert.equal(bodies.some(body => body.includes('pair.example/open')), true);
+    assert.equal(bodies.some(body => body.includes('pair.example/kept')), false);
+    await pageA.locator('#language-toggle').click();
+    await pageB.waitForFunction(() => document.documentElement.lang === 'en');
+    const englishStatus = await pageB.locator('#semantic-status').innerText();
+    assert.match(englishStatus, /Index finished/);
+    assert.match(englishStatus, /Looked at 1 of 1/);
+    assert.match(englishStatus, /not a note you wrote/);
+    assert.equal(englishStatus.includes('索引建完'), false);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
