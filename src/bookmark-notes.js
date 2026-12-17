@@ -38,14 +38,16 @@ export const SUMMARY_MAX_LENGTH = 2000;
 
 // A fresh analysis replaces the summary, tags and folder guess.
 // A note the person already wrote stays on the same entry.
-// A summary the person edited stays too; analysis does not overwrite it.
+// A summary or tags the person edited stay too; analysis does not overwrite them.
 export function mergeAnalysisResult(entry, result) {
   const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
   const incoming = result && typeof result === 'object' && !Array.isArray(result) ? result : {};
   if (current.summaryEdited !== true) {
     current.summary = typeof incoming.summary === 'string' ? incoming.summary : '';
   }
-  current.tags = Array.isArray(incoming.tags) ? incoming.tags.slice(0, TAG_MAX_COUNT) : [];
+  if (current.tagsEdited !== true) {
+    current.tags = Array.isArray(incoming.tags) ? incoming.tags.slice(0, TAG_MAX_COUNT) : [];
+  }
   current.suggestedFolderId = incoming.suggestedFolderId ?? null;
   current.basis = incoming.basis || 'title-url';
   current.evidenceQuote = typeof incoming.evidenceQuote === 'string' ? incoming.evidenceQuote : '';
@@ -84,6 +86,8 @@ export function applyUserTags(entry, value) {
     tags.push(tag);
   }
   const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
+  // The edited flag stays so a later analysis does not put its own tags back.
+  current.tagsEdited = true;
   if (!tags.length) {
     delete current.tags;
     return { ok: true, removed: true, entry: Object.keys(current).length ? current : null };

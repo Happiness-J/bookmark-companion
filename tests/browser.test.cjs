@@ -3266,19 +3266,22 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     await page.locator('#ai-model').fill('mock-model');
     await page.locator('#ai-key').fill('mock-key');
     await page.locator('#run-ai').click();
-    await page.waitForFunction(() => /summary you edited/i.test(document.querySelector('#ai-status')?.textContent || ''));
+    await page.waitForFunction(() => /summary you edited/i.test(document.querySelector('#ai-status')?.textContent || '') && /tags you edited/i.test(document.querySelector('#ai-status')?.textContent || ''));
     assert.match(dialogs.at(-1) || '', /Kept page/);
     await page.locator('[data-view="library"]').click();
     const after = await kept().innerText();
     assert.match(after, /hand brief about ponds/);
     assert.match(after, /Summary you edited/);
     assert.match(after, /pond note/);
-    assert.match(after, /test/);
+    assert.match(after, /Tags you edited/);
+    assert.match(after, /maple/);
+    assert.match(after, /cedar/);
+    assert.equal((await page.evaluate(() => window.testData.metadata.kept.tags.join(','))), 'maple,cedar');
     assert.doesNotMatch(after, /Synthetic result/);
     await page.locator('#search-input').fill('Kept page');
     await page.locator('#library-list .move-select').first().selectOption('inner');
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Bookmark moved'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('note and tags still follow'));
     assert.equal(await page.evaluate(() => window.testData.metadata.kept.note), 'pond note');
     assert.equal(await page.evaluate(() => window.testData.metadata.kept.summary), 'hand brief about ponds');
     await page.evaluate(() => {
@@ -3300,7 +3303,8 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     const restored = Object.values(carried).find(item => item.note === 'pond note');
     assert.equal(restored.summary, 'hand brief about ponds');
     assert.equal(restored.summaryEdited, true);
-    assert.deepEqual(restored.tags, ['test']);
+    assert.equal(restored.tagsEdited, true);
+    assert.deepEqual(restored.tags, ['maple', 'cedar']);
     await page.locator('[data-view="settings"]').click();
     const dataDownload = page.waitForEvent('download');
     await page.locator('#export-data').click();
@@ -3310,7 +3314,7 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     const exported = Object.values(payload.metadata).find(item => item.note === 'pond note');
     assert.equal(exported.summary, 'hand brief about ponds');
-    assert.deepEqual(exported.tags, ['test']);
+    assert.deepEqual(exported.tags, ['maple', 'cedar']);
     assert.equal('semanticIndex' in payload, false);
     const htmlDownload = page.waitForEvent('download');
     await page.locator('#export-bookmarks').click();
@@ -4623,7 +4627,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Edit tags' }).click();
     await page.locator('[data-tag-editor] input').fill('maple, cedar');
     await page.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags saved'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not replace these tags'));
     const edited = await page.evaluate(() => window.testData.metadata.t1);
     assert.deepEqual(edited.tags, ['maple', 'cedar']);
     assert.equal(edited.summary, 'cedar brief about ponds');
@@ -4650,12 +4654,16 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('was not replaced'));
     assert.equal((await page.evaluate(() => window.testData.metadata.t1.summary)), 'hand brief about ponds');
     assert.equal((await page.evaluate(() => window.testData.metadata.t1.note)), 'handwritten oak-note');
-    assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']);
+    assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['maple', 'cedar']);
+    const keptStatus = await page.locator('#ai-status').textContent();
+    assert.match(keptStatus, /Tags you edited are still there/);
     await page.locator('[data-view="library"]').click();
-    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Edit tags' }).click();
-    await page.locator('[data-tag-editor] input').fill('maple, cedar');
-    await page.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags saved'));
+    const keptRow = await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).innerText();
+    assert.match(keptRow, /Tags you edited/);
+    assert.match(keptRow, /maple/);
+    await page.locator('#search-input').fill('maple');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('tag'));
+    await page.locator('#search-input').fill('');
     const editedRow = await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).innerText();
     assert.match(editedRow, /Summary you edited/);
     assert.match(editedRow, /hand brief about ponds/);
@@ -4664,8 +4672,9 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').waitFor();
     await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').selectOption('3');
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('moved'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('note and tags still follow'));
     assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['maple', 'cedar']);
+    assert.equal((await page.evaluate(() => window.testData.metadata.t1.note)), 'handwritten oak-note');
     await page.evaluate(() => {
       const folder = window.testTree[0].children[0].children.find(item => item.id === '3');
       folder.children.push({ id: 't3', title: 'Plain title', url: 'https://example.test/one', parentId: '3', index: folder.children.length });

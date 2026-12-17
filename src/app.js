@@ -106,7 +106,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 // data" can reset it to null for old installs.
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
-let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
+let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, analysisKeptTags = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
 let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
@@ -816,6 +816,11 @@ function renderAnalysisProgress(job) {
       ? '你改过的摘要还在，这一批没有盖掉它。'
       : 'A summary you edited is still there. This batch did not replace it.'));
   }
+  if (analysisKeptTags && job.complete?.length) {
+    container.append(el('p','', language === 'zh'
+      ? '你改过的标签还在，这一批没有盖掉。'
+      : 'Tags you edited are still there. This batch did not replace them.'));
+  }
   for (const index of job.processing || []) {
     const bookmarks = job.bookmarks.slice(index*20,(index+1)*20);
     const names = bookmarks.map(item=>item.title).join(language === 'zh' ? '、' : ', ');
@@ -949,7 +954,12 @@ function bookmarkRow(bookmark) {
     if (extra.evidenceAt) main.append(el('div','bookmark-path',`${language === 'zh' ? '分析时间' : 'Analyzed'}: ${new Date(extra.evidenceAt).toLocaleString()}`));
   }
   if (extra?.evidenceStatus && extra.evidenceStatus !== 'ok' && extra.evidenceStatus !== 'not-requested') main.append(el('div','bookmark-path',`${language === 'zh' ? '网页获取状态' : 'Page retrieval'}: ${extra.evidenceStatus}`));
-  if (Array.isArray(extra?.tags)) for (const tag of extra.tags) if (typeof tag === 'string' && tag.trim()) main.append(el('span','tag',tag));
+  if (Array.isArray(extra?.tags) && extra.tags.some(tag => typeof tag === 'string' && tag.trim())) {
+    if (extra.tagsEdited === true) main.append(el('div','bookmark-path', language === 'zh' ? '你改过的标签' : 'Tags you edited'));
+    for (const tag of extra.tags) if (typeof tag === 'string' && tag.trim()) main.append(el('span','tag',tag));
+  } else if (extra?.tagsEdited === true) {
+    main.append(el('div','bookmark-path', language === 'zh' ? '你去掉的标签还空着，这次分析不会再写回。' : 'Tags you removed stay empty. A later analysis does not write them back.'));
+  }
   row.append(icon,main); return { row, main };
 }
 function noteDraftsOpen() {
@@ -1073,7 +1083,7 @@ function openTagEditor(bookmark) {
   field.value = current.join(', ');
   field.dataset.openedTags = field.value;
   field.setAttribute('aria-label', language === 'zh' ? '标签' : 'Tags');
-  const hint = el('p', 'small', language === 'zh' ? '用逗号分开。留空再保存会去掉标签。摘要还在。最多 8 个，每个最多 40 字。改标签不会改书签，也不会改摘要。' : 'Separate tags with commas. Saving an empty field removes them. A summary stays. 8 tags at most, 40 characters each. Editing tags does not change the bookmark or the summary.');
+  const hint = el('p', 'small', language === 'zh' ? '用逗号分开。留空再保存会去掉标签。摘要还在。最多 8 个，每个最多 40 字。改标签不会改书签，也不会改摘要。保存后，以后的分析不会盖掉这些标签。' : 'Separate tags with commas. Saving an empty field removes them. A summary stays. 8 tags at most, 40 characters each. Editing tags does not change the bookmark or the summary. After you save, a later analysis does not replace these tags.');
   const save = el('button', 'button primary small-button', language === 'zh' ? '保存标签' : 'Save tags');
   save.type = 'submit';
   const cancel = el('button', 'button subtle small-button', language === 'zh' ? '取消' : 'Cancel');
@@ -1114,10 +1124,10 @@ async function saveUserTags(bookmark, value, button) {
     const changedElsewhere = openedTags !== storedTags && openedTags !== value;
     const removedNow = !(Array.isArray(metadata[bookmark.id]?.tags) && metadata[bookmark.id].tags.some(tag => String(tag).trim()));
     toast(changedElsewhere
-      ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。' : 'Tags were saved from this page. What the other page had open is not what stayed.')
+      ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这些标签。' : 'Tags were saved from this page. What the other page had open is not what stayed. A later analysis does not replace these tags.')
       : removedNow
-      ? (language === 'zh' ? '标签已去掉。书签和摘要还在。' : 'Tags removed. The bookmark and summary are still there.')
-      : (language === 'zh' ? '标签已保存。书签和摘要没有改动。' : 'Tags saved. The bookmark and summary were not changed.'));
+      ? (language === 'zh' ? '标签已去掉。书签和摘要还在。以后的分析不会再写回标签。' : 'Tags removed. The bookmark and summary are still there. A later analysis will not write tags back.')
+      : (language === 'zh' ? '标签已保存。书签和摘要没有改动。以后的分析不会盖掉这些标签。' : 'Tags saved. The bookmark and summary were not changed. A later analysis does not replace these tags.'));
     render();
   } catch (error) {
     button.disabled = false;
@@ -2268,7 +2278,19 @@ async function moveBookmark(bookmark, folderId, button) {
       toast(language === 'zh' ? '书签已移动，但操作记录更新失败；请手动核对。' : 'Moved, but the change log could not be updated. Please review manually.');
       await refresh(); return;
     }
-    recentActivityId = entry.id; toast(t('moved')); await refresh();
+    recentActivityId = entry.id;
+    const followed = metadata[bookmark.id];
+    const followedNote = Boolean(noteText(followed).trim());
+    const followedTags = Array.isArray(followed?.tags) && followed.tags.some(tag => typeof tag === 'string' && tag.trim());
+    const followLine = followedNote && followedTags
+      ? (language === 'zh' ? '笔记和标签还跟着这条。' : 'The note and tags still follow this bookmark.')
+      : followedNote
+        ? (language === 'zh' ? '笔记还跟着这条。' : 'The note still follows this bookmark.')
+        : followedTags
+          ? (language === 'zh' ? '标签还跟着这条。' : 'The tags still follow this bookmark.')
+          : '';
+    toast(followLine ? `${t('moved')} ${followLine}` : t('moved'));
+    await refresh();
     await noteIndexAfterChange('move', 1, '#library-list');
     });
   } catch (error) {
@@ -2932,6 +2954,7 @@ async function runBatchAnalysis(mode) {
   if (analysisController || aiSingleActive) { releaseAnalysisBusy(); return; }
   analysisAccepted = true;
   analysisKeptSummary = false;
+  analysisKeptTags = false;
   analysisController = new AbortController();
   try {
     await navigator.locks.request('bookmark-companion-analysis',{ifAvailable:true},async lock=>{
@@ -2985,8 +3008,10 @@ async function runBatchAnalysis(mode) {
           const live = flattenBookmarks(await chrome.bookmarks.getTree()); const current = new Map(live.bookmarks.map(item=>[item.id,item])); const folders = new Map(live.folders.map(item=>[item.id,item]));
           const state = await chrome.storage.local.get({metadata:{},protectionRules:{}}); const next={...state.metadata};
           const keptWritten = results.some(item => next[item.id]?.summaryEdited === true);
+          const keptTags = results.some(item => next[item.id]?.tagsEdited === true);
           for (const item of results) { const before=bookmarks.find(bookmark=>bookmark.id===item.id), now=current.get(item.id); if (!before || !now || now.url!==before.url || now.title!==before.title || now.path!==before.path || effectiveRules(now,folders,state.protectionRules).noCloud) throw new Error('changed'); next[item.id]=mergeAnalysisResult(next[item.id], item); }
           if (keptWritten) analysisKeptSummary = true;
+          if (keptTags) analysisKeptTags = true;
           await chrome.storage.local.set({metadata:next}); metadata=next;
         })
       });
@@ -3536,25 +3561,30 @@ async function runAi() {
     const usable = results.filter(item => item.summary.trim() || item.tags.length || item.suggestedFolderId);
     let savedCount = 0;
     let keptWrittenSummary = false;
+    let keptWrittenTags = false;
     await withMetadataLock(async()=>{
     const current = flattenBookmarks(await chrome.bookmarks.getTree()); const currentMap = new Map(current.bookmarks.map(item=>[item.id,item])); const currentFolders = new Map(current.folders.map(item=>[item.id,item]));
     const currentRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
     const saved = await chrome.storage.local.get({metadata:{}}); const updated = {...saved.metadata};
     keptWrittenSummary = usable.some(item => updated[item.id]?.summaryEdited === true);
+    keptWrittenTags = usable.some(item => updated[item.id]?.tagsEdited === true);
     for (const item of usable) { const before=selected.find(bookmark=>bookmark.id===item.id), now=currentMap.get(item.id); if (before && now && now.url===before.url && now.title===before.title && now.path===before.path && !effectiveRules(now,currentFolders,currentRules).noCloud) { updated[item.id] = mergeAnalysisResult(updated[item.id], {summary:item.summary,tags:item.tags,suggestedFolderId:item.suggestedFolderId,basis:'title-url',evidenceQuote:'',evidenceStatus:'not-requested',evidenceAt:Date.now(),updatedAt:Date.now()}); savedCount++; } }
     await chrome.storage.local.set({metadata:updated}); metadata=updated;
     });
     aiTargetId = null; paintRunAiLabel();
     const emptyCount = results.length - usable.length;
     const changedCount = usable.length - savedCount;
+    const keptBits = [];
+    if (keptWrittenSummary) keptBits.push(language === 'zh' ? '你改过的摘要还在，没有被这次分析盖掉。' : 'A summary you edited is still there and was not replaced.');
+    if (keptWrittenTags) keptBits.push(language === 'zh' ? '你改过的标签还在，没有被这次分析盖掉。' : 'Tags you edited are still there and were not replaced.');
     if (!usable.length) $('#ai-status').textContent = t('aiFailEmpty');
-    else if (savedCount === results.length) $('#ai-status').textContent = keptWrittenSummary
-      ? (language === 'zh' ? `${t('aiDone')} 你改过的摘要还在，没有被这次分析盖掉。` : `${t('aiDone')} A summary you edited is still there and was not replaced.`)
+    else if (savedCount === results.length) $('#ai-status').textContent = keptBits.length
+      ? `${t('aiDone')} ${keptBits.join(' ')}`
       : t('aiDone');
     else {
       const parts = [];
       if (savedCount) parts.push(language === 'zh' ? `已保存 ${savedCount} 条。` : `Saved ${savedCount}.`);
-      if (keptWrittenSummary) parts.push(language === 'zh' ? '你改过的摘要还在，没有被这次分析盖掉。' : 'A summary you edited is still there and was not replaced.');
+      parts.push(...keptBits);
       if (emptyCount) parts.push(language === 'zh' ? `${emptyCount} 条没有建议，没有保存。` : `${emptyCount} had no suggestion and were not saved.`);
       if (changedCount) parts.push(language === 'zh' ? `${changedCount} 条在分析时变了，没有保存。` : `${changedCount} changed during analysis and were not saved.`);
       parts.push(language === 'zh' ? '书签没有改动。可以再试一次。' : 'No bookmarks were changed. You can try again.');
