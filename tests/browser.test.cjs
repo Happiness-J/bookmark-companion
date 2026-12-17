@@ -542,7 +542,9 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.waitForFunction(() => (document.querySelector('#semantic-results .bookmark-why')?.textContent || '').includes('笔记不在向量里'));
     assert.match(await page.locator('#semantic-status').textContent(), /列出/);
     assert.match(await page.locator('#semantic-status').textContent(), /搜索词已经发给这个服务/);
+    assert.match(await page.locator('#semantic-status').textContent(), /你写的笔记不在索引请求里/);
     await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('A note you wrote is not in an index request'));
     await page.waitForFunction(() => (document.querySelector('#semantic-results .bookmark-why')?.textContent || '').includes('A note is not in the vector'));
     await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'a').title = 'Modified after index'; });
     page.once('dialog', dialog => dialog.accept());
@@ -734,6 +736,11 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(afterClear.analysisJob, null);
     assert.equal(afterClear.semanticIndex, null);
     assert.match(await page.locator('#semantic-status').textContent(), /本地向量索引也清掉了/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Extension data is cleared'));
+    assert.match(await page.locator('#semantic-status').textContent(), /needs a new index/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('本地向量索引也清掉了'));
     const indexLeft = await page.evaluate(async () => {
       const db = await new Promise((resolve, reject) => {
         const request = indexedDB.open('bookmark-companion-semantic-index');
@@ -8606,6 +8613,117 @@ test('an imported empty folder is listed, deleted, and restored at the same dept
     await page.locator('[data-view="organize"]').click();
     assert.match(await page.locator('#empty-folder-list').innerText(), /empty folders with this name sit beside this row/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('clearing data leaves the index empty, and a rebuild counts what is left to send', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: '1', index: 0 },
+      { id: 'plain', title: 'Plain page', url: 'https://notes.example/plain', parentId: '1', index: 1 },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    const kept = page.locator('#library-list .bookmark-row', { hasText: 'Kept page' });
+    await kept.getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.locator('[data-note-editor="kept"] textarea').fill('orchid-mark only in the note');
+    await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not include this note'));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#embedding-model').fill('embedding-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Index finished'));
+    const built = await page.locator('#semantic-status').textContent();
+    assert.match(built, /Looked at 2 of 2/);
+    assert.match(built, /Newly saved 2 in total/);
+    assert.match(built, /Everything in this pass has been looked at/);
+    assert.match(built, /This model has 2 saved rows/);
+    const indexBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).map(item => String(item.body || '')));
+    assert.equal(indexBodies.some(body => body.includes('orchid-mark')), false);
+    assert.equal(indexBodies.some(body => body.includes('Kept page')), true);
+    await page.locator('#clear-data').click();
+    const clearDialog = await page.locator('#action-confirm').innerText();
+    assert.match(clearDialog, /1 note/);
+    assert.match(clearDialog, /2 search-by-meaning vectors/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('笔记 1 条'));
+    assert.match(await page.locator('#action-confirm').innerText(), /按意思找的向量 2 条/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('本地向量索引也清掉了'));
+    assert.match(await page.locator('#semantic-status').textContent(), /需要重新建立索引/);
+    const afterClear = await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmark-companion-semantic-index');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+      });
+      const count = await new Promise((resolve, reject) => {
+        const tx = db.transaction('records', 'readonly');
+        const request = tx.objectStore('records').count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return { count, note: window.testData.metadata?.kept?.note || '' };
+    });
+    assert.equal(afterClear.count, 0);
+    assert.equal(afterClear.note, '');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Extension data is cleared'));
+    assert.match(await page.locator('#semantic-status').textContent(), /needs a new index/);
+    const beforeRebuild = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length);
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Index finished'));
+    const rebuilt = await page.locator('#semantic-status').textContent();
+    assert.match(rebuilt, /Looked at 2 of 2/);
+    assert.match(rebuilt, /2 still to look at|Everything in this pass has been looked at/);
+    assert.match(rebuilt, /This model has 2 saved rows/);
+    const rebuiltBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).slice(-2).map(item => String(item.body || '')));
+    assert.equal(rebuiltBodies.some(body => body.includes('orchid-mark')), false);
+    assert.ok((await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length)) > beforeRebuild);
+    await page.evaluate(() => { window.testTree[0].children[0].children.find(item => item.id === 'kept').title = 'Kept page edited'; });
+    await page.locator('#semantic-query').fill('kept');
+    await page.locator('#semantic-search').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('added or edited'));
+    const stale = await page.locator('#semantic-status').textContent();
+    assert.match(stale, /bookmark search above can still match/);
+    assert.match(stale, /A note you wrote is not in an index request/);
+    assert.match(stale, /1 still to look at|1 of 2 indexable/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('还没重建索引'));
+    assert.match(await page.locator('#semantic-status').textContent(), /你写的笔记不在索引请求里/);
+    assert.match(await page.locator('#semantic-status').textContent(), /上面的书签搜索仍能/);
+    const queryBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.body || '').includes('orchid-mark')).length);
+    assert.equal(queryBodies, 0);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

@@ -78,9 +78,15 @@ export function semanticProgressLine(state = {}, language = 'en') {
     : (zh
       ? `这一批新写入 ${batchWritten} 条，沿用已有 ${batchReused ?? 0} 条。`
       : `This batch newly saved ${batchWritten} and kept ${batchReused ?? 0} already saved.`);
+  const left = Math.max(0, total - walked);
+  const remaining = zh
+    ? (left ? `还剩 ${left} 条要看，还没看的才会再发送。` : '这一轮要看的都看过了。')
+    : (left
+      ? `${left} still to look at. Only a bookmark that has not been looked at can be sent again. `
+      : 'Everything in this pass has been looked at. ');
   const counts = zh
-    ? `看过 ${walked} / ${total} 条。累计新写入 ${written} 条，累计沿用已有 ${reused} 条。${batch}`
-    : `Looked at ${walked} of ${total}. Newly saved ${written} in total. Kept ${reused} already saved in total.${batch ? ` ${batch}` : ''} `;
+    ? `看过 ${walked} / ${total} 条。累计新写入 ${written} 条，累计沿用已有 ${reused} 条。${batch}${remaining}`
+    : `Looked at ${walked} of ${total}. Newly saved ${written} in total. Kept ${reused} already saved in total.${batch ? ` ${batch}` : ''} ${remaining}`;
   const failure = embedFailureCopy(state.failure, zh);
   if (state.status === 'completed') {
     return zh
@@ -137,7 +143,10 @@ export function semanticSearchLine({ language = 'en', shown = 0, eligible = 0, s
       : `${fresh.heldBack} more ${fresh.heldBack === 1 ? 'is' : 'are'} marked “do not send to AI”, so ${fresh.heldBack === 1 ? 'it is' : 'they are'} not indexed and not listed here.`)
     : '';
   const unchanged = zh ? '书签没有改动。' : 'Bookmarks were not changed.';
-  return zh ? `${listed}${scope}${stale}${held}${sent}${unchanged}` : `${listed} ${scope} ${stale} ${held}${held ? ' ' : ''}${sent} ${unchanged}`;
+  const note = zh
+    ? '你写的笔记不在索引请求里，改笔记也不会让这些向量过期。'
+    : 'A note you wrote is not in an index request, and editing it does not make these vectors stale.';
+  return zh ? `${listed}${scope}${stale}${held}${sent}${note}${unchanged}` : `${listed} ${scope} ${stale} ${held}${held ? ' ' : ''}${sent} ${note} ${unchanged}`;
 }
 function string(value, max, empty = false) {
   return typeof value === 'string' && value.length <= max && (empty || value.trim().length > 0);

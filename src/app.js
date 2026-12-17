@@ -3413,8 +3413,18 @@ function showSemanticStatus(text, detail) {
   else delete node.dataset.detail;
   node.textContent = text;
 }
+function clearedIndexLine(accessStill) {
+  return language === 'zh'
+    ? (accessStill
+      ? '插件数据已清除，按意思找的本地向量索引也清掉了。书签、保护规则、已保存的服务配置和授权起点还在。书签权限没有撤销。要再按意思找，需要重新建立索引。'
+      : '插件数据已清除，按意思找的本地向量索引也清掉了。保护规则、已保存的服务配置和授权起点还在。书签权限仍是关掉的，所以这里读不到书签。要再按意思找，先允许访问书签，再重新建立索引。')
+    : (accessStill
+      ? 'Extension data is cleared, including the local search-by-meaning index. Bookmarks, protection rules, saved provider profiles and the access baseline are still here. Bookmark access was not revoked. Search by meaning needs a new index.'
+      : 'Extension data is cleared, including the local search-by-meaning index. Protection rules, saved provider profiles and the access baseline are still here. Bookmark access is still off, so bookmarks cannot be read here. Allow bookmark access, then build the index again before searching by meaning.');
+}
 function semanticStatusFromDetail(detail) {
   if (!detail || typeof detail !== 'object') return '';
+  if (detail.kind === 'cleared') return clearedIndexLine(detail.accessStill === true);
   if (detail.kind === 'index') {
     return `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`;
   }
@@ -4576,14 +4586,8 @@ $('#clear-data').addEventListener('click',async()=>{
     movedNoteView = '';
     await refresh();
     const accessStill = await chrome.permissions.contains({ permissions: ['bookmarks'] });
-    const clearedLine = language === 'zh'
-      ? (accessStill
-        ? '插件数据已清除，按意思找的本地向量索引也清掉了。书签、保护规则、已保存的服务配置和授权起点还在。书签权限没有撤销。要再按意思找，需要重新建立索引。'
-        : '插件数据已清除，按意思找的本地向量索引也清掉了。保护规则、已保存的服务配置和授权起点还在。书签权限仍是关掉的，所以这里读不到书签。要再按意思找，先允许访问书签，再重新建立索引。')
-      : (accessStill
-        ? 'Extension data is cleared, including the local search-by-meaning index. Bookmarks, protection rules, saved provider profiles and the access baseline are still here. Bookmark access was not revoked. Search by meaning needs a new index.'
-        : 'Extension data is cleared, including the local search-by-meaning index. Protection rules, saved provider profiles and the access baseline are still here. Bookmark access is still off, so bookmarks cannot be read here. Allow bookmark access, then build the index again before searching by meaning.');
-    showSemanticStatus(clearedLine);
+    const clearedLine = clearedIndexLine(accessStill);
+    showSemanticStatus(clearedLine, { kind: 'cleared', accessStill });
     toast(clearedLine);
     $('#semantic-results')?.replaceChildren();
   } catch (error) {

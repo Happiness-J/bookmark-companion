@@ -143,7 +143,15 @@ test('progress copy counts bookmarks walked, newly saved and already saved', () 
   assert.match(denied, /不允许发送/);
   const done = semanticProgressLine({ status: 'completed', cursor: 4, total: 4, indexed: 3, skipped: 1 }, 'zh');
   assert.match(done, /索引建完/);
+  assert.match(done, /这一轮要看的都看过了/);
   assert.match(done, /不会出现在按意思找的结果里/);
+  const mid = semanticProgressLine({ status: 'running', cursor: 1, total: 4, indexed: 1, skipped: 0, batchIndexed: 1, batchSkipped: 0 }, 'en');
+  assert.match(mid, /Looked at 1 of 4/);
+  assert.match(mid, /3 still to look at/);
+  assert.match(mid, /Only a bookmark that has not been looked at can be sent again/);
+  const runningZh = semanticProgressLine({ status: 'paused', cursor: 2, total: 5, indexed: 1, skipped: 1 }, 'zh');
+  assert.match(runningZh, /还剩 3 条要看/);
+  assert.match(runningZh, /还没看的才会再发送/);
 });
 
 test('search copy says which bookmarks are stale, empty or held back from AI', () => {
@@ -176,6 +184,9 @@ test('search copy says which bookmarks are stale, empty or held back from AI', (
   const quiet = semanticSearchLine({ language: 'zh', shown: 0, eligible: 0, searchable: 0, heldBack: 2, querySent: false });
   assert.match(quiet, /这次没有发送搜索词/);
   assert.match(quiet, /另有 2 条设了「禁止发送 AI」/);
+  assert.match(stale, /你写的笔记不在索引请求里/);
+  assert.match(staleEnglish, /A note you wrote is not in an index request/);
+  assert.match(staleEnglish, /editing it does not make these vectors stale/);
 });
 
 test('builds all 257 entries in bounded serial batches and lists them in pages', async () => {
