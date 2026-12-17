@@ -48,17 +48,17 @@ const OMNIBOX_COPY = {
     start: 'Type keywords to search bookmarks',
     needPermission: 'Bookmark access is required. Press Enter to open Bookmark Companion and allow it',
     match: 'Press Enter to open the first match: {title}',
-    none: 'No matching bookmarks. Press Enter to open Bookmark Companion',
+    none: 'No matching bookmarks. Press Enter to open Bookmark Companion and search this there',
     hidden: 'This bookmark stays hidden. It was not opened.',
-    more: 'Showing 5 of {total}. Press Enter to open the first: {title}. Open Bookmark Companion to see the rest'
+    more: 'Showing 5 of {total}. Press Enter to open the first: {title}. Open Bookmark Companion to see the rest',
   },
   zh: {
     start: '输入关键词搜索书签',
     needPermission: '需要先允许访问书签。按回车打开 Bookmark Companion 去授权',
     match: '按回车打开第一条匹配：{title}',
-    none: '没有匹配的书签。按回车打开 Bookmark Companion',
+    none: '没有匹配的书签。按回车打开 Bookmark Companion，并在那里搜索',
     hidden: '这条书签保持隐藏，没有打开。',
-    more: '只列出 5 条，一共 {total} 条。按回车打开第一条：{title}。其余的到 Bookmark Companion 里看'
+    more: '只列出 5 条，一共 {total} 条。按回车打开第一条：{title}。其余的到 Bookmark Companion 里看',
   }
 };
 function omniboxText(key, values) {
@@ -79,8 +79,16 @@ async function omniboxMatches(query) {
     total: searchBookmarks(query, bookmarks.filter(item => !hidden.has(item.id)), stored.metadata, Number.MAX_SAFE_INTEGER, true).length
   };
 }
-async function openExtensionPage() {
-  await chrome.tabs.create({url: chrome.runtime.getURL('index.html')});
+function librarySearchUrl(query) {
+  const base = chrome.runtime.getURL('index.html');
+  const page = new URL(base, 'https://extension.invalid/');
+  const text = String(query || '').trim().slice(0, 500);
+  if (text) page.searchParams.set('q', text);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(base)) return page.href;
+  return `${page.pathname.replace(/^\//, '')}${page.search}`;
+}
+async function openExtensionPage(query) {
+  await chrome.tabs.create({url: librarySearchUrl(query)});
 }
 chrome.omnibox.onInputStarted.addListener(() => {
   setOmniboxDefault(omniboxText('start'));
@@ -127,7 +135,7 @@ chrome.omnibox.onInputEntered.addListener(async text => {
     const first = matches[0];
     const url = bookmarkUrl(first?.url);
     if (url) await chrome.tabs.create({url});
-    else await openExtensionPage();
+    else await openExtensionPage(text);
   } catch { /* Bookmark may no longer exist. */ }
 });
 

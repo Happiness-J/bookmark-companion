@@ -182,10 +182,10 @@ test('omnibox default suggestion says what Enter will do', async () => {
   }
   uiLanguage = 'zh';
   await suggestFor('guide & <notes>');
-  assert.equal(omnibox.defaults.at(-1).description, '没有匹配的书签。按回车打开 Bookmark Companion');
+  assert.equal(omnibox.defaults.at(-1).description, '没有匹配的书签。按回车打开 Bookmark Companion，并在那里搜索');
   uiLanguage = 'en';
   await suggestFor('a & b <c>');
-  assert.equal(omnibox.defaults.at(-1).description, 'No matching bookmarks. Press Enter to open Bookmark Companion');
+  assert.equal(omnibox.defaults.at(-1).description, 'No matching bookmarks. Press Enter to open Bookmark Companion and search this there');
 });
 
 test('omnibox escapes suggestion titles the same way as the default row', async () => {
@@ -229,7 +229,7 @@ test('a shorter word stays out of search pages and the address bar', async () =>
   assert.deepEqual(page.results, []);
   const suggestions = await suggestFor('gude');
   assert.deepEqual(suggestions, []);
-  assert.equal(omnibox.defaults.at(-1).description, 'No matching bookmarks. Press Enter to open Bookmark Companion');
+  assert.equal(omnibox.defaults.at(-1).description, 'No matching bookmarks. Press Enter to open Bookmark Companion and search this there');
   const fullUrl = new URL('https://www.google.com/search');
   fullUrl.searchParams.set('q', 'guide');
   const full = await request({type:'SEARCH_PAGE', query:'guide'}, {id:'extension-id', url:fullUrl.href});
@@ -245,7 +245,10 @@ test('accepting the typed query opens the first match or the extension page', as
   assert.equal(created[0].url, 'https://example.com/guide#access_token=secret');
   created.length = 0;
   await omnibox.entered('zzzz-no-match');
-  assert.deepEqual(created, [{url:'index.html'}]);
+  assert.equal(created.length, 1);
+  const opened = new URL(created[0].url, 'chrome-extension://extension-id/');
+  assert.equal(opened.pathname.endsWith('index.html'), true);
+  assert.equal(opened.searchParams.get('q'), 'zzzz-no-match');
   created.length = 0;
   granted = false;
   await omnibox.entered('guide');

@@ -376,7 +376,7 @@ export async function runSemanticIndex(options = {}) {
       await storage(() => store.commit(namespace, { state: copy(next), dimension: newDimension, records: copy(records) }));
       state = next;
       dimension = newDimension;
-      await notify(onProgress, state);
+      if (status !== 'failed') await notify(onProgress, state);
     }
     await save('running');
     while (state.cursor < items.length) {
