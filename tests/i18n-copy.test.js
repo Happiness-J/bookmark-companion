@@ -496,8 +496,10 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   assert.equal(strings.en.aiFailFolder.includes('not in this library'), true);
   assert.equal(strings.zh.aiFailEmpty.includes('没有建议'), true);
   assert.match(strings.en.suggestionFolderGone, /no longer here/);
+  assert.match(strings.en.suggestionFolderGone, /not replaced by another suggestion/i);
   assert.match(strings.en.suggestionFolderGone, /nothing was moved/i);
   assert.match(strings.zh.suggestionFolderGone, /已经不在了/);
+  assert.match(strings.zh.suggestionFolderGone, /不换成别的建议/);
   assert.match(strings.zh.suggestionFolderGone, /没有移动/);
   assert.match(strings.en.suggestionFolderProtected, /cannot be moved or removed/);
   assert.match(strings.zh.suggestionFolderProtected, /不能移动或删除/);
@@ -637,5 +639,15 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(app.includes('done += 1;\n      current.parentId = entry.fromId;'), false);
   assert.match(app, /titleKey: 'healthRemoveTitle'/);
   assert.match(app, /if \(node\.dataset\.i18n === 'batchMoveTitle'/);
+  assert.match(app, /链接检查：\$\{plain\.label\}。这和目录建议是分开的/);
+  assert.match(app, /Link check: \$\{plain\.label\}\. That stays separate from the folder suggestion/);
+  assert.match(app, /这不是打不开，目录建议还在/);
+  assert.match(app, /That is not a link that did not open/);
+  assert.match(app, /原来的链接结果跟着这条/);
+  assert.match(app, /The earlier link result stays with it/);
+  assert.match(app, /目录建议按剩下的书签重算，现在 \$\{suggestionCount\} 条/);
+  assert.match(app, /Folder suggestions refresh from the bookmarks that remain: \$\{suggestionCount\}/);
+  assert.match(app, /if \(blocked\) return \{ bookmark, folder: null/);
+  assert.match(app, /reattachHealthCheck/);
 
 });

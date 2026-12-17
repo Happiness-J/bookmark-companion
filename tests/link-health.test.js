@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, reattachHealthCheck, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -560,4 +560,17 @@ test('a certificate or unsupported protocol is unreachable, not a missing page',
     assert.equal(healthFilterKey(certificate), 'failed');
     assert.equal(healthFilterKey(protocol), 'failed');
   }
+});
+
+test('restoring a removed bookmark keeps the earlier link result on the new id', () => {
+  const earlier = { status: 'unreachable', reason: 'timeout', checkedAt: 4 };
+  const other = { status: 'online', checkedAt: 2 };
+  const next = reattachHealthCheck({ old: earlier, stay: other }, 'old', 'new');
+  assert.equal(next.old, undefined);
+  assert.equal(next.new, earlier);
+  assert.equal(next.stay, other);
+  const kept = reattachHealthCheck({ old: earlier, neu: other }, 'old', 'neu');
+  assert.equal(kept.old, undefined);
+  assert.equal(kept.neu, other);
+  assert.equal(reattachHealthCheck({ old: earlier }, 'old', 'old').old, earlier);
 });

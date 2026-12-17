@@ -254,6 +254,17 @@ export function healthFilterKey(check) {
   return 'review';
 }
 
+/** Move one saved check onto the restored bookmark. The old id is dropped. */
+export function reattachHealthCheck(checks, fromId, toId) {
+  const source = checks && typeof checks === 'object' && !Array.isArray(checks) ? checks : {};
+  if (!fromId || !toId || fromId === toId || !Object.prototype.hasOwnProperty.call(source, fromId)) return { ...source };
+  const next = { ...source };
+  const carried = next[fromId];
+  delete next[fromId];
+  if (!Object.prototype.hasOwnProperty.call(next, toId)) next[toId] = carried;
+  return next;
+}
+
 /**
  * Counts for the current scope. A bookmark with no saved check is not a result.
  * `notChecked` is a stopped run's leftover marker, not a site response.

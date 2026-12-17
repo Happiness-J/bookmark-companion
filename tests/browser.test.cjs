@@ -6017,7 +6017,7 @@ test('review inbox follows the folder you are looking at, and activity names wha
     await suggestion.getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped'));
     const skipped = await suggestion.innerText();
-    assert.match(skipped, /Link to review/);
+    assert.match(skipped, /Did not open/);
     assert.match(skipped, /no move button/);
     assert.equal(skipped.includes('Move here'), false);
     assert.equal(skipped.includes('Not now'), false);
@@ -6601,7 +6601,7 @@ test('a failed link removal redraws duplicate groups and a duplicate removal dro
     const health = await page.locator('#health-list').innerText();
     assert.match(health, /Open page/);
     assert.doesNotMatch(health, /Open twin/);
-    assert.match(health, /已列出 4 \/ 这个筛选 4 条/);
+    assert.match(health, /已列出 5 \/ 这个筛选 5 条/);
     await page.locator('[data-view="settings"]').click();
     await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await page.locator('#protected-folder').selectOption('locked');
@@ -7710,8 +7710,9 @@ test('an import enters link check and a confirmed removal can be restored', { sk
     await page.locator('[data-view="health"]').click();
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Restored this one'));
     assert.match(await page.locator('#check-progress').innerText(), /This scope now has 3/);
-    assert.match(await page.locator('#check-progress').innerText(), /Saved checks: 2/);
-    assert.match(await page.locator('#check-progress').innerText(), /no new check yet/);
+    assert.match(await page.locator('#check-progress').innerText(), /Saved checks: 3/);
+    assert.match(await page.locator('#check-progress').innerText(), /The earlier link result stays with it/);
+    assert.doesNotMatch(await page.locator('#check-progress').innerText(), /no new check yet/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#health-import-notice')?.textContent || '').includes('导入结束'));
     const zh = await page.locator('#health-import-notice').innerText();
@@ -8265,6 +8266,132 @@ test('changed view settings stay in both exports and survive clearing extension 
     const english = await page.locator('[data-i18n="dataText"]').innerText();
     assert.match(english, /does not include these notes, summaries or tags/);
     assert.match(english, /language, sort or search settings/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a link that did not open stays beside its folder suggestion, then both return after undo', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'home', title: 'Home page', url: 'https://pair.example/home', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'home-two', title: 'Home again', url: 'https://pair.example/again', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'drawer', index: 0, dateAdded: 10 },
+        { id: 'hop', title: 'Hop page', url: 'https://pair.example/hop', parentId: 'drawer', index: 1, dateAdded: 9 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'drawer', index: 2, dateAdded: 8 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.checks = {
+        gone: { status: 'unreachable', reason: 'timeout', checkedAt: 4 },
+        hop: { status: 'redirect', checkedAt: 3 },
+        open: { status: 'online', checkedAt: 2 },
+      };
+      window.testData.metadata = { gone: { suggestedFolderId: 'missing-folder' } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).waitFor();
+    const gone = await page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(gone, /Did not open/);
+    assert.match(gone, /Link check: Did not open/);
+    assert.match(gone, /folder suggestion, which is still here/);
+    assert.match(gone, /not replaced by another suggestion/);
+    assert.equal(await page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).getByRole('button', { name: 'Move' }).count(), 0);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Hop page'), false);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Open page'), false);
+    assert.equal(await page.locator('#suggestion-count').textContent(), '3');
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).waitFor();
+    const inboxGone = await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(inboxGone, /Folder suggestion/);
+    assert.match(inboxGone, /Did not open/);
+    assert.doesNotMatch(inboxGone, /Link to review/);
+    const inboxHop = await page.locator('#inbox-list .bookmark-row', { hasText: 'Hop page' }).innerText();
+    assert.match(inboxHop, /Redirected/);
+    assert.match(inboxHop, /not a link that did not open/);
+    assert.doesNotMatch(inboxHop, /Did not open/);
+    assert.equal((await page.locator('#inbox-list').innerText()).includes('Open page'), false);
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: 'Did not open', exact: true }).click();
+    const listed = await page.locator('#health-list').innerText();
+    assert.match(listed, /Gone page/);
+    assert.doesNotMatch(listed, /Hop page/);
+    await page.locator('#health-list .bookmark-row', { hasText: 'Gone page' }).getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Folder suggestions refresh from the bookmarks that remain: 4'));
+    assert.match(await page.locator('#check-progress').innerText(), /This one is no longer included/);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => document.querySelector('#suggestion-count')?.textContent === '4');
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Gone page'), false);
+    const refreshedHome = await page.locator('#organize-list .bookmark-row', { hasText: 'Home page' }).innerText();
+    assert.match(refreshedHome, /Bookmarks bar \/ Drawer/);
+    const refreshedHop = await page.locator('#organize-list .bookmark-row', { hasText: 'Hop page' }).innerText();
+    assert.match(refreshedHop, /Redirected/);
+    assert.match(refreshedHop, /not a link that did not open/);
+    assert.doesNotMatch(refreshedHop, /Did not open/);
+    await page.locator('[data-view="activity"]').click();
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('The earlier link result stays with it'));
+    assert.match(await page.locator('#check-progress').innerText(), /Folder suggestions: 3/);
+    assert.match(await page.locator('#check-progress').innerText(), /This one is suggested again/);
+    const restored = await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const drawer = bar.children.find(item => item.id === 'drawer');
+      const bookmark = drawer.children.find(item => item.title === 'Gone page');
+      return { id: bookmark?.id, status: window.testData.checks[bookmark?.id]?.status, old: window.testData.checks.gone };
+    });
+    assert.equal(restored.status, 'unreachable');
+    assert.equal(restored.old, undefined);
+    assert.notEqual(restored.id, 'gone');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).waitFor();
+    const restoredRow = await page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(restoredRow, /Did not open/);
+    assert.match(restoredRow, /not replaced by another suggestion/);
+    assert.equal(await page.locator('#suggestion-count').textContent(), '3');
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: 'Did not open', exact: true }).click();
+    assert.match(await page.locator('#health-list').innerText(), /Gone page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="organize"]').click();
+    const zhGone = await page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(zhGone, /打不开/);
+    assert.match(zhGone, /这和目录建议是分开的，建议还在/);
+    assert.match(zhGone, /不换成别的建议/);
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: '发生了跳转', exact: true }).click();
+    const zhHop = await page.locator('#health-list .bookmark-row', { hasText: 'Hop page' }).innerText();
+    assert.match(zhHop, /发生了跳转/);
+    assert.doesNotMatch(zhHop, /打不开/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
