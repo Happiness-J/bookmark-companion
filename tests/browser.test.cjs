@@ -6957,7 +6957,8 @@ test('revoking access keeps language and sort, and clearing data does not turn a
     await page.evaluate(() => { window.permissionDecision = true; });
     await page.locator('#grant-bookmarks').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('上次记下的起点还在'));
-    assert.equal(await page.locator('[data-panel="library"]').isVisible(), true);
+    assert.equal(await page.locator('[data-panel="settings"]').isVisible(), true);
+    await page.locator('[data-view="library"]').click();
     assert.match(await page.locator('#library-list').textContent(), /Guide note|授权后新添加/);
     assert.equal(await page.locator('#library-sort').inputValue(), 'title');
     assert.equal(await page.locator('#new-only').isChecked(), true);
@@ -7725,6 +7726,81 @@ test('an import enters link check and a confirmed removal can be restored', { sk
     assert.match(await page.locator('#check-progress').innerText(), /已恢复这一条/);
     assert.match(await page.locator('#check-progress').innerText(), /现在有 3 条/);
     assert.equal(errors.filter(item => !/Failed to load resource/.test(item)).length, 0);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('denied access keeps the page, the settings, and the earlier start', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => {
+      let granted = false;
+      const data = {};
+      const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Guide shelf', parentId:'0', children:[
+        { id:'kept', title:'Kept page', url:'https://notes.example/kept', parentId:'1', index:0, dateAdded:10 }
+      ] }] }];
+      window.testData = data;
+      window.chrome = {
+        runtime:{getManifest:()=>({version:'9.9.9'})},
+        permissions:{
+          contains:async query=> query?.permissions ? query.permissions.every(item => item==='bookmarks' ? granted : true) : granted,
+          getAll:async()=>({ permissions: granted ? ['bookmarks'] : [], origins: [] }),
+          request:async query=>{ if (window.permissionDecision === false) return false; if ((query?.permissions||[]).includes('bookmarks')) granted=true; return true; },
+          remove:async()=>{ granted=false; return true; }
+        },
+        storage:{local:{get:async keys=>{ if (typeof keys==='string') return keys in data ? {[keys]:data[keys]} : {}; if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key=>key in data).map(key=>[key,data[key]])); return {...keys,...data}; }, set:async values=>Object.assign(data, structuredClone(values)), remove:async keys=>{ for (const key of [].concat(keys)) delete data[key]; }}},
+        bookmarks:{getTree:async()=>structuredClone(tree), get:async()=>[], getChildren:async()=>[], onCreated:{addListener(){},hasListener(){return false;}}, onChanged:{addListener(){},hasListener(){return false;}}, onMoved:{addListener(){},hasListener(){return false;}}, onRemoved:{addListener(){},hasListener(){return false;}}, onImportEnded:{addListener(){},hasListener(){return false;}}}
+      };
+    });
+    const page = await context.newPage();
+    const errors=[]; page.on('pageerror', error=>errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#toast')?.textContent || '').includes('未获得权限'));
+    assert.match(await page.locator('#toast').textContent(), /语言、排序和授权后新添加/);
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    for (const [view, sample] of [['organize','仍是关的'],['duplicates','仍是关的'],['health','仍是关的'],['settings','读不到标题和网址']]) {
+      await page.locator(`[data-view="${view}"]`).click();
+      const text = view === 'settings' ? await page.locator('#permission-status').textContent() : await page.locator(`#${view === 'organize' ? 'organize-count' : view + '-list'}`).textContent();
+      assert.match(text, new RegExp(sample));
+    }
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('从这次允许开始记'));
+    assert.equal(await page.evaluate(() => document.querySelector('[data-panel="settings"]').hidden), false);
+    const firstStart = await page.evaluate(() => window.testData.newBookmarksSince);
+    assert.equal(typeof firstStart, 'number');
+    assert.equal(await page.evaluate(() => window.testData.librarySort), 'title');
+    assert.equal(await page.evaluate(() => window.testData.newOnly), true);
+    await page.locator('#revoke-bookmarks').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => !document.querySelector('#onboarding').hidden);
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('上次记下的起点还在'));
+    assert.equal(await page.evaluate(() => document.querySelector('[data-panel="organize"]').hidden), false);
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince), firstStart);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

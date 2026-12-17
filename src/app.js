@@ -241,7 +241,11 @@ strings.en.permissionGranted = 'Bookmark access granted'; strings.zh.permissionG
 strings.en.updatedKept = 'Updated. Notes, rules, saved settings and the search-by-meaning index already on this device are still here. This open does not analyze or upload anything. Bookmarks were not changed.';
 strings.zh.updatedKept = '已升级。这台电脑上的笔记、规则、设置和按意思找的索引还在。这一次打开不会分析，也不会上传。书签没有改动。';
 strings.en.accessBaseline = 'Access starts here. Bookmarks already here are not new. Added since access only counts bookmarks added after this, including ones imported later. Moving or renaming one does not make it new. Nothing was moved.';
+strings.en.accessDeniedKept = 'Permission was not granted. Nothing was changed. Language, sort and added-since-access stay as you left them. Use the same button to ask again.';
+strings.en.accessDeniedPages = 'Bookmark access is still off. The library, suggestions, duplicates, link check, review inbox and activity cannot read titles or addresses. Language, sort and added-since-access stay as you set them. Nothing was moved or deleted.';
 strings.zh.accessBaseline = '从这次允许开始记。已经在这里的书签不算新添加。授权后新添加只算这次之后新加的，后来导入的也算。移动或改名不会把它算成新添加。没有移动任何书签。';
+strings.zh.accessDeniedKept = '未获得权限。没有改动。语言、排序和授权后新添加仍按你刚才留下的。还要的话，再点同一个按钮申请。';
+strings.zh.accessDeniedPages = '书签访问仍是关的。书签库、整理建议、重复项、链接检查、待处理和操作记录都读不到标题和网址。语言、排序和授权后新添加仍按你设的留下。没有移动或删除。';
 strings.en.accessBaselineKept = 'Access is allowed again. The earlier start still stands, so bookmarks already here are not new. Added since access still counts only what was added after that start. Nothing was moved.';
 strings.zh.accessBaselineKept = '又允许访问了。上次记下的起点还在，已经在这里的书签仍不算新添加。授权后新添加仍只算那个起点之后新加的。没有移动任何书签。';
 strings.en.permissionNotGranted = 'Bookmark access not granted'; strings.zh.permissionNotGranted = '书签权限：未授予';
@@ -336,12 +340,29 @@ function currentProviderStatus() {
   if (kind.startsWith('test:')) return currentTestFailure(kind.slice(5));
   return '';
 }
-function toast(message) { const node = $('#toast'); node.textContent = message; node.hidden = false; toastShownAt = Date.now(); clearTimeout(toastTimer); toastTimer = setTimeout(() => { if (node.textContent === message) node.hidden = true; }, 4000); }
+function toast(message, options = {}) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.hidden = false;
+  if (options.key) node.dataset.toastKey = options.key;
+  else delete node.dataset.toastKey;
+  if (options.args) node.dataset.toastArgs = JSON.stringify(options.args);
+  else delete node.dataset.toastArgs;
+  toastShownAt = Date.now();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { if (node.textContent === message) node.hidden = true; }, 4000);
+}
 function syncBookmarkDenial() {
   const note = $('#bookmark-permission-note');
   if (!note) return;
   note.hidden = !bookmarkAccessDenied;
   note.textContent = bookmarkAccessDenied ? t('permissionDeniedNote') : '';
+  const toastNode = $('#toast');
+  if (!toastNode || toastNode.hidden || !toastNode.dataset.toastKey) return;
+  let args;
+  try { args = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { args = undefined; }
+  const rewritten = t(toastNode.dataset.toastKey, args || undefined);
+  if (rewritten && rewritten !== toastNode.dataset.toastKey) toastNode.textContent = rewritten;
 }
 function editorDrafts() {
   return [...document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]')].map(editor => {
@@ -672,6 +693,7 @@ async function renderPermissionStatus() {
     status.replaceChildren();
     for (const line of permissionLines(all)) status.append(el('span', 'permission-line', line));
     if (!hasBookmarkPermission) status.append(el('span', 'permission-line', t('permissionBlockedSettings')));
+    if (!hasBookmarkPermission && bookmarkAccessDenied) status.append(el('span', 'permission-line', t('accessDeniedPages')));
   } catch {
     if (generation !== renderPermissionStatus.generation) return;
     status.textContent = t('permissionUnknown');
@@ -724,7 +746,10 @@ async function refresh({ reportImport = false } = {}) {
     bookmarkTree = [];
     newBookmarkIds = []; newBookmarkSet = new Set();
     folderIndex = buildFolderIndex([], []); folderMap = new Map();
-    updateScopeOptions(); render();
+    updateScopeOptions();
+    const deniedView = view;
+    render();
+    if (deniedView !== view) showView(deniedView);
     await showUpdateNotice();
     return;
   }
@@ -785,7 +810,10 @@ async function refresh({ reportImport = false } = {}) {
   folderIndex = buildFolderIndex(allBookmarks, allFolders); folderMap = new Map(allFolders.map(folder => [folder.id,folder]));
   updateScopeOptions();
   ({ bookmarks: scopedBookmarks, folders: scopedFolders } = scopeFromLoadedTree($('#scope-select').value));
-  renderProfiles(); renderLocalModelPresets(); await updateScope({reset:false});
+  renderProfiles(); renderLocalModelPresets();
+  const keepView = view;
+  await updateScope({reset:false});
+  if (view !== keepView) showView(keepView);
   const reminderWasOn = searchEnabled;
   await syncSearchReminder();
   if (reminderWasOn && !searchReminderActive && Date.now() - toastShownAt > 4000) toast(t('searchNeedsRestart'));
@@ -1510,7 +1538,7 @@ function libraryCountText(shown, total, extra, listed, { searching = false } = {
 }
 function renderLibrary() {
   if (!hasBookmarkPermission) {
-    $('#library-count').textContent = ''; $('#search-scope-hint').textContent = '';
+    $('#library-count').textContent = deniedPageLine(); $('#search-scope-hint').textContent = '';
     syncBookmarkDenial();
     return empty($('#library-list'), t('permissionBlockedLibrary'));
   }
@@ -1835,9 +1863,12 @@ function duplicatePeer(id) {
   const groups = findDuplicateGroups(allBookmarks);
   return [...groups.exact, ...groups.possible].some(group => group.some(item => item.id === id) && group.length > 1);
 }
+function deniedPageLine() {
+  return bookmarkAccessDenied ? t('accessDeniedPages') : '';
+}
 function renderOrganize() {
   if (!hasBookmarkPermission) {
-    $('#suggestion-count').textContent = '0'; $('#organize-count').textContent = '';
+    $('#suggestion-count').textContent = '0'; $('#organize-count').textContent = deniedPageLine();
     empty($('#organize-list'), t('permissionBlockedOrganize'));
     const empties = $('#empty-folder-list');
     if (empties) empty(empties, t('permissionBlockedOrganize'));
@@ -1909,7 +1940,12 @@ function duplicateGroupPlan(group, type) {
 }
 function renderDuplicates() {
   const container = $('#duplicates-list');
-  if (!hasBookmarkPermission) return empty(container, t('permissionBlockedDuplicates'));
+  if (!hasBookmarkPermission) {
+    empty(container, t('permissionBlockedDuplicates'));
+    const banner = deniedPageLine();
+    if (banner) container.append(el('div','small', banner));
+    return;
+  }
   const groups = findDuplicateGroups(scopedBookmarks);
   container.replaceChildren();
   const ordered = [
@@ -2085,7 +2121,8 @@ function renderInbox() {
     : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`);
   if (!hasBookmarkPermission) {
     const kept = Object.keys(emptyFolderActions).filter(key => key.startsWith('bookmark:')).length;
-    if (count) count.textContent = kept ? (language === 'zh' ? `还留着 ${kept} 条建议，重新允许访问后才能再看。` : `${kept} saved suggestions stay here. Allow bookmark access to see them again.`) : `0 ${t('inboxCount')}`;
+    const banner = deniedPageLine();
+    if (count) count.textContent = [kept ? (language === 'zh' ? `还留着 ${kept} 条建议，重新允许访问后才能再看。` : `${kept} saved suggestions stay here. Allow bookmark access to see them again.`) : `0 ${t('inboxCount')}`, banner].filter(Boolean).join(' ');
     return empty(container, t('permissionBlockedInbox'));
   }
   if (!items.length) return empty(container, t('inboxEmpty'));
@@ -2170,7 +2207,12 @@ function healthActions(bookmark, check, row) {
 }
 function renderHealth() {
   const container = $('#health-list');
-  if (!hasBookmarkPermission) return empty(container, t('permissionBlockedHealth'));
+  if (!hasBookmarkPermission) {
+    empty(container, t('permissionBlockedHealth'));
+    const banner = deniedPageLine();
+    if (banner) container.append(el('div','small', banner));
+    return;
+  }
   const summary = summarizeHealthResults(scopedBookmarks, checks);
   const items = filterHealthResults(scopedBookmarks, checks, healthFilter);
   container.replaceChildren();
@@ -2297,6 +2339,8 @@ function renderHistory() {
     container.replaceChildren();
     const kept = history.length;
     container.append(el('div','empty', t('permissionBlockedActivity')));
+    const banner = deniedPageLine();
+    if (banner) container.append(el('div','small', banner));
     if (kept) container.append(el('div','small', language === 'zh' ? `还留着 ${kept} 条操作记录，没有删掉，也没有改书签。重新允许访问后才能再看每一条。` : `${kept} activity records stay on this device. Nothing was deleted, and no bookmark was changed. Allow bookmark access to see each one again.`));
     return;
   }
@@ -4462,8 +4506,8 @@ $('#delete-local-preset').addEventListener('click', async () => {
     toast(error?.message === 'builtin' ? t('localPresetBuiltin') : storageFailureText(error));
   }
 });
-$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); await refresh(); if (view === 'settings') { showView('library'); } toast(t(kept ? 'accessBaselineKept' : 'accessBaseline')); } else { bookmarkAccessDenied = true; toast(t('permissionDenied')); renderLibrary(); await renderPermissionStatus(); } } catch { toast(t('grantError')); } });
-$('#decline-bookmarks').addEventListener('click',()=>toast(t('welcomeDeclined')));
+$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); const stayed = view; await refresh(); showView(stayed); toast(t(kept ? 'accessBaselineKept' : 'accessBaseline'), { key: kept ? 'accessBaselineKept' : 'accessBaseline' }); } else { bookmarkAccessDenied = true; toast(t('accessDeniedKept'), { key: 'accessDeniedKept' }); render(); await renderPermissionStatus(); } } catch { toast(t('grantError'), { key: 'grantError' }); } });
+$('#decline-bookmarks').addEventListener('click',()=>toast(t('welcomeDeclined'), { key: 'welcomeDeclined' }));
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
 $('#scope-select').addEventListener('change',()=>{ aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); updateScope().catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;renderLibrary();});

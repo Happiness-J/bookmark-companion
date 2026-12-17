@@ -169,11 +169,17 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.aiOriginDenied.includes('same button'), true);
   assert.equal(strings.zh.aiOriginDenied.includes('没有发送'), true);
   assert.equal(strings.zh.aiOriginDenied.includes('同一个按钮'), true);
-  assert.equal(app.includes("toast(t('welcomeDeclined'))"), true);
+  assert.equal(app.includes("toast(t('welcomeDeclined'), { key: 'welcomeDeclined' })"), true);
   assert.equal(app.includes('function bookmarkAccessRequired()'), true);
   assert.equal(app.includes('if (bookmarkAccessRequired()) return;'), true);
   assert.match(app, /library-semantic[\s\S]{0,500}permissionBlockedLibrary/);
   assert.match(app, /empty\(empties, t\('permissionBlockedOrganize'\)\)/);
+  assert.match(strings.en.accessDeniedKept, /Language, sort and added-since-access/);
+  assert.match(strings.zh.accessDeniedKept, /语言、排序和授权后新添加/);
+  assert.match(strings.en.accessDeniedPages, /still off/);
+  assert.match(strings.zh.accessDeniedPages, /仍是关的/);
+  assert.match(app, /accessDeniedKept/);
+  assert.match(app, /showView\(stayed\)/);
 
   assert.equal(strings.en.libraryListed, 'Listed {listed} of {matched}');
   assert.equal(strings.zh.libraryListed, '已列出 {listed} / 匹配 {matched}');
