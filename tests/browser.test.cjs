@@ -6965,3 +6965,105 @@ test('revoking access keeps language and sort, and clearing data does not turn a
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('html export and import keep special titles, count a repeated address, and leave notes on the old bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', acceptDownloads: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Notes & "marks"', parentId: '1', index: 0, dateAdded: 1700000001000, children: [
+        { id: 'kept', title: 'A <guide> "again"', url: 'https://notes.example/same?q=1&x=2#old', parentId: 'shelf', index: 0, dateAdded: 1700000002000 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => window.chrome.storage.local.set({
+      metadata: { kept: { note: 'hand note', summary: 'short brief', tags: ['guide-tag'] } },
+    }));
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('hand note'));
+    await page.locator('[data-view="settings"]').click();
+    const card = await page.locator('.setting-card', { has: page.locator('#export-data') }).innerText();
+    assert.match(card, /不能把该文件再读回来/);
+    assert.match(card, /不含这些笔记、摘要和标签/);
+    const htmlFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal(html.includes('A &lt;guide&gt; &quot;again&quot;'), true);
+    assert.equal(html.includes('Notes &amp; &quot;marks&quot;'), true);
+    assert.equal(html.includes('https://notes.example/same?q=1&amp;x=2#old'), true);
+    assert.equal(html.includes('hand note'), false);
+    assert.equal(html.includes('guide-tag'), false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('读不回来'));
+    assert.match(await page.locator('#toast').innerText(), /没有笔记、标签和摘要/);
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('读不回来'));
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    assert.equal(payload.metadata.kept.note, 'hand note');
+    assert.deepEqual(payload.metadata.kept.tags, ['guide-tag']);
+    assert.equal(await page.locator('input[type="file"]').count(), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await page.locator('.setting-card', { has: page.locator('#export-data') }).innerText(), /cannot read that file back in/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({
+        id: 'shelf-2', title: 'Notes & "marks"', parentId: '1', index: 1, dateAdded: Date.now(), children: [
+          { id: 'again', title: 'A <guide> "again"', url: 'https://notes.example/same?q=1&x=2', parentId: 'shelf-2', index: 0, dateAdded: Date.now() },
+        ],
+      });
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 1 条/);
+    assert.match(notice, /现在一共 2 条/);
+    assert.match(notice, /1 个网址原来就有/);
+    assert.match(notice, /同名目录有 1 个/);
+    assert.match(notice, /没有原来的笔记、标签和摘要/);
+    const rows = page.locator('#library-list .bookmark-row', { hasText: 'A <guide> "again"' });
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length >= 2);
+    assert.equal(await rows.count(), 2);
+    const texts = await rows.allInnerTexts();
+    assert.equal(texts.filter(text => text.includes('hand note') && text.includes('guide-tag')).length, 1);
+    assert.equal(texts.filter(text => text.includes('hand note')).length, 1);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('does not get the old note'));
+    const english = await page.locator('#import-notice').innerText();
+    assert.match(english, /1 added/);
+    assert.match(english, /The library now has 2 bookmarks/);
+    assert.match(english, /1 address already existed/);
+    assert.match(english, /1 folder name now sits side by side/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
