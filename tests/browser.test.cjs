@@ -6634,3 +6634,123 @@ test('a failed link removal redraws duplicate groups and a duplicate removal dro
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a batch move keeps the leftover selection, follows link results, and undoes together', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'src', title:'来源', parentId:'1', children:[
+        { id:'move-a', title:'Move alpha', url:'https://pair.example/alpha', parentId:'src', index:0 },
+        { id:'stay', title:'Stay gamma', url:'https://other.example/gamma', parentId:'src', index:1 },
+      ]},
+      { id:'dst', title:'到达', parentId:'1', children:[
+        { id:'home', title:'Home alpha', url:'https://pair.example/alpha', parentId:'dst', index:0 },
+        { id:'home2', title:'Home beta', url:'https://pair.example/beta', parentId:'dst', index:1 },
+        { id:'home3', title:'Home gamma', url:'https://pair.example/gamma', parentId:'dst', index:2 },
+        { id:'other1', title:'Other one', url:'https://other.example/one', parentId:'dst', index:3 },
+        { id:'other2', title:'Other two', url:'https://other.example/two', parentId:'dst', index:4 },
+      ]},
+      { id:'hold', title:'暂留', parentId:'1', children:[{ id:'held', title:'Held note', url:'https://held.example/one', parentId:'hold', index:0 }] },
+      { id:'shell', title:'空壳', parentId:'1', children:[
+        { id:'inner', title:'空内', parentId:'shell', children:[] },
+      ]},
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.testData.checks = { 'move-a': { kind:'not-found', status:'not-found', checkedAt: 1 } };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    const listed = await page.locator('#organize-list').innerText();
+    assert.match(listed, /Move alpha/);
+    const alpha = page.locator('#organize-list .bookmark-row', { hasText: 'Move alpha' });
+    const beta = page.locator('#organize-list .bookmark-row', { hasText: 'Move beta' });
+    await alpha.locator('input[type="checkbox"]').check();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-selection')?.textContent || '').startsWith('已选 1'));
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('已移动 1 条'));
+    const stay = page.locator('#organize-list .bookmark-row', { hasText: 'Stay gamma' });
+    await stay.locator('input[type="checkbox"]').check();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('还有 1 条没移动，选择还留着'));
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /还有 1 条没移动，选择还留着/);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /^已选 1/);
+    assert.match(result, /链接结果还算在它身上/);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /^已选 [12]/);
+    assert.match(result, /链接结果还算在它身上/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const duplicates = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicates, /Move alpha/);
+    assert.match(duplicates, /到达/);
+    await page.locator('[data-view="health"]').click();
+    const health = await page.locator('#health-list').innerText();
+    assert.match(health, /Move alpha/);
+    assert.match(health, /结果还算在这一条上/);
+    await page.locator('[data-view="organize"]').click();
+    await page.getByRole('button', { name:'撤销这一批' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.some(item => item.id === 'move-a'));
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /已经撤销/);
+    await page.locator('[data-view="organize"]').click();
+    const rows = await page.locator('#empty-folder-list .bookmark-path').allTextContents();
+    const shell = page.locator('#empty-folder-list .bookmark-row').filter({ has: page.locator('.bookmark-path', { hasText: /^书签栏 \/ 空壳$/ }) });
+    if (await shell.count() !== 1) throw new Error('PATHS[' + rows.join(' | ') + ']');
+    await shell.getByRole('button', { name:'删除空目录' }).click();
+    const deleteBody = await page.locator('#action-confirm').innerText();
+    assert.match(deleteBody, /里面的空目录会一起删掉/);
+    assert.match(deleteBody, /书签栏 \/ 空壳/);
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForTimeout(600);
+    const toast = await page.locator('#toast').innerText();
+    const leftTree = await page.evaluate(() => JSON.stringify(window.testTree[0].children[0].children.map(item => ({id:item.id, kids:(item.children||[]).map(child => child.id)}))));
+    if (!toast.includes('里面 1 个空目录一起删了')) throw new Error('TOAST[' + toast + '] TREE[' + leftTree + ']');
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'shell' || item.id === 'inner')), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="activity"]').click();
+    assert.match(await page.locator('#activity-list').innerText(), /Removed the empty folder/);
+    assert.match(await page.locator('#activity-list').innerText(), /Removed the empty folder/);
+    await page.locator('#activity-list .bookmark-row').filter({ hasText:'空壳' }).getByRole('button', { name:'Put folder back' }).click();
+    await page.waitForTimeout(800);
+    const restored = await page.evaluate(() => window.testTree[0].children[0].children.map(item => item.title + ':' + (item.children||[]).map(child => child.title).join(',')));
+    const restoreToast = await page.locator('#toast').innerText();
+    if (!restored.some(item => item.startsWith('空壳:空内'))) throw new Error('RESTORE[' + restored.join(' | ') + '] TOAST[' + restoreToast + ']');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+        await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Stay gamma' }).locator('input[type="checkbox"]').check();
+    const back = await page.locator('#organize-result').innerText();
+    if (!back.includes('还有 1 条没移动，选择还留着')) throw new Error('BACK[' + back + '] SEL[' + await page.locator('#suggestion-selection').textContent() + ']');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1' && (document.querySelector('#organize-result')?.innerText || '').includes('stayed selected'));
+    assert.match(await page.locator('#organize-result').innerText(), /stayed selected/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
