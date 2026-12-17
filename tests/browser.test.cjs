@@ -534,15 +534,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
     assert.match(order[0], /Because the title, address or summary vector is close/);
     assert.match(order[0], /A note is not in the vector/);
-    await page.evaluate(() => {
-      window.testData.metadata = { a: { note: 'orchid-mark only in the note', summary: 'Stored summary' } };
-    });
-    page.once('dialog', dialog => dialog.accept());
-    await page.evaluate(() => document.querySelector('#semantic-search').click());
-    await page.waitForTimeout(1000);
-    const noted = await page.locator('#semantic-results').innerText();
-    assert.match(noted, /A note is not in the vector/);
-    assert.equal(noted.includes('orchid-mark'), false);
+    assert.match(order[0], /Library search is what lists a note/);
     const noteRequests = await page.evaluate(() => window.testRequests.filter(item => String(item.body || '').includes('orchid-mark')).length);
     assert.equal(noteRequests, 0);
 
@@ -560,6 +552,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     if (afterEdit.rows !== 2) throw new Error('edit ' + JSON.stringify(afterEdit));
     const stale = await page.locator('#semantic-status').textContent();
     if (!stale.includes('added or edited')) throw new Error('stale ' + stale);
+    assert.match(stale, /bookmark search above can still match/);
     assert.match(await page.locator('#semantic-status').textContent(), /The search text was sent/);
     const exported = await page.evaluate(async () => {
       const data = await window.chrome.storage.local.get(['metadata', 'checks', 'history', 'protectionRules', 'profiles', 'analysisJob']);
@@ -573,10 +566,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.waitForTimeout(1200);
     const added = await page.locator('#semantic-status').textContent();
     if (!added.includes('were added or edited')) throw new Error('added ' + added);
-    const fresh = await page.locator('#semantic-status').textContent();
-    assert.match(fresh, /were added or edited/);
-    assert.match(fresh, /A removed bookmark is simply not listed/);
-    assert.equal((await page.locator('#semantic-results').textContent()).includes('Added after index'), false);
+    assert.match(added, /not listed in either place/);
     await page.locator('#embedding-model').fill('other-embed');
     await page.locator('#embedding-model').dispatchEvent('change');
     await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('This model has no index'));
@@ -1095,7 +1085,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#library-sort').selectOption('recent');
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
+    assert.match(await page.locator('#search-scope-hint').textContent(), /This is bookmark search, not search by meaning/);
     assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
     assert.match(await page.locator('#library-count').textContent(), /closest match/);
     assert.equal(await page.locator('#library-sort').isDisabled(), true);
@@ -1115,7 +1105,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     assert.equal(await page.getByText('Tutorial', {exact:true}).count(),0);
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
+    assert.match(await page.locator('#search-scope-hint').textContent(), /This is bookmark search, not search by meaning/);
     // (b) Switching folder while a search is showing re-scopes only that
     // current search: 'Guide' lives in folder A, so it vanishes from folder B.
     await page.locator('#search-input').fill('Guide');
@@ -1129,7 +1119,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Guide');
     await page.getByText('Guide',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#scope-select').inputValue(),'3');
-    assert.equal(await page.locator('#search-scope-hint').textContent(),'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
+    assert.match(await page.locator('#search-scope-hint').textContent(), /This is bookmark search, not search by meaning/);
     await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
     // Clearing the search returns to browsing the selected folder (1 item),
     // which is the only lasting effect of the folder switch.
@@ -6748,6 +6738,120 @@ test('a batch move keeps the leftover selection, follows link results, and undoe
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1' && (document.querySelector('#organize-result')?.innerText || '').includes('stayed selected'));
     assert.match(await page.locator('#organize-result').innerText(), /stayed selected/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('library search names a note and search by meaning leaves that note out of the index', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept', parentId: '1', index: 0 },
+      { id: 'shelf', title: 'Maple shelf', parentId: '1', children: [] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    const kept = page.locator('#library-list .bookmark-row', { hasText: 'Kept page' });
+    await kept.getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.locator('[data-note-editor="kept"] textarea').fill('orchid-mark only in the note');
+    await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not include this note'));
+    await kept.getByRole('button', { name: 'Add tags', exact: true }).click();
+    await page.locator('[data-tag-editor="kept"] input').fill('maple');
+    await page.locator('[data-tag-editor="kept"]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags saved'));
+    await page.locator('#search-input').fill('orchid-mark');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('Matched note'));
+    const noteWhy = await page.locator('#library-list .bookmark-why').first().textContent();
+    assert.match(noteWhy, /This note counts only in this bookmark search/);
+    assert.equal(/\btag\b/.test(noteWhy), false);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /This is bookmark search, not search by meaning/);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /not added to the vector index/);
+    await page.locator('#search-input').fill('maple');
+    const tagRow = page.locator('#library-list .bookmark-row', { hasText: 'Kept page' });
+    await tagRow.locator('.bookmark-why', { hasText: 'Matched tag' }).waitFor();
+    const tagWhy = await tagRow.locator('.bookmark-why').textContent();
+    assert.match(tagWhy, /This tag counts only in this bookmark search/);
+    assert.equal(/\bnote\b/.test(tagWhy), false);
+    await page.locator('#search-input').fill('notes.example');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('Matched address'));
+    const addressWhy = await page.locator('#library-list .bookmark-why').first().textContent();
+    assert.equal(/\bnote\b/.test(addressWhy), false);
+    await page.locator('#search-input').fill('gthb');
+    await page.locator('#library-list').getByRole('button', { name: 'Clear search' }).waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-why').count(), 0);
+    await page.locator('#search-input').fill('Maple shelf');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Maple shelf' }).locator('.bookmark-why', { hasText: 'Matched folder' }).waitFor();
+    await page.locator('#library-semantic').click();
+    await page.locator('#semantic-query').waitFor();
+    assert.equal(await page.locator('#semantic-query').inputValue(), 'Maple shelf');
+    assert.match(await page.locator('#semantic-status').textContent(), /carried over from bookmark search/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#embedding-model').fill('embedding-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Index finished'));
+    const sent = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).map(item => item.body || ''));
+    assert.equal(sent.some(body => body.includes('orchid-mark')), false);
+    assert.equal(sent.some(body => body.includes('Kept page')), true);
+    assert.equal(sent.some(body => body.includes('notes.example')), true);
+    await page.locator('#semantic-query').fill('a saved page');
+    await page.locator('#semantic-search').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-results .bookmark-why')?.textContent || '').includes('A note is not in the vector'));
+    const hit = await page.locator('#semantic-results').innerText();
+    const why = await page.locator('#semantic-results .bookmark-why').first().textContent();
+    assert.match(why, /Library search is what lists a note/);
+    assert.equal(why.includes('orchid-mark'), false);
+    assert.match(hit, /Kept page/);
+    assert.match(hit, /orchid-mark only in the note/);
+    await page.evaluate(() => {
+      const kept = window.testTree[0].children[0].children.find(item => item.id === 'kept');
+      kept.title = 'Renamed after index';
+    });
+    await page.locator('#semantic-query').fill('a saved page');
+    const beforeSecond = await page.evaluate(() => window.testRequests.length);
+    await page.locator('#semantic-search').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('bookmark search above can still match'));
+    assert.equal(await page.evaluate(() => window.testRequests.length), beforeSecond);
+    assert.match(await page.locator('#semantic-status').textContent(), /was not sent/);
+    assert.equal((await page.locator('#semantic-results').innerText()).includes('Renamed after index'), false);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Renamed after index');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Renamed after index' }).locator('.bookmark-why', { hasText: 'Matched title' }).waitFor();
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    assert.match(await page.locator('#semantic-status').textContent(), /上面的书签搜索仍能/);
+    assert.match(await page.locator('#semantic-results').textContent(), /还没重建索引/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('orchid-mark');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('笔记只在这次书签搜索里'));
+    assert.match(await page.locator('#search-scope-hint').textContent(), /这是书签搜索，不是按意思找/);
+    await page.locator('#library-semantic').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('搜索词已从书签搜索带到这里'));
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

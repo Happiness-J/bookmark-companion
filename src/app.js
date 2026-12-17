@@ -230,7 +230,8 @@ Object.assign(strings.en, {inboxTemplates:'Saved views', inboxTemplateName:'View
 Object.assign(strings.zh, {inboxTemplates:'清单模板', inboxTemplateName:'模板名称', saveInboxTemplate:'保存当前筛选', renameInboxTemplate:'改名', deleteInboxTemplate:'删除模板', inboxTemplateSaved:'已保存模板。没有改动任何书签。', inboxTemplateRenamed:'已改名。', inboxTemplateDeleted:'已删除模板。', inboxTemplateBuiltin:'内置模板不能改名或删除。', inboxTemplateNameInvalid:'请填写不超过 80 字的模板名称。', inboxFilterNew:'新书签', inboxFilterSuggestions:'未分类建议', inboxFilterLinks:'死链待复查', builtinAll:'全部待处理', builtinDead:'仅死链待复查', navInbox:'待处理',navDuplicates:'重复书签',inboxEyebrow:'集中处理',inboxTitle:'待处理收件箱',inboxText:'集中查看新书签、检查异常和待整理建议。',duplicatesEyebrow:'重复项',duplicatesTitle:'重复书签',duplicatesText:'网址完全一样，或去掉追踪参数后一样。先选留下哪一条，再确认才会删掉其余的。不确认就不会删除，也不会合并。删掉的那一条，链接检查里的结果也去掉。留下的那条，结果还在。',selectSuggestions:'选择这个筛选里的全部建议，含还没列出的', selectShownSuggestions:'选择这里列出的建议', invertSuggestions:'反选这个筛选', clearSuggestions:'清空选择', suggestionSelection:'已选 {selected} / 这个筛选共 {total} 条建议 · 已列出 {listed}', suggestionSelectionPage:'已选 {selected} / 这个筛选共 {total} 条建议 · 这一页已选 {pageSelected} / 已列出 {listed}',applySuggestions:'确认并移动所选',selectInbox:'选择显示中的建议',applyInbox:'移动所选',inboxMove:'移到这里',inboxSkip:'先不处理',inboxEmpty:'现在看的这个目录里，没有符合当前视图的待处理。新书签会一直留着，直到不再算新添加。跳过的建议还在这里，只是没有移动按钮。链接检查显示打开过之后，才会从这里消失。不用 AI，整理建议和搜索仍然可用。',inboxSkippedStay:'没有移动。目录建议不再出现，所以这一行没有移动按钮。它还在这里，是因为仍算新书签，或链接还要再看。',inboxCount:'条待处理', inboxListed:'{count} 条待处理 · 已列出 {listed}',protectionTitle:'让某个文件夹不被打扰',protectionText:'规则作用于所选目录及其子目录；这些是插件规则，不是 Chrome 授权。设了禁止移动的书签，不会出现在移动或删除建议里。保存后这一页马上按新规则重画。已经打开的搜索页还是旧的，要刷新那一页。',protectedFolder:'目录',ruleProtect:'禁止移动',ruleNoCloud:'禁止发送 AI',ruleNoCheck:'禁止访问网站',ruleNoSearch:'不显示在搜索页和地址栏',saveProtection:'保存目录规则',profileName:'配置名称',savedProfiles:'已保存配置（不含密钥）',saveProfile:'保存配置',deleteProfile:'删除配置',localPresetTitle:'本地模型预设',localPresetText:'把本机 OpenAI 兼容服务的地址和模型名填进下面的输入框。不会连接模型。要下次还在，请保存配置，或存成自定义预设。',localPresetSelect:'预设',localPresetName:'自定义预设名称',applyLocalPreset:'使用此预设',saveLocalPreset:'把当前设置存为预设',renameLocalPreset:'改名',deleteLocalPreset:'删除预设',localPresetApplied:'已填入地址和模型，并清空密钥。要下次还在，请保存配置。没有发送任何请求。',localPresetSaved:'预设已保存在本机。没有改动书签，也没有发送请求。',localPresetRenamed:'已改名。',localPresetDeleted:'已删除预设。',localPresetBuiltin:'内置预设不能改名或删除。',localPresetNameInvalid:'请填写不超过 80 字的预设名称。',localPresetInvalid:'保存预设前请填写 http(s) 地址和模型名。',builtinOllamaLlama:'Ollama · llama3.1',builtinOllamaQwen:'Ollama · qwen2.5',builtinOllamaMistral:'Ollama · mistral',builtinLmLlama:'LM Studio · llama3.1',builtinLmQwen:'LM Studio · qwen2.5',builtinLmMistral:'LM Studio · mistral',analysisPageContent:'抓取网页正文用于 AI 分析',analysisPagePrivacy:'网站会看到你的 IP 和 URL 路径；网页内容会发送给 AI 服务商。登录页及内网可能无法读取，请勿分析敏感书签。',startAnalysis:'开始批量分析',resumeAnalysis:'继续任务',pauseAnalysis:'暂停',retryAnalysis:'重试失败项',semanticTitle:'按意思找',semanticPrivacy:'这不是上面的书签搜索。需要填写向量地址、模型和密钥。什么都没填，或只保存了地址却没有密钥时，不会发送任何内容。建立索引会发送标题、完整网址和摘要，不发送你写的笔记。之后的查询也会发送搜索词。向量留在这台电脑上，可以删除。换一个模型时，原来的索引还在，要为新模型另外建立。',embeddingModel:'Embedding 模型',semanticQuery:'语义搜索词',buildIndex:'建立或继续索引',semanticSearch:'搜索索引',clearIndex:'删除索引',clearData:'清除插件数据', restoreDefaults:'恢复默认显示', confirmRestore:'恢复默认显示？', confirmRestoreBody:'语言回到中文，排序回到最近添加，搜索引擎回到 Google 和 Bing。\n不改书签、笔记、目录规则和已保存的配置。密钥本来就不会被保存。', restoredDefaults:'已恢复默认显示。没有改动书签。'});
 strings.en.testProvider = 'Test connection'; strings.zh.testProvider = '测试连接';
 strings.en.clearDataTitle = 'Delete this extension data?'; strings.zh.clearDataTitle = '清除这些插件数据？';
-strings.en.librarySemantic = 'AI semantic search'; strings.zh.librarySemantic = 'AI 语义搜索';
+strings.en.librarySemantic = 'Search by meaning'; strings.zh.librarySemantic = '按意思找';
+strings.en.semanticStaleEmpty = 'Search by meaning did not list a bookmark. These were added or edited after the index was built. The bookmark search above can still find them. Bookmarks were not changed.'; strings.zh.semanticStaleEmpty = '按意思找没有列出书签。这些书签是新建或改过之后还没重建索引。上面的书签搜索仍能找到它们。书签没有改动。';
 strings.en.buildIndex = 'Build or resume index'; strings.zh.buildIndex = '建立或继续索引';
 strings.en.pauseIndex = 'Pause index'; strings.zh.pauseIndex = '暂停索引';
 strings.en.saveRule = 'Save rule'; strings.zh.saveRule = '保存规则';
@@ -420,7 +421,7 @@ function translate() {
   repaintSemanticHits();
   const semanticNode = $('#semantic-status');
   if (semanticNode?.dataset.peer === '1' && !semanticActive) rewritePeerWork();
-  else if (semanticNode?.dataset.detail && !semanticActive) {
+  else if (semanticNode?.dataset.detail && !semanticActive && $('#semantic-query')?.dataset.carried !== '1') {
     try {
       const rewritten = semanticStatusFromDetail(JSON.parse(semanticNode.dataset.detail));
       if (rewritten) semanticNode.textContent = rewritten;
@@ -797,9 +798,18 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
     if (semanticActive || $('#semantic-status').dataset.hold === '1' || $('#semantic-status').dataset.peer === '1' || (!modelChanged && !external && $('#semantic-status').dataset.live === '1')) return;
     if (!saved.state) {
       const query = $('#semantic-query')?.value.trim();
+      const carried = $('#semantic-query')?.dataset.carried === '1';
       const missing = language === 'zh'
-        ? (query ? '搜索词已带到这里，还没有发送。先点「建立或继续索引」。索引没建好时，点「搜索索引」也不会发送这个词。书签没有改动。' : '按意思找还没有开始。先点「建立或继续索引」。索引没建好时不会发送搜索词。书签没有改动。')
-        : (query ? 'The search text is here and has not been sent. Choose “Build or resume index” first. “Search index” does not send it until an index exists. Bookmarks were not changed.' : 'Search by meaning has not started. Choose “Build or resume index” first. Nothing is sent until an index exists. Bookmarks were not changed.');
+        ? (query
+          ? (carried
+            ? '搜索词已从书签搜索带到这里，还没有发送。按意思找和上面的书签搜索不是同一件事。先点「建立或继续索引」。索引没建好时，点「搜索索引」也不会发送这个词。书签没有改动。'
+            : '搜索词已带到这里，还没有发送。先点「建立或继续索引」。索引没建好时，点「搜索索引」也不会发送这个词。书签没有改动。')
+          : '按意思找还没有开始。先点「建立或继续索引」。索引没建好时不会发送搜索词。书签没有改动。')
+        : (query
+          ? (carried
+            ? 'The search text was carried over from bookmark search and has not been sent. Search by meaning is not the same as the bookmark search above. Choose “Build or resume index” first. “Search index” does not send it until an index exists. Bookmarks were not changed.'
+            : 'The search text is here and has not been sent. Choose “Build or resume index” first. “Search index” does not send it until an index exists. Bookmarks were not changed.')
+          : 'Search by meaning has not started. Choose “Build or resume index” first. Nothing is sent until an index exists. Bookmarks were not changed.');
       const otherModel = modelChanged
         ? (language === 'zh' ? '这个模型还没有索引。别的模型已经建立的索引还在，不会拿来搜这个模型。' : 'This model has no index. An index already built for another model stays, and is not used for this one.')
         : '';
@@ -817,7 +827,13 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
         ? '换了模型。上一个模型的索引还留在这台电脑上，这里只显示现在这个模型。要搜新模型，先为它建立索引。'
         : 'The model changed. The previous model’s index is still on this device. This line is only the model filled in now. Build an index for the new model before searching it.')
       : '';
-    $('#semantic-status').textContent = `${resume}${line} ${inventory}${otherModel ? ` ${otherModel}` : ''}`;
+    const carriedQuery = $('#semantic-query')?.dataset.carried === '1' && $('#semantic-query')?.value.trim();
+    const carried = carriedQuery
+      ? (language === 'zh'
+        ? '搜索词已从书签搜索带到这里，这次还没有发送。按意思找和上面的书签搜索不是同一件事。'
+        : 'The search text was carried over from bookmark search and has not been sent this time. Search by meaning is not the same as the bookmark search above.')
+      : '';
+    $('#semantic-status').textContent = `${resume}${line} ${inventory}${carried ? ` ${carried}` : ''}${otherModel ? ` ${otherModel}` : ''}`;
     if (modelChanged) delete $('#semantic-status').dataset.live;
   } catch (error) {
     if (!$('#semantic-status').dataset.live) {
@@ -1061,7 +1077,7 @@ function fillLocalPreset(preset) {
   $('#ai-key').value = '';
 }
 function addStat(label, value, icon) { const box = el('div','stat card'); box.append(el('div','stat-label',label)); const bottom = el('div','stat-bottom'); bottom.append(el('span','stat-number',String(value)),el('span','stat-icon',icon)); box.append(bottom); return box; }
-function empty(container, message) { container.replaceChildren(el('div','empty',message)); }
+function empty(container, message) { const node = el('div','empty',message); container.replaceChildren(node); return node; }
 function displayTitle(bookmark) {
   const title = String(bookmark?.title || '').trim();
   if (title) return title;
@@ -1442,12 +1458,12 @@ function renderLibrary() {
       : `Showing “${libraryScopePath()}”. Type a word to search every bookmark.`;
   } else if (searchAll) {
     $('#search-scope-hint').textContent = $('#new-only').checked
-      ? (language === 'zh' ? '正在搜索授权后新添加的书签，范围是全部目录。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不调用 AI。' : 'Searching bookmarks added since access, in every folder, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.')
-      : (language === 'zh' ? '正在搜索全部书签。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不调用 AI。' : 'Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. No AI request.');
+      ? (language === 'zh' ? '这是书签搜索，不是按意思找。正在搜索授权后新添加的书签，范围是全部目录。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不发送搜索词。笔记命中不会进入向量索引。' : 'This is bookmark search, not search by meaning. Searching bookmarks added since access, in every folder, on this device. Titles, addresses, folders, notes, summaries and tags are included. The search text is not sent. A note match is not added to the vector index.')
+      : (language === 'zh' ? '这是书签搜索，不是按意思找。正在搜索全部书签。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不发送搜索词。笔记命中不会进入向量索引。' : 'This is bookmark search, not search by meaning. Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. The search text is not sent. A note match is not added to the vector index.');
   } else {
     $('#search-scope-hint').textContent = language === 'zh'
-      ? `只搜索「${libraryScopePath()}」和它里面的目录。再改一次关键词会回到全部书签。`
-      : `Only “${libraryScopePath()}” and the folders inside it. Edit the search to look through everything again.`;
+      ? `这是书签搜索，不是按意思找。只搜索「${libraryScopePath()}」和它里面的目录。再改一次关键词会回到全部书签。不发送搜索词。笔记命中不会进入向量索引。`
+      : `This is bookmark search, not search by meaning. Only “${libraryScopePath()}” and the folders inside it. Edit the search to look through everything again. The search text is not sent. A note match is not added to the vector index.`;
   }
   const folderCount = matchedFolders.length ? (language === 'zh' ? `${matchedFolders.length} ${t('folders')}` : englishCount(matchedFolders.length, 'folder')) : '';
   const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
@@ -1525,7 +1541,13 @@ function renderLibrary() {
       const libraryOnly = !exactResults.some(item => item.id === bookmark.id);
       const why = [
         ...(reasons.length ? [`${t('libraryMatchIn')} ${reasons.join(language === 'zh' ? '、' : ', ')}`] : []),
-        ...(libraryOnly ? [language === 'zh' ? '只在库里。搜索页和地址栏不列出中间缺字的结果。' : 'Library only. Search pages and the address bar leave out a word with letters missing.'] : [])
+        ...(libraryOnly ? [language === 'zh' ? '只在库里。搜索页和地址栏不列出中间缺字的结果。' : 'Library only. Search pages and the address bar leave out a word with letters missing.'] : []),
+        ...(reasons.includes(language === 'zh' ? '笔记' : 'note')
+          ? [language === 'zh' ? '笔记只在这次书签搜索里。按意思找不拿笔记当命中原因，也不会把这篇笔记写进索引。' : 'This note counts only in this bookmark search. Search by meaning does not use the note as the reason, and does not put this note in the index.']
+          : []),
+        ...(reasons.includes(language === 'zh' ? '标签' : 'tag')
+          ? [language === 'zh' ? '标签只在这次书签搜索里。按意思找不拿标签当命中原因。' : 'This tag counts only in this bookmark search. Search by meaning does not use the tag as the reason.']
+          : []),
       ];
       if (why.length) main.append(el('div', 'bookmark-why', why.join(language === 'zh' ? ' · ' : ' · ')));
     }
@@ -2959,7 +2981,12 @@ function semanticStatusFromDetail(detail) {
       ? `索引还没建完。${semanticProgressLine(detail.state || {}, language)}`
       : `The index is not finished. ${semanticProgressLine(detail.state || {}, language)} `);
     const inventory = semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension });
-    return `${unfinished}${semanticSearchLine({ language, shown: detail.shown, eligible: detail.eligible, searchable: detail.searchable, heldBack: detail.heldBack, querySent: detail.querySent === true })} ${inventory}`;
+    const carried = detail.querySent === true && $('#semantic-query')?.dataset.carried === '1' && $('#semantic-query')?.value.trim()
+      ? (language === 'zh'
+        ? '搜索词已从书签搜索带到这里，这次已经发送过。按意思找和上面的书签搜索不是同一件事。'
+        : 'The search text was carried over from bookmark search and was sent for this search. Search by meaning is not the same as the bookmark search above.')
+      : '';
+    return `${unfinished}${semanticSearchLine({ language, shown: detail.shown, eligible: detail.eligible, searchable: detail.searchable, heldBack: detail.heldBack, querySent: detail.querySent === true })} ${inventory}${carried ? ` ${carried}` : ''}`;
   }
   return '';
 }
@@ -3064,10 +3091,22 @@ async function semanticAction(build) {
       const indexState = await getSemanticIndexState({store,baseUrl,model});
       const records = [];
       for await (const page of listSemanticIndex({store,baseUrl,model,bookmarks:indexItems,checkBatch})) records.push(...page);
-      if (!indexState.dimension || !indexState.state?.indexed || !records.length) {
+      if (!indexState.dimension || !indexState.state?.indexed) {
         showSemanticStatus(language === 'zh'
           ? '这个模型还没有可搜索的索引，所以这次不搜索，也没有发送搜索词。先点「建立或继续索引」。书签没有改动。'
           : 'This model has no searchable index yet, so this search did not run and the search text was not sent. Choose “Build or resume index” first. Bookmarks were not changed.');
+        return;
+      }
+      if (!records.length) {
+        const heldBack = allBookmarks.length - candidates.length;
+        const unfinished = indexState.state.status === 'completed' ? '' : (language === 'zh'
+          ? `索引还没建完。${semanticProgressLine(indexState.state, language)}`
+          : `The index is not finished. ${semanticProgressLine(indexState.state, language)} `);
+        const inventory = semanticInventoryLine({ language, stored: indexState.records, dimension: indexState.dimension });
+        const detail = { kind: 'search', done: indexState.state.status === 'completed', state: indexState.state, stored: indexState.records, dimension: indexState.dimension, shown: 0, eligible: candidates.length, searchable: 0, heldBack, querySent: false };
+        showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown: 0, eligible: candidates.length, searchable: 0, heldBack, querySent: false })} ${inventory}`, detail);
+        const staleEmpty = empty($('#semantic-results'), t('semanticStaleEmpty'));
+        if (staleEmpty) staleEmpty.dataset.i18n = 'semanticStaleEmpty';
         return;
       }
       const [vector] = await embedTexts({baseUrl,model,apiKey,texts:[query],signal:semanticController.signal});
@@ -3854,7 +3893,11 @@ async function runAi() {
 }
 $('#library-semantic').addEventListener('click',()=>{
   const query=$('#search-input').value.trim();
-  if (query) $('#semantic-query').value=query;
+  const semanticQuery = $('#semantic-query');
+  if (query && semanticQuery) {
+    semanticQuery.value=query;
+    semanticQuery.dataset.carried='1';
+  }
   showView('settings');
   const advanced = $('#advanced-settings');
   if (advanced) advanced.open = true;
@@ -3867,7 +3910,18 @@ $('#library-semantic').addEventListener('click',()=>{
   const apiKey = $('#ai-key').value;
   const ready = Boolean(baseUrl && model && apiKey);
   const gap = semanticSetupGap(baseUrl, model, apiKey);
-  if (!ready) showSemanticStatus(gap);
+  const status = $('#semantic-status');
+  if (status && query) {
+    delete status.dataset.live;
+    delete status.dataset.hold;
+    delete status.dataset.detail;
+  }
+  const carriedLine = query
+    ? (language === 'zh'
+      ? '搜索词已从书签搜索带到这里，这次还没有发送。按意思找和上面的书签搜索不是同一件事。'
+      : 'The search text was carried over from bookmark search and has not been sent this time. Search by meaning is not the same as the bookmark search above.')
+    : '';
+  if (!ready) showSemanticStatus(carriedLine ? `${gap} ${carriedLine}` : gap);
   else rememberSemanticStatus().catch(()=>{});
   (ready ? $('#semantic-query') : (baseUrl ? $('#embedding-model') : $('#ai-endpoint'))).focus();
 });
@@ -3878,6 +3932,7 @@ $('#pause-analysis').addEventListener('click',()=>analysisController?.abort());
 $('#build-index').addEventListener('click',()=>semanticAction(true).catch(()=>toast(t('aiError'))));
 $('#pause-index').addEventListener('click',()=>semanticController?.abort());
 $('#semantic-search').addEventListener('click',()=>semanticAction(false).catch(()=>toast(t('aiError'))));
+$('#semantic-query')?.addEventListener('input', () => { delete $('#semantic-query').dataset.carried; });
 for (const id of ['#ai-endpoint', '#embedding-model', '#ai-key']) {
   $(id)?.addEventListener('change', () => {
     if ($('#semantic-status')) delete $('#semantic-status').dataset.hold;

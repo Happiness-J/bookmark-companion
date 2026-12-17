@@ -128,8 +128,8 @@ export function semanticSearchLine({ language = 'en', shown = 0, eligible = 0, s
     : `${fresh.searchable} of ${fresh.eligible} indexable bookmarks still match their saved vectors.`;
   const stale = fresh.stale
     ? (zh
-      ? `有 ${fresh.stale} 条是新建或改过之后还没重建索引，所以不会出现在这次结果里。删掉的书签本来就不会再列出来。点「建立或继续索引」才会补上还在的那几条。`
-      : `${fresh.stale} ${fresh.stale === 1 ? 'was' : 'were'} added or edited since the index was built, so ${fresh.stale === 1 ? 'it does' : 'they do'} not appear. A removed bookmark is simply not listed. Choose “Build or resume index” to include ${fresh.stale === 1 ? 'the one that is still saved' : 'the ones that are still saved'}.`)
+      ? `有 ${fresh.stale} 条是新建或改过之后还没重建索引，所以不会出现在这次按意思找的结果里。上面的书签搜索仍能按标题、网址、目录、笔记、摘要或标签找到它们。删掉的书签两边都不会再列出。点「建立或继续索引」才会补上还在的那几条。`
+      : `${fresh.stale} ${fresh.stale === 1 ? 'was' : 'were'} added or edited since the index was built, so ${fresh.stale === 1 ? 'it does' : 'they do'} not appear in this search by meaning. The bookmark search above can still match ${fresh.stale === 1 ? 'it' : 'them'} by title, address, folder, note, summary or tag. A removed bookmark is not listed in either place. Choose “Build or resume index” to include ${fresh.stale === 1 ? 'the one that is still saved' : 'the ones that are still saved'}.`)
     : (zh ? '当前这些书签的索引是新的。' : 'The index matches the bookmarks it can include.');
   const held = fresh.heldBack
     ? (zh
@@ -310,8 +310,8 @@ export async function withSemanticIndexLock(namespace, callback) {
  */
 export function semanticHitReason(language = 'en') {
   return language === 'zh'
-    ? '因为标题、网址或摘要的向量接近。笔记不在向量里，不会成为这次命中的原因。'
-    : 'Because the title, address or summary vector is close. A note is not in the vector, so it is not why this matched.';
+    ? '因为标题、网址或摘要的向量接近。笔记不在向量里，不会成为这次命中的原因。库搜索才会按笔记列出。'
+    : 'Because the title, address or summary vector is close. A note is not in the vector, so it is not why this matched. Library search is what lists a note.';
 }
 
 export function semanticInventoryLine({ language = 'en', stored = null, dimension = null } = {}) {

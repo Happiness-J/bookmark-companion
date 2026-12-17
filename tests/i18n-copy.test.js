@@ -64,8 +64,8 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.equal(shown('en', 'pauseIndex'), 'Pause index');
   assert.equal(shown('zh', 'profileSelect'), '已保存的地址和模型');
   assert.equal(shown('en', 'profileSelect'), 'Saved address and model');
-  assert.equal(shown('zh', 'librarySemantic'), 'AI 语义搜索');
-  assert.equal(shown('en', 'librarySemantic'), 'AI semantic search');
+  assert.equal(shown('zh', 'librarySemantic'), '按意思找');
+  assert.equal(shown('en', 'librarySemantic'), 'Search by meaning');
   assert.equal(shown('en', 'newOnly'), 'Added since access');
   assert.equal(shown('zh', 'newOnly'), '授权后新添加');
   assert.match(shown('en', 'accessBaseline'), /already here are not new/);
