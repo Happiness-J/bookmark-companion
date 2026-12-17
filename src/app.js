@@ -942,6 +942,20 @@ async function rememberSemanticStatus({ modelChanged = false, external = false }
   }
   finally { store?.close(); }
 }
+function importedEmptyFolders(addedIds) {
+  const ids = addedIds instanceof Set ? addedIds : new Set(addedIds || []);
+  const empty = findEmptyFolders(bookmarkTree).filter(folder => ids.has(folder.id));
+  const names = new Set();
+  let beside = 0;
+  for (const folder of empty) {
+    const key = `${folder.parentId}\0${folder.title || ''}`;
+    if (names.has(key)) continue;
+    names.add(key);
+    const siblings = findEmptyFolders(bookmarkTree).filter(item => item.parentId === folder.parentId && (item.title || '') === (folder.title || ''));
+    if (siblings.length > 1) beside += 1;
+  }
+  return { empty: empty.length, beside };
+}
 function importScopeFacts(change) {
   const addedIds = new Set(importNotice?.addedIds || []);
   const addedHere = scopedBookmarks.filter(item => addedIds.has(item.id));
@@ -956,7 +970,15 @@ function importScopeFacts(change) {
   const groupCount = groups.exact.length + groups.possible.length;
   const withCheck = addedHere.filter(item => readableHealthCheck(checks[item.id])).length;
   const withoutCheck = addedHere.length - withCheck;
-  return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck };
+  const folderIds = new Set(importNotice?.addedFolderIds || []);
+  const empties = importedEmptyFolders(folderIds);
+  const emptyHere = findEmptyFolders(bookmarkTree).filter(folder => {
+    if (!folderIds.has(folder.id)) return false;
+    const scope = libraryScopeFolder();
+    if (!scope) return true;
+    return folder.id === scope.id || folder.path === scope.path || folder.path.startsWith(scope.path + ' / ');
+  }).length;
+  return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck, emptyAdded: empties.empty, emptyBeside: empties.beside, emptyHere };
 }
 function bookmarkImportCopy(change, marked) {
   const currentTotal = allBookmarks.length;
@@ -991,8 +1013,8 @@ function bookmarkImportCopy(change, marked) {
       ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts these ${scope.addedHere}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}`
       : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'one')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}Link check and duplicate groups here do not count them.`);
   return language === 'zh'
-    ? `导入结束。新增 ${change.added} 条，${still}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
-    : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
+    ? `导入结束。新增 ${change.added} 条，${still}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${scope.emptyAdded ? `这次新增的空目录有 ${scope.emptyAdded} 个。` : '这次没有新增空目录。'}${scope.emptyBeside ? `其中 ${scope.emptyBeside} 个名字和旁边的空目录一样，整理建议里会分开列出。` : ''}${scope.emptyHere !== scope.emptyAdded ? `当前范围里能看到 ${scope.emptyHere} 个。` : ''}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
+    : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${scope.emptyAdded ? `${englishCount(scope.emptyAdded, 'empty folder')} ${scope.emptyAdded === 1 ? 'was' : 'were'} added.` : 'No empty folder was added.'}${scope.emptyBeside ? ` ${englishCount(scope.emptyBeside, 'name')} ${scope.emptyBeside === 1 ? 'matches' : 'match'} an empty folder beside it, and Organize lists them apart.` : ''}${scope.emptyHere !== scope.emptyAdded ? ` This scope lists ${englishCount(scope.emptyHere, 'one')}.` : ''} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
 }
 function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
   const previous = beforeBookmarks || [];
@@ -1002,7 +1024,9 @@ function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nex
     { bookmarks: next, folders: nextFolders || [] },
   );
   const addedIds = next.filter(item => !previous.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
-  importNotice = { change, addedIds };
+  const previousFolders = beforeFolders || [];
+  const addedFolderIds = (nextFolders || []).filter(item => !previousFolders.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
+  importNotice = { change, addedIds, addedFolderIds };
   const line = bookmarkImportCopy(change, addedIds.filter(id => newBookmarkSet.has(id)).length);
   toast(line);
   if (view === 'library') renderLibrary();
@@ -1794,7 +1818,13 @@ function renderEmptyFolders(container) {
     const row = el('div','bookmark-row');
     row.append(el('div','bookmark-icon','▤'));
     const main = el('div','bookmark-main');
-    main.append(el('div','bookmark-title',folder.title || folder.path), el('div','bookmark-path',folder.path), el('div','bookmark-description',t('emptyFolderReason')));
+    const twins = list.filter(item => item.id !== folder.id && item.parentId === folder.parentId && (item.title || '') === (folder.title || ''));
+    const beside = twins.length
+      ? (language === 'zh'
+        ? `这个名字旁边还有 ${twins.length} 个空目录。删掉的是这一行。`
+        : `${twins.length === 1 ? 'One empty folder' : englishCount(twins.length, 'empty folder')} with this name ${twins.length === 1 ? 'sits' : 'sit'} beside this row. Delete removes this row.`)
+      : '';
+    main.append(el('div','bookmark-title',folder.title || folder.path), el('div','bookmark-path',folder.path), el('div','bookmark-description', beside ? `${t('emptyFolderReason')} ${beside}` : t('emptyFolderReason')));
     row.append(main);
     const actions = el('div','bookmark-actions');
     const dismissButton = el('button','button primary small-button',t('emptyDismiss'));
@@ -2690,13 +2720,13 @@ async function deleteEmptyFolder(folder, button) {
         return;
       }
       recentActivityId = entry.id;
-      const nested = Math.max(0, chain.length - 1);
-      toast(nested
-        ? (language === 'zh'
-          ? `已删除空目录。里面 ${nested} 个空目录一起删了。上面的目录还在的话，可以一起放回去。`
-          : `Empty folder deleted. ${nested} empty ${nested === 1 ? 'folder' : 'folders'} inside went with it. You can put them back together if the folder above is still there.`)
-        : t('emptyFolderDeleted'));
+      const removedCount = chain.length;
       await refresh();
+      const listed = emptyFolderSuggestions().length;
+      const nested = Math.max(0, removedCount - 1);
+      toast(language === 'zh'
+        ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}整理建议里还列出 ${listed} 个。上面的目录还在的话，可以按原来的层级放回去。`
+        : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} Organize still lists ${englishCount(listed, 'empty folder')}. You can put the same depth back if the folder above is still there.`);
     });
   } catch (error) {
     toast(removeAttempted
@@ -2749,8 +2779,12 @@ async function undoEmptyFolder(entry, button) {
         await refresh();
         return;
       }
-      toast(t('emptyFolderRestored'));
+      const restoredCount = created.size;
       await refresh();
+      const listed = emptyFolderSuggestions().length;
+      toast(language === 'zh'
+        ? `空目录已放回。放回 ${restoredCount} 层，和删掉时的层级一样。整理建议里现在列出 ${listed} 个。`
+        : `Empty folder restored. ${englishCount(restoredCount, 'level')} ${restoredCount === 1 ? 'is' : 'are'} back, the same depth as before. Organize now lists ${englishCount(listed, 'empty folder')}.`);
     });
   } catch (error) {
     button.disabled = false;

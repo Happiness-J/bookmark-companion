@@ -4162,7 +4162,7 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     assert.equal(await page.evaluate(() => Boolean(window.testTree[0].children[0].children.find(item => item.id === 'emptybox'))), true);
     await emptyRow.getByRole('button', { name: '删除空目录' }).click();
     await page.getByRole('button', { name: '继续' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除空目录'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除'));
     assert.equal(await page.evaluate(() => Boolean(window.testTree[0].children[0].children.find(item => item.id === 'emptybox'))), false);
     await page.locator('[data-view="activity"]').click();
     assert.match(await page.locator('#activity-list').innerText(), /删除了空目录「空盒」/);
@@ -6438,7 +6438,7 @@ test('move and empty-folder paths name the folder and refuse a stale choice', { 
     assert.match(confirmText, /空壳改名/);
     assert.match(confirmText, /书签栏 \/ 空壳改名/);
     await page.getByRole('button', { name:'继续' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除空目录'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除'));
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'shell')), false);
     await page.locator('[data-view="activity"]').click();
     assert.match(await page.locator('#activity-list').innerText(), /删除了空目录「空壳改名」/);
@@ -6729,7 +6729,7 @@ test('a batch move keeps the leftover selection, follows link results, and undoe
     await page.waitForTimeout(600);
     const toast = await page.locator('#toast').innerText();
     const leftTree = await page.evaluate(() => JSON.stringify(window.testTree[0].children[0].children.map(item => ({id:item.id, kids:(item.children||[]).map(child => child.id)}))));
-    if (!toast.includes('里面 1 个空目录一起删了')) throw new Error('TOAST[' + toast + '] TREE[' + leftTree + ']');
+    if (!toast.includes('里面 1 个一起删了')) throw new Error('TOAST[' + toast + '] TREE[' + leftTree + ']');
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'shell' || item.id === 'inner')), false);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
@@ -8517,6 +8517,96 @@ test('a noted bookmark stays in review, follows a move, and leaves with cleared 
     assert.equal(stillMoved, true);
     assert.deepEqual(errors, []);
     assert.equal(requests.filter(url => !url.includes('127.0.0.1')).length, 0);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an imported empty folder is listed, deleted, and restored at the same depth', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: '1', index: 0, dateAdded: 1 },
+      { id: 'old-empty', title: 'Drawer', parentId: '1', index: 1, children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.testRequests = window.testRequests || []; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push(
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: '1', index: 2, dateAdded: Date.now() },
+        { id: 'drawer-2', title: 'Drawer', parentId: '1', index: 3, children: [
+          { id: 'inner-empty', title: 'Drawer', parentId: 'drawer-2', index: 0, children: [] },
+        ] },
+        { id: 'drawer-3', title: 'Drawer', parentId: '1', index: 4, children: [] },
+      );
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 1 条/);
+    assert.match(notice, /现在一共 2 条/);
+    assert.match(notice, /同名目录有 1 个，会并排留下/);
+    assert.match(notice, /这次新增的空目录有 3 个/);
+    assert.match(notice, /其中 1 个名字和旁边的空目录一样/);
+    assert.match(notice, /整理建议里会分开列出/);
+    await page.locator('[data-view="organize"]').click();
+    const list = page.locator('#empty-folder-list');
+    await list.getByText('Drawer', { exact: true }).first().waitFor();
+    assert.equal(await list.locator('.bookmark-row').count(), 4);
+    const imported = list.locator('.bookmark-row').filter({ hasText: 'Bookmarks bar / Drawer' }).filter({ hasNotText: 'Drawer / Drawer' }).nth(1);
+    assert.match(await imported.innerText(), /这个名字旁边还有 2 个空目录/);
+    assert.match(await imported.innerText(), /删掉的是这一行/);
+    await imported.getByRole('button', { name: '删除空目录' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 2 个空目录'));
+    const deleted = await page.locator('#toast').innerText();
+    assert.match(deleted, /里面 1 个一起删了/);
+    assert.match(deleted, /整理建议里还列出 2 个/);
+    assert.equal(await list.locator('.bookmark-row').count(), 2);
+    await page.locator('[data-view="activity"]').click();
+    const row = page.locator('#activity-list .bookmark-row').filter({ hasText: 'Bookmarks bar / Drawer' }).first();
+    await row.getByRole('button', { name: '放回目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('放回 2 层'));
+    const restored = await page.locator('#toast').innerText();
+    assert.match(restored, /和删掉时的层级一样/);
+    assert.match(restored, /整理建议里现在列出 4 个/);
+    const shape = await page.evaluate(() => window.testTree[0].children[0].children.map(item => item.title + ':' + (item.children || []).map(child => child.title || child.url).join(',')));
+    assert.equal(shape.filter(item => item.startsWith('Drawer:Drawer')).length, 1);
+    assert.equal(shape.filter(item => item === 'Drawer:').length, 2);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="library"]').click();
+    const english = await page.locator('#import-notice').innerText();
+    assert.match(english, /1 empty folder was added/);
+    assert.match(english, /1 name matches an empty folder beside it/);
+    assert.match(english, /Organize lists them apart/);
+    await page.locator('[data-view="organize"]').click();
+    assert.match(await page.locator('#empty-folder-list').innerText(), /empty folders with this name sit beside this row/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

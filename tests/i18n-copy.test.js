@@ -649,5 +649,14 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /Folder suggestions refresh from the bookmarks that remain: \$\{suggestionCount\}/);
   assert.match(app, /if \(blocked\) return \{ bookmark, folder: null/);
   assert.match(app, /reattachHealthCheck/);
+  assert.match(app, /这次新增的空目录有/);
+  assert.match(app, /这次没有新增空目录/);
+  assert.match(app, /名字和旁边的空目录一样/);
+  assert.match(app, /No empty folder was added/);
+  assert.match(app, /empty folder beside it, and Organize lists them apart/);
+  assert.match(app, /这个名字旁边还有/);
+  assert.match(app, /beside this row\. Delete removes this row/);
+  assert.match(app, /放回 \$\{restoredCount\} 层/);
+  assert.match(app, /same depth as before/);
 
 });
