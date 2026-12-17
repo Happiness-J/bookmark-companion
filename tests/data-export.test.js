@@ -29,7 +29,7 @@ test('export payload defaults missing sections instead of dropping them', () => 
   assert.deepEqual(payload, {
     version: 1,
     exportedAt: '2026-11-26T10:00:00.000Z',
-    metadata: {}, checks: {}, history: [], protectionRules: {}, profiles: [], analysisJob: null,
+    metadata: {}, checks: {}, history: [], protectionRules: {}, profiles: [], profilesOmittedForKey: 0, analysisJob: null,
   });
 });
 
@@ -39,7 +39,21 @@ test('export payload only includes the documented keys', () => {
   assert.equal('language' in payload, false);
   assert.equal('searchEnabled' in payload, false);
   assert.equal('newBookmarksSince' in payload, false);
-  assert.deepEqual(Object.keys(payload).sort(), ['analysisJob', 'checks', 'exportedAt', 'history', 'metadata', 'profiles', 'protectionRules', 'version']);
+  assert.deepEqual(Object.keys(payload).sort(), ['analysisJob', 'checks', 'exportedAt', 'history', 'metadata', 'profiles', 'profilesOmittedForKey', 'protectionRules', 'version']);
+});
+
+
+test('export leaves a saved profile and drops one that carries a key', () => {
+  const payload = buildExportPayload({
+    profiles: [
+      { id: 'plain', name: 'Plain', baseUrl: 'http://127.0.0.1:9/v1', model: 'mock' },
+      { id: 'keyed', name: 'Keyed', baseUrl: 'http://127.0.0.1:9/v1', model: 'mock', apiKey: 'not-a-real-key' },
+    ],
+  }, new Date('2026-11-26T10:00:00.000Z'));
+  assert.equal(payload.profiles.length, 1);
+  assert.equal(payload.profiles[0].id, 'plain');
+  assert.equal(payload.profilesOmittedForKey, 1);
+  assert.equal(JSON.stringify(payload).includes('not-a-real-key'), false);
 });
 
 test('export serialization round-trips as indented JSON', () => {

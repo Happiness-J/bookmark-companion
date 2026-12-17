@@ -7180,7 +7180,7 @@ test('html export and import keep special titles, count a repeated address, and 
     assert.equal(html.includes('hand note'), false);
     assert.equal(html.includes('guide-tag'), false);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('读不回来'));
-    assert.match(await page.locator('#toast').innerText(), /没有笔记、标签和摘要/);
+    assert.match(await page.locator('#toast').innerText(), /书签 HTML 里有标题、网址、目录和日期，没有笔记、摘要和标签/);
     const dataFile = await Promise.all([
       page.waitForEvent('download'),
       page.locator('#export-data').click(),
@@ -8156,6 +8156,115 @@ test('search results refresh after a move or removal, and undo keeps the search'
     assert.match(await page.locator('#library-count').textContent(), /显示 1 \/ 共 3/);
     assert.match(await page.locator('#toast').textContent(), /搜索词还在/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('changed view settings stay in both exports and survive clearing extension data', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://notes.example/kept?q=1&x=2', parentId: 'shelf', index: 0, dateAdded: 1700000002000 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other page', url: 'https://notes.example/other', parentId: 'drawer', index: 0, dateAdded: 1700000001000 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testDownloads = []; });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#engine-google').uncheck();
+    await page.locator('#engine-bing').uncheck();
+    await page.locator('#engine-baidu').check();
+    await page.locator('#ai-key').fill('session-only-key');
+    await page.evaluate(() => {
+      window.chrome.storage.local.set({
+        metadata: { kept: { note: 'Keep this note', summary: 'Short summary', tags: ['guide'] } },
+        profiles: [{ id: 'p1', name: 'Local', baseUrl: 'http://127.0.0.1:9/v1', model: 'mock', apiKey: 'stored-key' }],
+      });
+    });
+    await page.waitForFunction(() => document.querySelector('[data-i18n="dataText"]').textContent.includes('不含这些笔记、摘要和标签'));
+    const card = await page.locator('[data-i18n="dataText"]').innerText();
+    assert.match(card, /语言、排序和搜索设置/);
+    assert.match(card, /密钥不会被保存/);
+    assert.match(card, /带密钥的配置整段不写入/);
+    const htmlDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && (document.querySelector('#toast')?.textContent || '').includes('可能没有保存'), htmlDownload.suggestedFilename());
+    const htmlToast = await page.locator('#toast').innerText();
+    assert.match(htmlToast, /书签 HTML 里有标题、网址、目录和日期，没有笔记、摘要和标签/);
+    assert.match(htmlToast, /插件数据文件里有这些笔记、摘要和标签/);
+    const html = readFileSync(await htmlDownload.path(), 'utf8');
+    assert.equal(html.includes('Kept page'), true);
+    assert.equal(html.includes('https://notes.example/kept?q=1&amp;x=2'), true);
+    assert.equal(html.includes('Other page'), true);
+    assert.equal(html.includes('Keep this note'), false);
+    assert.equal(html.includes('Short summary'), false);
+    assert.equal(html.includes('session-only-key'), false);
+    assert.equal(html.includes('stored-key'), false);
+    const dataDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && (document.querySelector('#toast')?.textContent || '').includes('可能没有保存'), dataDownload.suggestedFilename());
+    const payload = JSON.parse(readFileSync(await dataDownload.path(), 'utf8'));
+    assert.equal(payload.metadata.kept.note, 'Keep this note');
+    assert.equal(payload.metadata.kept.summary, 'Short summary');
+    assert.deepEqual(payload.metadata.kept.tags, ['guide']);
+    assert.equal(payload.profiles.length, 0);
+    assert.equal(payload.profilesOmittedForKey, 1);
+    assert.equal(JSON.stringify(payload).includes('session-only-key'), false);
+    assert.equal(JSON.stringify(payload).includes('stored-key'), false);
+    assert.equal(Object.hasOwn(payload, 'language'), false);
+    assert.equal(Object.hasOwn(payload, 'librarySort'), false);
+    assert.equal(Object.hasOwn(payload, 'searchEngines'), false);
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('插件数据已清除'));
+    const kept = await page.evaluate(() => window.chrome.storage.local.get(['language', 'librarySort', 'searchEngines', 'metadata', 'profiles']));
+    assert.equal(kept.language, 'zh');
+    assert.equal(kept.librarySort, 'title');
+    assert.deepEqual(kept.searchEngines, ['baidu']);
+    assert.deepEqual(kept.metadata, {});
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#engine-baidu').isChecked(), true);
+    assert.equal(await page.locator('#engine-google').isChecked(), false);
+    assert.equal(await page.locator('#ai-key').inputValue(), 'session-only-key');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const english = await page.locator('[data-i18n="dataText"]').innerText();
+    assert.match(english, /does not include these notes, summaries or tags/);
+    assert.match(english, /language, sort or search settings/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

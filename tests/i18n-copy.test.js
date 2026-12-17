@@ -526,6 +526,7 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, language === 'zh' ? /没有整份书签库/ : /not the whole bookmark library/);
     assert.match(copy, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
     assert.match(copy, language === 'zh' ? /摘要和标签/ : /summaries and tags/);
+    assert.match(copy, language === 'zh' ? /带密钥的配置整段不写入，密钥也不会写进去/ : /profile that includes a key is left out, and the key is not written/);
     assert.doesNotMatch(copy, language === 'zh' ? /书签元数据/ : /bookmark metadata/);
     const html = shown(language, 'metaBookmarkExport');
     assert.match(html, language === 'zh' ? /不含笔记、AI 摘要和标签/ : /does not contain notes, AI summaries or tags/);
@@ -534,13 +535,15 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
     assert.match(shown(language, 'exportUnconfirmed'), /\{file\}/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /读不回来/ : /cannot be read back/);
-    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /没有笔记、标签和摘要/ : /not notes, tags or summaries/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /书签 HTML 里有标题、网址、目录和日期，没有笔记、摘要和标签/ : /bookmark HTML file has titles, addresses, folders and dates, not notes, summaries or tags/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /插件数据文件里有这些笔记、摘要和标签/ : /extension data file has those notes, summaries and tags/);
     const data = shown(language, 'dataText');
     assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
     assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);
     assert.match(data, language === 'zh' ? /导出书签（HTML）/ : /Export bookmarks \(HTML\)/);
-    assert.match(data, language === 'zh' ? /不含这些笔记、摘要和标签/ : /does not include these notes/);
+    assert.match(data, language === 'zh' ? /不含这些笔记、摘要和标签/ : /does not include these notes, summaries or tags/);
     assert.match(data, language === 'zh' ? /笔记、AI 摘要和标签/ : /summaries and tags/);
+    assert.match(data, language === 'zh' ? /带密钥的配置整段不写入，密钥也不会写进去/ : /saved profile that includes a key is left out, and the key is not written/);
     assert.doesNotMatch(data, language === 'zh' ? /插件数据导出、/ : /never-a-split-export-sentence/);
     assert.match(data, language === 'zh' ? /文件名带本机日期和时间/ : /file name includes the local date and time/);
     assert.match(data, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);

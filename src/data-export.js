@@ -3,7 +3,7 @@
 // Pure, dependency-injected helpers extracted from the click handlers in
 // app.js so they can be tested without a browser, chrome.* APIs or the DOM.
 // Behaviour intentionally matches the handlers: export carries the stored
-// metadata, checks, history, protection rules, profiles and analysis job;
+// metadata, checks, history, protection rules, profiles without a key, and analysis job;
 // clear wipes the local semantic index and resets notes, checks, activity,
 // the analysis job, dismissed empty-folder rows, saved review views and
 // custom local presets. It never touches Chrome bookmarks, protection rules,
@@ -25,7 +25,26 @@ export const CLEARED_STORAGE_STATE = {
   localModelPresets: [],
 };
 
+function exportedProfiles(value) {
+  const profiles = [];
+  let omittedForKey = 0;
+  const list = Array.isArray(value) ? value : [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    if ('apiKey' in item || 'key' in item) {
+      omittedForKey += 1;
+      continue;
+    }
+    const copy = { ...item };
+    delete copy.apiKey;
+    delete copy.key;
+    profiles.push(copy);
+  }
+  return { profiles, omittedForKey };
+}
+
 export function buildExportPayload(data = {}, exportedAt = new Date()) {
+  const profiles = exportedProfiles(data.profiles);
   return {
     version: 1,
     exportedAt: new Date(exportedAt).toISOString(),
@@ -33,7 +52,8 @@ export function buildExportPayload(data = {}, exportedAt = new Date()) {
     checks: data.checks ?? {},
     history: data.history ?? [],
     protectionRules: data.protectionRules ?? {},
-    profiles: data.profiles ?? [],
+    profiles: profiles.profiles,
+    profilesOmittedForKey: profiles.omittedForKey,
     analysisJob: data.analysisJob ?? null,
   };
 }
