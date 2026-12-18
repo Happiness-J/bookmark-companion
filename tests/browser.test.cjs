@@ -9509,3 +9509,138 @@ test('an address-bar search opens in the library and follows the reminder settin
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an import into a protected same-named folder keeps the old rule and does not protect the new folder', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: '1', index: 0, dateAdded: 1 },
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 1, children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => { window.testRequests = window.testRequests || []; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('已保存'));
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push(
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 0, dateAdded: Date.now() },
+        { id: 'shelf-2', title: 'Shelf', parentId: '1', index: 2, children: [] },
+        { id: 'drawer', title: 'Drawer', parentId: '1', index: 3, children: [
+          { id: 'open-page', title: 'Open page', url: 'https://pair.example/open', parentId: 'drawer', index: 0, dateAdded: Date.now() },
+        ] },
+      );
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 2 条/);
+    assert.match(notice, /同名目录有 1 个，会并排留下/);
+    assert.match(notice, /新书签不会自动受保护/);
+    assert.match(notice, /其中 1 条落在已有规则的目录里/);
+    assert.match(notice, /新目录自己没有规则/);
+    assert.match(notice, /目录规则还是 1 条，和导入前一样/);
+    await page.locator('#search-input').fill('Shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('同名目录并排'));
+    const rows = page.locator('#library-list .bookmark-row');
+    const oldShelf = rows.filter({ hasText: 'Bookmarks bar / Shelf' }).filter({ hasText: '不能移动或删除' }).first();
+    const newShelf = rows.filter({ hasText: 'Bookmarks bar / Shelf' }).filter({ hasNotText: '不能移动或删除' }).first();
+    assert.match(await oldShelf.innerText(), /同名目录并排/);
+    assert.match(await oldShelf.innerText(), /这一行是「Bookmarks bar \/ Shelf」/);
+    assert.match(await newShelf.innerText(), /同名目录并排/);
+    assert.doesNotMatch(await newShelf.innerText(), /不能移动或删除/);
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Fresh page'));
+    const fresh = page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' });
+    const open = page.locator('#library-list .bookmark-row', { hasText: 'Open page' });
+    assert.match(await fresh.innerText(), /不能移动或删除/);
+    assert.doesNotMatch(await open.innerText(), /不能移动或删除/);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="organize"]').click();
+    const emptyRows = page.locator('#empty-folder-list .bookmark-row').filter({ hasText: 'Bookmarks bar / Shelf' });
+    await emptyRows.first().waitFor();
+    const locked = emptyRows.filter({ hasText: '不能移动或删除' });
+    const plain = emptyRows.filter({ hasNotText: '不能移动或删除' });
+    assert.equal(await locked.count(), 1);
+    assert.equal(await plain.count(), 1);
+    await locked.getByRole('button', { name: '删除空目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('所以没有删'));
+    assert.match(await page.locator('#toast').innerText(), /这个目录现在不能移动或删除，所以没有删/);
+    assert.equal(await page.evaluate(() => window.testData.protectionRules.shelf?.protect === true), true);
+    await plain.getByRole('button', { name: '删除空目录' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有自己的规则'));
+    assert.match(await page.locator('#toast').innerText(), /删掉的这些目录没有自己的规则/);
+    assert.equal(await page.evaluate(() => window.testData.protectionRules.shelf?.protect === true), true);
+    await page.locator('[data-view="activity"]').click();
+    const row = page.locator('#activity-list .bookmark-row').filter({ hasText: 'Bookmarks bar / Shelf' }).first();
+    await row.getByRole('button', { name: '放回目录' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('放回的目录没有自己的规则'));
+    const restored = await page.locator('#toast').innerText();
+    assert.match(restored, /放回 1 层/);
+    assert.match(restored, /放回的目录没有自己的规则/);
+    const marks = await page.evaluate(() => {
+      const rules = window.testData.protectionRules;
+      const folders = [];
+      const walk = node => {
+        for (const child of node.children || []) {
+          if (child.url === undefined) folders.push(child);
+          walk(child);
+        }
+      };
+      walk(window.testTree[0]);
+      const shelf = folders.filter(item => item.title === 'Shelf' && item.parentId === '1');
+      return {
+        oldStays: rules.shelf?.protect === true,
+        marks: shelf.map(item => Boolean(rules[item.id]?.protect)),
+      };
+    });
+    assert.equal(marks.oldStays, true);
+    assert.deepEqual(marks.marks.sort(), [false, true]);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('');
+    const english = await page.locator('#import-notice').innerText();
+    assert.match(english, /A new bookmark is not protected on its own/);
+    assert.match(english, /1 added bookmark lands in a folder that already has a rule/);
+    assert.match(english, /A new folder has no rule of its own/);
+    assert.match(english, /Folder rules are still 1 folder rule/);
+    await page.locator('#search-input').fill('Shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Same folder name, side by side'));
+    assert.match(await page.locator('#library-list').innerText(), /This row is “Bookmarks bar \/ Shelf”/);
+    assert.equal(requests.filter(url => !url.includes('127.0.0.1')).length, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

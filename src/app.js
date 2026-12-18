@@ -1024,6 +1024,16 @@ function importScopeFacts(change) {
   }).length;
   return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck, emptyAdded: empties.empty, emptyBeside: empties.beside, emptyHere };
 }
+
+function importProtectionFacts() {
+  const addedIds = new Set(importNotice?.addedIds || []);
+  const addedFolderIds = new Set(importNotice?.addedFolderIds || []);
+  const protectedAdded = allBookmarks.filter(item => addedIds.has(item.id) && hasRule(item, 'protect')).length;
+  const liveIds = new Set([...allBookmarks, ...allFolders].map(item => item.id));
+  const rules = Object.keys(storedRules(protectionRules)).filter(id => liveIds.has(id)).length;
+  const sameName = (importNotice?.change?.sameFolderName) || 0;
+  return { protectedAdded, rules, addedFolders: addedFolderIds.size, sameName };
+}
 function bookmarkImportCopy(change, marked) {
   const currentTotal = allBookmarks.length;
   const libraryCount = (count) => language === 'zh' ? `${count} 条` : englishCount(count, 'bookmark');
@@ -1044,18 +1054,29 @@ function bookmarkImportCopy(change, marked) {
         ? (marked === 1 ? 'That bookmark is marked New in Review. Added since access shows it too.' : `Those ${marked} are marked New in Review. Added since access shows them too.`)
         : 'Their dates are before this access, so Review does not mark them New. Added since access does not show them either.'));
   const notes = language === 'zh'
-    ? '新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。'
-    : 'A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them.';
+    ? '新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。新书签不会自动受保护。'
+    : 'A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them. A new bookmark is not protected on its own.';
   const scope = importScopeFacts(change);
   const scopeName = libraryScopeName();
   const sameLibrary = change.sameAddress || 0;
+  const placed = importProtectionFacts();
+  const placedLine = language === 'zh'
+    ? (placed.protectedAdded
+      ? `其中 ${placed.protectedAdded} 条落在已有规则的目录里，跟着那个目录受保护。新目录自己没有规则。`
+      : '这次新增的书签都没有落在已有规则的目录里。新目录自己也没有规则。')
+    : (placed.protectedAdded
+      ? `${englishCount(placed.protectedAdded, 'added bookmark')} ${placed.protectedAdded === 1 ? 'lands' : 'land'} in a folder that already has a rule, so ${placed.protectedAdded === 1 ? 'it follows' : 'they follow'} that folder. A new folder has no rule of its own.`
+      : 'None of the added bookmarks land in a folder that already has a rule. A new folder has no rule of its own.');
+  const ruleLine = language === 'zh'
+    ? `目录规则还是 ${placed.rules} 条，和导入前一样。`
+    : `Folder rules are still ${englishCount(placed.rules, 'folder rule')}, the same as before this import.`;
   const scopeLine = language === 'zh'
     ? (scope.addedHere
-      ? `当前范围「${scopeName}」里有这次新增的 ${scope.addedHere} 条。上面写的 ${sameLibrary} 个重复网址是整个书签库；这个范围里原来就有的是 ${scope.sameHere} 个。${scope.sameHere ? '这些会进重复组。' : '这个范围里没有和原来完全相同的网址。'}${scope.groupCount ? `重复组现在是 ${scope.groupCount} 组。只差跟踪参数的也会进重复组，即使上面写成没有重复网址。` : '重复组现在是 0 组。'}链接检查会算上这 ${scope.addedHere} 条。${scope.withCheck ? `已有结果 ${scope.withCheck} 条，再检查时不会重新打开。` : ''}${scope.withoutCheck ? `还没有结果 ${scope.withoutCheck} 条，不会算进已列出的结果。` : ''}`
-      : `当前范围「${scopeName}」里没有这次新增的书签。${scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}这里的链接检查和重复组都不算它们。`)
+      ? `当前范围「${scopeName}」里有这次新增的 ${scope.addedHere} 条。上面写的 ${sameLibrary} 个重复网址是整个书签库；这个范围里原来就有的是 ${scope.sameHere} 个。${scope.sameHere ? '这些会进重复组。' : '这个范围里没有和原来完全相同的网址。'}${scope.groupCount ? `重复组现在是 ${scope.groupCount} 组。只差跟踪参数的也会进重复组，即使上面写成没有重复网址。` : '重复组现在是 0 组。'}链接检查会算上这 ${scope.addedHere} 条。${scope.withCheck ? `已有结果 ${scope.withCheck} 条，再检查时不会重新打开。` : ''}${scope.withoutCheck ? `还没有结果 ${scope.withoutCheck} 条，不会算进已列出的结果。` : ''}${placedLine}${ruleLine}`
+      : `当前范围「${scopeName}」里没有这次新增的书签。${scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}这里的链接检查和重复组都不算它们。${placedLine}${ruleLine}`)
     : (scope.addedHere
-      ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts ${englishCount(scope.addedHere, 'bookmark')}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}`
-      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}Link check and duplicate groups here do not count them.`);
+      ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts ${englishCount(scope.addedHere, 'bookmark')}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}${placedLine} ${ruleLine}`
+      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}Link check and duplicate groups here do not count them. ${placedLine} ${ruleLine}`);
   return language === 'zh'
     ? `导入结束。新增 ${change.added} 条，${still}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${scope.emptyAdded ? `这次新增的空目录有 ${scope.emptyAdded} 个。` : '这次没有新增空目录。'}${scope.emptyBeside ? `其中 ${scope.emptyBeside} 个名字和旁边的空目录一样，整理建议里会分开列出。` : ''}${scope.emptyHere !== scope.emptyAdded ? `当前范围里能看到 ${scope.emptyHere} 个。` : ''}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
     : `Import finished. ${change.added} added. ${still} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${scope.emptyAdded ? `${englishCount(scope.emptyAdded, 'empty folder')} ${scope.emptyAdded === 1 ? 'was' : 'were'} added.` : 'No empty folder was added.'}${scope.emptyBeside ? ` ${englishCount(scope.emptyBeside, 'name')} ${scope.emptyBeside === 1 ? 'matches' : 'match'} an empty folder beside it, and Organize lists them apart.` : ''}${scope.emptyHere !== scope.emptyAdded ? ` This scope lists ${englishCount(scope.emptyHere, 'empty folder')}.` : ''} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
@@ -1789,7 +1810,13 @@ function renderLibrary() {
     for (const folder of matchedFolders.slice(0, folderLimit)) {
       const row = el('div', 'bookmark-row'); row.append(el('div', 'bookmark-icon', '▤')); const main = el('div', 'bookmark-main');
       main.append(el('div', 'bookmark-title', folder.title || folder.path), el('div', 'bookmark-path', folder.path));
-      main.append(el('div', 'bookmark-why', `${t('libraryMatchIn')} ${t('libraryMatchFolder')}`));
+      markProtection(main, folder);
+      const folderWhy = [`${t('libraryMatchIn')} ${t('libraryMatchFolder')}`];
+      const twinFolders = matchedFolders.filter(item => item.id !== folder.id && item.parentId === folder.parentId && (item.title || '') === (folder.title || ''));
+      if (twinFolders.length) folderWhy.push(language === 'zh'
+        ? `同名目录并排。这一行是「${folder.path}」。`
+        : `Same folder name, side by side. This row is “${folder.path}”.`);
+      main.append(el('div', 'bookmark-why', folderWhy.join(language === 'zh' ? ' · ' : ' · ')));
       row.append(main);
       const button = el('button', 'button subtle small-button', language === 'zh' ? '打开目录' : 'Open folder');
       button.addEventListener('click', async () => { searchScopeOverride = false; $('#search-input').value = ''; $('#scope-select').value = folder.id; await updateScope(); }); row.append(button); container.append(row);
@@ -1919,6 +1946,7 @@ function renderEmptyFolders(container) {
         : `${twins.length === 1 ? 'One empty folder' : englishCount(twins.length, 'empty folder')} with this name ${twins.length === 1 ? 'sits' : 'sit'} beside this row. Delete removes this row.`)
       : '';
     main.append(el('div','bookmark-title',folder.title || folder.path), el('div','bookmark-path',folder.path), el('div','bookmark-description', beside ? `${t('emptyFolderReason')} ${beside}` : t('emptyFolderReason')));
+    markProtection(main, folder);
     row.append(main);
     const actions = el('div','bookmark-actions');
     const dismissButton = el('button','button primary small-button',t('emptyDismiss'));
@@ -2840,9 +2868,11 @@ async function deleteEmptyFolder(folder, button) {
       await refresh();
       const listed = emptyFolderSuggestions().length;
       const nested = Math.max(0, removedCount - 1);
+      const markedIds = chain.map(item => item.id).filter(id => protectionRules[id]);
+      const markedLeft = markedIds.filter(id => protectionRules[id]).length;
       toast(language === 'zh'
-        ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}整理建议里还列出 ${listed} 个。上面的目录还在的话，可以按原来的层级放回去。`
-        : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} Organize still lists ${englishCount(listed, 'empty folder')}. You can put the same depth back if the folder above is still there.`);
+        ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}整理建议里还列出 ${listed} 个。${markedLeft ? `这 ${markedLeft} 条目录规则还留在删掉的目录上。放回去才会跟着新目录。` : '删掉的这些目录没有自己的规则。'}上面的目录还在的话，可以按原来的层级放回去。`
+        : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} Organize still lists ${englishCount(listed, 'empty folder')}. ${markedLeft ? `${englishCount(markedLeft, 'folder rule')} ${markedLeft === 1 ? 'stays' : 'stay'} on the deleted folder until you put it back.` : 'None of these folders had a rule of its own.'} You can put the same depth back if the folder above is still there.`);
     });
   } catch (error) {
     toast(removeAttempted
@@ -2895,12 +2925,25 @@ async function undoEmptyFolder(entry, button) {
         await refresh();
         return;
       }
+      const storedRulesNow = await chrome.storage.local.get({ protectionRules: {} });
+      const carriedRules = reattachRuleChain(storedRules(storedRulesNow.protectionRules), created);
+      const rulesChanged = JSON.stringify(carriedRules) !== JSON.stringify(storedRules(storedRulesNow.protectionRules));
+      if (rulesChanged) {
+        protectionRules = carriedRules;
+        await chrome.storage.local.set({ protectionRules: carriedRules });
+      }
       const restoredCount = created.size;
+      const followed = [...created.keys()].filter(id => storedRules(storedRulesNow.protectionRules)[id] && carriedRules[created.get(id)]).length;
       await refresh();
       const listed = emptyFolderSuggestions().length;
+      const ruleBack = followed
+        ? (language === 'zh'
+          ? `跟着放回的目录规则有 ${followed} 条，还挂在新目录上。`
+          : `${englishCount(followed, 'folder rule')} ${followed === 1 ? 'follows' : 'follow'} the folder that came back.`)
+        : (language === 'zh' ? '放回的目录没有自己的规则。' : 'The folder that came back has no rule of its own.');
       toast(language === 'zh'
-        ? `空目录已放回。放回 ${restoredCount} 层，和删掉时的层级一样。整理建议里现在列出 ${listed} 个。`
-        : `Empty folder restored. ${englishCount(restoredCount, 'level')} ${restoredCount === 1 ? 'is' : 'are'} back, the same depth as before. Organize now lists ${englishCount(listed, 'empty folder')}.`);
+        ? `空目录已放回。放回 ${restoredCount} 层，和删掉时的层级一样。${ruleBack}整理建议里现在列出 ${listed} 个。`
+        : `Empty folder restored. ${englishCount(restoredCount, 'level')} ${restoredCount === 1 ? 'is' : 'are'} back, the same depth as before. ${ruleBack} Organize now lists ${englishCount(listed, 'empty folder')}.`);
     });
   } catch (error) {
     button.disabled = false;
@@ -3014,6 +3057,11 @@ function reattachRules(rules, fromId, toId) {
   const carried = next[fromId];
   delete next[fromId];
   if (!next[toId]) next[toId] = carried;
+  return next;
+}
+function reattachRuleChain(rules, created) {
+  let next = storedRules(rules);
+  for (const [fromId, toId] of created) next = reattachRules(next, fromId, toId);
   return next;
 }
 

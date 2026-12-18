@@ -667,5 +667,18 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /beside this row\. Delete removes this row/);
   assert.match(app, /放回 \$\{restoredCount\} 层/);
   assert.match(app, /same depth as before/);
+  assert.match(app, /新书签不会自动受保护/);
+  assert.match(app, /A new bookmark is not protected on its own/);
+  assert.match(app, /落在已有规则的目录里/);
+  assert.match(app, /A new folder has no rule of its own/);
+  assert.match(app, /目录规则还是/);
+  assert.match(app, /Folder rules are still/);
+  assert.match(app, /同名目录并排/);
+  assert.match(app, /Same folder name, side by side/);
+  assert.match(app, /还留在删掉的目录上/);
+  assert.match(app, /until you put it back/);
+  assert.match(app, /跟着放回的目录规则/);
+  assert.match(app, /the folder that came back/);
+  assert.match(app, /function reattachRuleChain/);
 
 });
