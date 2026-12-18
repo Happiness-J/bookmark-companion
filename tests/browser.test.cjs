@@ -8907,7 +8907,7 @@ test('a noted bookmark stays in review, follows a move, and leaves with cleared 
     await page.locator('#clear-data').click();
     const dialog = await page.locator('#action-confirm').innerText();
     assert.match(dialog, /1 note/);
-    assert.match(dialog, /1 tag/);
+    assert.match(dialog, /1 tag set/);
     assert.match(dialog, /1 saved review view/);
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Extension data is cleared'));
@@ -10245,6 +10245,160 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     await fresh.close();
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('clearing data keeps protection and recounts duplicates and suggestions', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'twin', title: 'Twin page', url: 'https://pair.example/held', parentId: 'drawer', index: 0 },
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = {
+        held: { note: 'keep this note', summary: 'held summary', tags: ['pair'], suggestedFolderId: 'drawer' },
+        loose: { note: 'loose note', summary: 'loose summary', tags: ['pair'], suggestedFolderId: 'shelf' },
+      };
+      window.testData.checks = { held: { status: 'online', httpStatus: 200, checkedAt: 1 } };
+      window.testData.history = [{ id: 'h1', action: 'move', title: 'Held page', state: 'applied' }];
+      window.testData.protectionRules = { shelf: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.profiles = [{ id: 'kept', name: 'Kept setup', baseUrl: 'https://ai.example/v1', model: 'model-name' }];
+      window.testData.language = 'en';
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const other = await context.newPage();
+    other.on('pageerror', error => errors.push(String(error)));
+    await other.goto(`http://127.0.0.1:${port}/index.html`);
+    await other.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('1 suggestion'));
+    const before = await page.evaluate(() => ({
+      suggestions: document.querySelector('#suggestion-count')?.textContent || '',
+      organize: document.querySelector('#organize-count')?.textContent || '',
+    }));
+    assert.match(before.suggestions, /^1$/);
+    assert.match(before.organize, /2 more cannot be moved or removed/);
+    await page.locator('[data-view="duplicates"]').click();
+    const duplicatesBefore = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicatesBefore, /Showing 1 of 1 group/);
+    assert.match(duplicatesBefore, /Cannot be moved or removed/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /2 notes/);
+    assert.match(dialog, /2 summaries/);
+    assert.match(dialog, /Leaves Chrome bookmarks, protection rules/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('保护规则'));
+    const zhDialog = await page.locator('#action-confirm').innerText();
+    assert.match(zhDialog, /笔记 2 条/);
+    assert.match(zhDialog, /摘要 2 条/);
+    assert.match(zhDialog, /不会清掉：Chrome 书签、保护规则/);
+    assert.equal(zhDialog.includes('Leaves Chrome bookmarks'), false);
+    await page.locator('#action-confirm .button.subtle').click();
+    const keptNote = await page.evaluate(() => window.testData.metadata.held.note);
+    assert.equal(keptNote, 'keep this note');
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm .button.primary').click();
+    try {
+      await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('保护规则还在'), null, { timeout: 8000 });
+    } catch (error) {
+      const probe = await page.evaluate(() => ({
+        status: document.querySelector('#semantic-status')?.textContent || '',
+        toast: document.querySelector('#toast')?.textContent || '',
+        dialog: document.querySelector('#action-confirm')?.textContent || '',
+        rules: window.testData.protectionRules,
+        notes: window.testData.metadata,
+      }));
+      throw new Error(JSON.stringify(probe) + ' ' + error.message);
+    }
+    const cleared = await page.locator('#semantic-status').innerText();
+    assert.match(cleared, /重复组仍是 1 组/);
+    assert.match(cleared, /目录建议仍是 0 条/);
+    assert.match(cleared, /受保护的 2 条还是不能移动或删除/);
+    const shared = await page.evaluate(() => structuredClone(window.testData));
+    await other.evaluate(data => window.chrome.storage.local.set(data), shared);
+    try {
+      await other.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页清除了插件数据'), null, { timeout: 8000 });
+      await other.locator('[data-view="settings"]').click();
+      await other.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await other.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('保护规则还在'), null, { timeout: 8000 });
+    } catch (error) {
+      const probe = await other.evaluate(() => ({
+        status: document.querySelector('#semantic-status')?.textContent || '',
+        protection: document.querySelector('#protection-status')?.textContent || '',
+        view: document.querySelector('.nav-item.active')?.textContent || '',
+        rules: window.testData.protectionRules,
+      }));
+      throw new Error(JSON.stringify(probe) + ' ' + error.message);
+    }
+    const peer = await other.locator('#protection-status').innerText();
+    assert.match(peer, /重复组仍是 1 组/);
+    assert.match(peer, /目录建议仍是 0 条/);
+    const stored = await page.evaluate(() => ({
+      rules: window.testData.protectionRules,
+      notes: window.testData.metadata,
+      history: window.testData.history,
+      profiles: window.testData.profiles,
+    }));
+    assert.equal(stored.rules.shelf.protect, true);
+    assert.deepEqual(stored.notes, {});
+    assert.deepEqual(stored.history, []);
+    assert.equal(stored.profiles[0].name, 'Kept setup');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-count')?.textContent || '') === '0');
+    assert.match(await page.locator('#organize-count').innerText(), /另外 2 条不能移动或删除/);
+    await page.locator('[data-view="duplicates"]').click();
+    const duplicatesAfter = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicatesAfter, /显示 1 \/ 1 组/);
+    assert.match(duplicatesAfter, /不能移动或删除/);
+    await other.locator('[data-view="duplicates"]').click();
+    await other.waitForFunction(() => (document.querySelector('#duplicates-list')?.textContent || '').includes('不能移动或删除'));
+    assert.match(await other.locator('#duplicates-list').innerText(), /显示 1 \/ 1 组/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Protection rules stay'));
+    const english = await page.locator('#semantic-status').innerText();
+    assert.match(english, /1 duplicate group/);
+    assert.match(english, /0 folder suggestions/);
+    assert.match(english, /The 2 protected ones still cannot be moved or removed/);
+    assert.equal(english.includes('重复组'), false);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

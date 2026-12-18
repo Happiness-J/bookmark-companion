@@ -954,6 +954,7 @@ async function rememberSemanticStatus({ modelChanged = false, addressChanged = f
   const apiKey = $('#ai-key')?.value || '';
   const gap = semanticSetupGap(baseUrl, model, apiKey);
   if (gap) {
+    if ($('#semantic-status').dataset.hold === '1') return;
     const otherModel = providerChanged
       ? (language === 'zh'
         ? (addressChanged ? '上一个地址已经建立的索引还在，不会拿来搜现在这个地址。' : '别的模型已经建立的索引还在，不会拿来搜现在这个模型。')
@@ -1966,6 +1967,17 @@ function suggestions() {
   return result.sort((a,b) => Number(Boolean(b.notice)) - Number(Boolean(a.notice)) || Number(newBookmarkSet.has(b.bookmark.id)) - Number(newBookmarkSet.has(a.bookmark.id)));
 }
 
+function clearRecountLine() {
+  const groups = findDuplicateGroups(scopedBookmarks);
+  const groupCount = groups.exact.length + groups.possible.length;
+  const suggestionCount = suggestions().length;
+  const held = scopedBookmarks.filter(item => !item.managed && hasRule(item, 'protect')).length;
+  const heldZh = held === 1 ? '受保护的那一条还是不能移动或删除。' : `受保护的 ${held} 条还是不能移动或删除。`;
+  const heldEn = held === 1 ? 'The protected one still cannot be moved or removed.' : `The ${held} protected ones still cannot be moved or removed.`;
+  return language === 'zh'
+    ? `保护规则还在，所以重复组仍是 ${groupCount} 组，目录建议仍是 ${suggestionCount} 条。${heldZh}`
+    : `Protection rules stay, so there are still ${groupCount === 1 ? '1 duplicate group' : groupCount + ' duplicate groups'} and ${suggestionCount === 1 ? '1 folder suggestion' : suggestionCount + ' folder suggestions'}. ${heldEn}`;
+}
 function emptyFolderSuggestions() {
   const scopeId = $('#scope-select').value;
   const scope = !scopeId || scopeId === 'all' ? null : folderMap.get(scopeId);
@@ -3836,12 +3848,13 @@ function deletedIndexLine() {
     : 'Only the local index for this address and model is deleted. An index for another address or model stays. Notes, activity, protection rules, profiles, the access baseline and language are still here. Search by meaning needs a new index for this one. Bookmarks were not changed.';
 }
 function clearedIndexLine(accessStill) {
+  const recount = hasBookmarkPermission ? ` ${clearRecountLine()}` : '';
   return language === 'zh'
     ? (accessStill
-      ? '插件数据已清除，按意思找的本地向量索引也清掉了。书签、保护规则、已保存的服务配置和授权起点还在。书签权限没有撤销。要再按意思找，需要重新建立索引。'
+      ? `插件数据已清除，按意思找的本地向量索引也清掉了。书签、保护规则、已保存的服务配置和授权起点还在。书签权限没有撤销。要再按意思找，需要重新建立索引。${recount}`
       : '插件数据已清除，按意思找的本地向量索引也清掉了。保护规则、已保存的服务配置和授权起点还在。书签权限仍是关掉的，所以这里读不到书签。要再按意思找，先允许访问书签，再重新建立索引。')
     : (accessStill
-      ? 'Extension data is cleared, including the local search-by-meaning index. Bookmarks, protection rules, saved provider profiles and the access baseline are still here. Bookmark access was not revoked. Search by meaning needs a new index.'
+      ? `Extension data is cleared, including the local search-by-meaning index. Bookmarks, protection rules, saved provider profiles and the access baseline are still here. Bookmark access was not revoked. Search by meaning needs a new index.${recount}`
       : 'Extension data is cleared, including the local search-by-meaning index. Protection rules, saved provider profiles and the access baseline are still here. Bookmark access is still off, so bookmarks cannot be read here. Allow bookmark access, then build the index again before searching by meaning.');
 }
 function semanticStatusFromDetail(detail) {
@@ -5148,6 +5161,8 @@ $('#clear-data').addEventListener('click',async()=>{
     const accessStill = await chrome.permissions.contains({ permissions: ['bookmarks'] });
     const clearedLine = clearedIndexLine(accessStill);
     showSemanticStatus(clearedLine, { kind: 'cleared', accessStill });
+    const statusNode = $('#semantic-status');
+    if (statusNode) statusNode.dataset.hold = '1';
     toast(clearedLine);
     $('#semantic-results')?.replaceChildren();
   } catch (error) {
@@ -5219,9 +5234,10 @@ function protectionDraftMessage() {
     : 'Another page already saved this folder’s rules. These boxes are still the ones you have not saved. Saving again keeps this page.';
 }
 function protectionPeerMessage() {
+  const recount = hasBookmarkPermission ? clearRecountLine() : '';
   return language === 'zh'
-    ? '另一页保存了目录规则。这一页的勾选已经换成那一页留下的。打开整理建议、重复处理或链接检查就能看到新标记。'
-    : 'Another page saved the folder rules. The boxes on this page now match what that page left. Open folder suggestions, duplicates or link check to see the new marks.';
+    ? `另一页保存了目录规则。这一页的勾选已经换成那一页留下的。${recount}`
+    : `Another page saved the folder rules. The boxes on this page now match what that page left. ${recount}`;
 }
 function showProtectionDraftStatus() {
   const node = $('#protection-status');
@@ -5654,9 +5670,10 @@ function peerDetail(node) {
   catch { return {}; }
 }
 function peerClearLine() {
+  const recount = hasBookmarkPermission ? ` ${clearRecountLine()}` : '';
   return language === 'zh'
-    ? '另一页清除了插件数据。笔记、标签、摘要、检查结果、操作记录和按意思找的索引都没了。书签、目录规则和已保存的配置还在。这一页不会接着发送。'
-    : 'Another page cleared the extension data. Notes, tags, summaries, check results, activity and the search-by-meaning index are gone. Bookmarks, folder rules and saved setups are still here. This page does not go on to send anything.';
+    ? `另一页清除了插件数据。笔记、标签、摘要、检查结果、操作记录和按意思找的索引都没了。书签、目录规则和已保存的配置还在。这一页不会接着发送。${recount}`
+    : `Another page cleared the extension data. Notes, tags, summaries, check results, activity and the search-by-meaning index are gone. Bookmarks, folder rules and saved setups are still here. This page does not go on to send anything.${recount}`;
 }
 function peerIndexGoneLine() {
   return language === 'zh'
@@ -5737,11 +5754,13 @@ function rewritePeerWork() {
 function notePeerProtection(changes) {
   if (!('protectionRules' in changes) || localDataClear) return;
   const node = $('#protection-status');
-  if (node?.dataset.localSave === '1') return;
-  if (node?.dataset.state === 'saved' || node?.dataset.state === 'cleared') return;
+  if (node?.dataset.localSave === '1') {
+    delete node.dataset.localSave;
+    return;
+  }
   const selected = $('#protected-folder')?.value;
   if (protectionDraft && protectionDraft.id === selected) { showProtectionDraftStatus(); return; }
-  if (!protectionDraft) showProtectionPeerStatus();
+  showProtectionPeerStatus();
 }
 function onStoredViewChanged(changes, area) {
   if (area !== 'local') return;
