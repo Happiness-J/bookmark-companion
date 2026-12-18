@@ -11518,3 +11518,95 @@ test('welcome card counts saved folder rules until access is allowed', { skip: (
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('a new bookmark in a duplicate group is counted in review inbox and both recount after it is removed', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const fresh = Date.now() + 10000;
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: fresh },
+        { id: 'solo', title: 'Solo page', url: 'https://pair.example/solo', parentId: 'shelf', index: 2, dateAdded: fresh },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testData = { newBookmarksSince: 1000 }; window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const dup = await page.locator('#duplicates-list').innerText();
+    assert.match(dup, /Exact duplicate · 2/);
+    assert.match(dup, /1 of them includes a new bookmark, 1 in all/);
+    assert.match(dup, /Review inbox lists 2 now, and 1 of them is also in those groups/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.locator('#inbox-filter-new').check();
+    const inbox = await page.locator('#inbox-count').innerText();
+    assert.match(inbox, /to review/);
+    assert.match(inbox, /1 of them includes a new bookmark, 1 in all/);
+    assert.match(inbox, /lists 2 now, and 1 of them is also in those groups/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
+    assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Kept page/);
+    await page.locator('[data-view="duplicates"]').click();
+    const group = page.locator('.duplicate-group').first();
+    await group.getByRole('radio', { name: 'Keep this one' }).nth(0).check();
+    await group.getByRole('button', { name: /Remove the other/ }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('Removed 1'));
+    const after = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(after, /Duplicate groups were counted again: 0/);
+    assert.match(after, /None of them includes a new bookmark/);
+    assert.match(after, /0 of them are also in a duplicate group/);
+    await page.locator('[data-view="inbox"]').click();
+    const inboxAfter = await page.locator('#inbox-count').innerText();
+    assert.match(inboxAfter, /None of them includes a new bookmark/);
+    assert.match(inboxAfter, /0 of them are also in a duplicate group/);
+    assert.match(inboxAfter, /to review/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('Undid this removal'));
+    const undone = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(undone, /Duplicate groups were counted again: 1/);
+    assert.match(undone, /1 of them includes a new bookmark, 1 in all/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('已撤销这次删除'));
+    const zh = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(zh, /重复组重算后是 1 组/);
+    assert.match(zh, /其中 1 组含新书签，一共 1 条新书签/);
+    assert.match(zh, /其中 1 条也在这些重复组里/);
+    await page.locator('[data-view="inbox"]').click();
+    const zhInbox = await page.locator('#inbox-count').innerText();
+    assert.match(zhInbox, /待处理/);
+    assert.match(zhInbox, /其中 1 组含新书签，一共 1 条新书签/);
+    assert.match(zhInbox, /其中 1 条也在这些重复组里/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

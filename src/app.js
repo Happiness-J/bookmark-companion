@@ -2604,6 +2604,9 @@ function renderDuplicates() {
   duplicateSelected = new Set([...duplicateSelected].filter(key => visibleKeys.has(key)));
   for (const key of [...duplicateKeep.keys()]) if (!visibleKeys.has(key)) duplicateKeep.delete(key);
   container.append(el('div','small', t('duplicateGroupCount', { shown: shownCount, total: language === 'zh' ? total : englishCount(total, 'group') })));
+  const cross = el('div', 'small duplicate-inbox-cross', inboxNewDuplicateCopy(inboxNewDuplicateFacts()));
+  cross.dataset.i18n = 'duplicateInboxCross';
+  container.append(cross);
   if (importNotice) {
     const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
     importLine.id = 'duplicate-import-notice';
@@ -2817,7 +2820,7 @@ function renderInbox() {
   const acceptedCount = acceptedSuggestionCopy(items);
   if (count) count.textContent = [items.length
     ? `${scopeCount}${t('inboxListed', { count: language === 'zh' ? items.length : englishCount(items.length, 'item'), listed: inboxListed })}`
-    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), pauseCount, acceptedCount].filter(Boolean).join(' ');
+    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), pauseCount, acceptedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
   if (!hasBookmarkPermission) {
     const banner = deniedPageLine();
     if (count) count.textContent = [deniedReviewLine(), banner].filter(Boolean).join(' ');
@@ -3681,6 +3684,51 @@ function duplicateScopeCounts() {
   const groups = findDuplicateGroups(scopedBookmarks);
   return { bookmarks: scopedBookmarks.length, groups: groups.exact.length + groups.possible.length };
 }
+function inboxNewDuplicateFacts() {
+  const looking = $('#scope-select')?.value || 'all';
+  const inboxScope = looking === 'all' ? allBookmarks : scopedBookmarks;
+  const groups = findDuplicateGroups(inboxScope);
+  const ordered = [
+    ...groups.exact.map(group => ({ type: 'exact', group })),
+    ...groups.possible.map(group => ({ type: 'possible', group })),
+  ];
+  const freshGroups = ordered.filter(item => item.group.some(bookmark => newBookmarkSet.has(bookmark.id)));
+  const freshInGroups = new Set(freshGroups.flatMap(item => item.group.filter(bookmark => newBookmarkSet.has(bookmark.id)).map(bookmark => bookmark.id)));
+  const previousScope = scopedBookmarks;
+  scopedBookmarks = inboxScope;
+  let recommended;
+  try { recommended = new Set(suggestions().map(item => item.bookmark.id)); }
+  finally { scopedBookmarks = previousScope; }
+  const template = currentInboxTemplate();
+  const form = $('#inbox-filter-new');
+  const filters = form ? inboxFiltersFromForm(template) : template.filters;
+  const items = filterInboxItems(inboxScope, { template: { ...template, filters, scope: 'all' }, newIds: newBookmarkSet, suggestionIds: recommended, checks, ancestorsOf: ancestorIdsOf });
+  const listedFresh = items.filter(item => freshInGroups.has(item.id));
+  return {
+    groups: ordered.length,
+    freshGroups: freshGroups.length,
+    freshInGroups: freshInGroups.size,
+    inboxListed: items.length,
+    inboxFreshInGroups: listedFresh.length,
+    scope: analysisScopeTitle(looking),
+  };
+}
+function inboxNewDuplicateCopy(facts) {
+  if (!facts) return '';
+  const zh = language === 'zh';
+  const freshGroups = facts.freshGroups;
+  const fresh = facts.freshInGroups;
+  const listed = facts.inboxFreshInGroups;
+  const scope = facts.scope;
+  if (!freshGroups) {
+    return zh
+      ? `「${scope}」里的重复组现在是 ${facts.groups} 组。这些组里没有新书签。待处理里现在有 ${facts.inboxListed} 条，其中 0 条也在重复组里。`
+      : `“${scope}” has ${facts.groups} duplicate ${facts.groups === 1 ? 'group' : 'groups'} now. None of them includes a new bookmark. Review inbox lists ${facts.inboxListed} now, and 0 of them are also in a duplicate group.`;
+  }
+  return zh
+    ? `「${scope}」里的重复组现在是 ${facts.groups} 组，其中 ${freshGroups} 组含新书签，一共 ${fresh} 条新书签。待处理里现在有 ${facts.inboxListed} 条，其中 ${listed} 条也在这些重复组里。`
+    : `“${scope}” has ${facts.groups} duplicate ${facts.groups === 1 ? 'group' : 'groups'} now. ${freshGroups} of them ${freshGroups === 1 ? 'includes' : 'include'} a new bookmark, ${fresh} in all. Review inbox lists ${facts.inboxListed} now, and ${listed} of them ${listed === 1 ? 'is' : 'are'} also in those groups.`;
+}
 function duplicateUndoStatus(detail) {
   if (!detail || typeof detail !== 'object') return '';
   const zh = language === 'zh';
@@ -3699,8 +3747,8 @@ function duplicateUndoStatus(detail) {
     ? '再删一次会再问一次，留下的那条还在。'
     : 'Removing it again asks again. The one you kept stays.';
   const lead = zh
-    ? `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。`
-    : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.`;
+    ? `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
+    : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`;
   return [lead, meta, again].filter(Boolean).join(' ');
 }
 function duplicateRemovalStatus(detail) {
@@ -3711,8 +3759,8 @@ function duplicateRemovalStatus(detail) {
   const bookmarks = Number.isInteger(detail.bookmarks) ? detail.bookmarks : duplicateScopeCounts().bookmarks;
   const groups = Number.isInteger(detail.groups) ? detail.groups : duplicateScopeCounts().groups;
   const lead = zh
-    ? `已删除 ${count} 条。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。`
-    : `Removed ${count}. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.`;
+    ? `已删除 ${count} 条。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
+    : `Removed ${count}. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`;
   const lines = (Array.isArray(detail.groupNotes) ? detail.groupNotes : []).flatMap(item => duplicateRemovalLinesFromCounts(item.kept, item.removed));
   const again = zh
     ? '撤销后会按这个范围再数一次。再删仍要先确认。'
@@ -3735,7 +3783,7 @@ function rewriteDuplicateRemovalStatus() {
   if (!detail) return;
   if (detail.kind === 'undo' || detail.kind === 'remove') {
     const counts = duplicateScopeCounts();
-    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups };
+    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()) };
     node.dataset.detail = JSON.stringify(detail);
   }
   node.textContent = duplicateRemovalStatus(detail);
@@ -3887,7 +3935,7 @@ async function removeDuplicateGroups(plans, button) {
       }
       await refresh();
       const counts = duplicateScopeCounts();
-      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups };
+      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()) };
       showDuplicateRemovalStatus(duplicateDetail);
       toast([t('duplicateRemovedToast', { count: removed }), duplicateRemovalStatus(duplicateDetail)].filter(Boolean).join(' '), { key: 'duplicateRemovalStatus', args: duplicateDetail });
       await noteIndexAfterChange('remove', removed, '#duplicates-list');
@@ -3973,7 +4021,7 @@ async function undoRemoval(entry, button) {
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
       await refresh();
       const counts = duplicateScopeCounts();
-      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, bookmarks: counts.bookmarks, groups: counts.groups };
+      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()) };
       showDuplicateRemovalStatus(undoDetail);
       const undoLine = duplicateUndoStatus(undoDetail);
       const undoLead = backToSearch ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));

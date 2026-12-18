@@ -392,6 +392,14 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.zh.duplicateBatchOverlap, /不重叠/);
   assert.equal(strings.en.justNow, 'Just now');
   assert.equal(strings.zh.justNow, '刚刚');
+  assert.match(app, /inboxNewDuplicateCopy/);
+  assert.match(app, /这些组里没有新书签/);
+  assert.match(app, /None of them includes a new bookmark/);
+  assert.match(app, /其中 \$\{freshGroups\} 组含新书签/);
+  assert.match(app, /includes a new bookmark/);
+  assert.match(app, /也在这些重复组里/);
+  assert.match(app, /also in those groups/);
+  assert.match(app, /duplicate-inbox-cross/);
 });
 
 test('link check, duplicates and activity say the same thing in HTML and both languages', () => {
