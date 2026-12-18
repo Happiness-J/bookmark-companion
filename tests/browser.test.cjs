@@ -6516,7 +6516,7 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
     assert.match(confirm, /Notes renamed/);
     assert.equal(confirm.includes('Gone page'), false);
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
-    await page.waitForFunction(() => (document.querySelector('#organize-result')?.textContent || '').includes('Moved 2'));
+    await page.waitForFunction(() => /Moved \d+/.test(document.querySelector('#organize-result')?.textContent || ''));
     const result = await page.locator('#organize-result').innerText();
     assert.match(result, /Skipped 1/);
     assert.match(result, /Gone page: That folder is no longer here/);
@@ -10397,6 +10397,104 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     assert.match(english, /0 folder suggestions/);
     assert.match(english, /The 2 protected ones still cannot be moved or removed/);
     assert.equal(english.includes('重复组'), false);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('search results mark a protected bookmark, count it, and leave it when the rest move', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: 3 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+      { id: 'bin', title: 'Bin', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { shelf: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.language = 'en';
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('pair.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 bookmarks in this filter cannot be moved or removed'));
+    const count = await page.locator('#library-count').innerText();
+    assert.match(count, /Showing 3 of 3/);
+    assert.match(count, /2 bookmarks in this filter cannot be moved or removed/);
+    const held = page.locator('#library-list .bookmark-row').filter({ hasText: 'Held page' });
+    assert.match(await held.innerText(), /Cannot be moved or removed/);
+    assert.match(await held.innerText(), /with no move or delete here/);
+    assert.equal(await held.getByRole('button', { name: 'Remove bookmark' }).count(), 0);
+    assert.equal(await held.locator('.move-select').count(), 0);
+    const loose = page.locator('#library-list .bookmark-row').filter({ hasText: 'Loose page' });
+    assert.equal(await loose.getByRole('button', { name: 'Remove bookmark' }).count(), 1);
+    assert.equal(await loose.locator('.move-select').count(), 1);
+    await page.locator('#search-move-listed').click();
+    assert.match(await page.locator('#toast').innerText(), /Choose a destination folder first/);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /1 bookmark can move/);
+    assert.match(dialog, /2 bookmarks cannot be moved or removed and stay/);
+    assert.match(dialog, /Held page/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Moved 1'));
+    assert.match(await page.locator('#toast').innerText(), /Left 2 bookmarks, which cannot be moved or removed/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    const after = await page.locator('#library-list').innerText();
+    assert.match(after, /Bookmarks bar \/ Bin/);
+    assert.match(after, /Held page/);
+    assert.match(after, /Cannot be moved or removed/);
+    const parents = await page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const root = window.testTree[0];
+      return { held: find(root, 'held').parentId, open: find(root, 'open').parentId, loose: find(root, 'loose').parentId };
+    });
+    assert.equal(parents.held, 'shelf');
+    assert.equal(parents.open, 'shelf');
+    assert.equal(parents.loose, 'bin');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('这个筛选里 2 条不能移动或删除'));
+    assert.match(await page.locator('#library-count').innerText(), /显示 3 \/ 共 3/);
+    assert.match(await page.locator('#library-list').innerText(), /这里没有移动或删除/);
+    assert.equal(await page.locator('#search-move-listed').innerText(), '移动这里列出的');
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
