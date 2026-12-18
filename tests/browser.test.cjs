@@ -2807,7 +2807,8 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     await batch.waitFor();
     assert.match(await batch.innerText(), /Move 1 bookmark\?/);
     await batch.getByRole('button', { name: 'Not now' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was changed'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved'));
+    assert.match(await page.locator('#toast').innerText(), /cannot be moved or removed and stay where they are/);
     await moveRow.getByRole('button', { name: 'Move' }).click();
     const confirm = page.locator('#action-confirm');
     await confirm.waitFor();
@@ -4390,11 +4391,11 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
     await confirm.waitFor();
     const confirmText = await confirm.innerText();
     assert.match(confirmText, /移动这 102 条？/);
-    assert.match(confirmText, /下面列出 8 条/);
+    assert.match(confirmText, /下面列出能移动的 8 条/);
     assert.match(confirmText, /还有 94 条没列出来/);
     assert.match(confirmText, /一次最多 500 条/);
     await confirm.getByRole('button', { name: '暂时不用' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有进行任何修改'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动'));
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.length), 102);
     await page.evaluate(() => {
       const loose = window.testTree[0].children[0].children[1];
@@ -7821,19 +7822,19 @@ test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: 
     assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
     const before = await dialog.innerText();
     assert.match(before, /Move 4 bookmarks\?/);
-    assert.match(before, /4 selected/);
+    assert.match(before, /4 bookmarks can move/);
     await page.evaluate(() => document.querySelector('#language-toggle').click());
     await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('移动这 4 条'));
     const chinese = await dialog.innerText();
-    assert.match(chinese, /选了 4 条/);
-    assert.match(chinese, /下面列出 4 条/);
+    assert.match(chinese, /可以移动 4 条/);
+    assert.match(chinese, /下面列出能移动的 4 条/);
     assert.match(chinese, /暂时不用/);
     assert.match(chinese, /继续/);
     assert.equal(await dialog.getByRole('button', { name: '暂时不用' }).evaluate(node => document.activeElement === node), true);
     assert.equal(await page.locator('[data-note-editor] textarea').inputValue(), 'unsaved keyboard note');
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
-    assert.match(await page.locator('#toast').innerText(), /没有进行任何修改/);
+    assert.match(await page.locator('#toast').innerText(), /没有移动/);
     const parents = await page.evaluate(() => {
       const found = {};
       (function walk(node) {
@@ -7960,7 +7961,7 @@ test('a large batch names the limit, lists the total, and undoes without redrawi
     await page.locator('#action-confirm').waitFor();
     const ask = await page.locator('#action-confirm').innerText();
     assert.match(ask, /移动这 500 条/);
-    assert.match(ask, /下面列出 8 条/);
+    assert.match(ask, /下面列出能移动的 8 条/);
     assert.match(ask, /还有 492 条没列出来/);
     assert.match(ask, /一次最多 500 条/);
     await page.evaluate(() => document.querySelector('#language-toggle').click());
@@ -7968,7 +7969,7 @@ test('a large batch names the limit, lists the total, and undoes without redrawi
     const englishAsk = await page.locator('#action-confirm').innerText();
     assert.match(englishAsk, /Move 500 bookmarks\?/);
     assert.match(englishAsk, /shows 8/);
-    assert.match(englishAsk, /492 are not listed/);
+    assert.match(englishAsk, /492 of those are not listed/);
     await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('Moved 500'), null, { timeout: 120000 });
     const movedMs = Date.now() - moveStarted;
@@ -10897,6 +10898,143 @@ test('denied access hides review and analysis, then allow restores the new count
     assert.equal(recentEn, '2');
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('batch accept and skip leave protected bookmarks and recount both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://guide.example/held', parentId: 'shelf', index: 0 },
+        { id: 'open', title: 'Open page', url: 'https://guide.example/open', parentId: 'shelf', index: 1 },
+        { id: 'later', title: 'Later page', url: 'https://guide.example/later', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'home', title: 'Home page', url: 'https://guide.example/home', parentId: 'drawer', index: 0 },
+      ] },
+      { id: 'bin', title: 'Bin', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { shelf: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.metadata = {
+        home: { suggestedFolderId: 'bin' },
+        open: { suggestedFolderId: 'drawer' },
+        later: { suggestedFolderId: 'drawer' },
+      };
+      window.testData.language = 'en';
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('1 suggestion'));
+    const count = await page.locator('#organize-count').innerText();
+    assert.match(count, /1 suggestion/);
+    assert.match(count, /3 more cannot be moved or removed/);
+    assert.equal(await page.locator('#organize-list').getByText('Held page', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#organize-list').getByText('Open page', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#skip-shown-suggestions').innerText(), 'Skip suggestions listed here');
+    await page.locator('#select-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /1 bookmark can move/);
+    assert.match(dialog, /3 bookmarks cannot be moved or removed and stay/);
+    assert.match(dialog, /Home page/);
+    assert.doesNotMatch(dialog, /Held page|Open page|Later page/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved'));
+    const canceled = await page.locator('#toast').innerText();
+    assert.match(canceled, /3 bookmarks cannot be moved or removed and stay where they are/);
+    assert.match(canceled, /selected suggestions stay selected/);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 1);
+    const parents = () => page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const root = window.testTree[0];
+      return ['held', 'open', 'later', 'home'].map(id => find(root, id).parentId);
+    });
+    assert.deepEqual(await parents(), ['shelf', 'shelf', 'shelf', 'drawer']);
+    await page.locator('#skip-shown-suggestions').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped 1'));
+    const skipped = await page.locator('#toast').innerText();
+    assert.match(skipped, /3 bookmarks cannot be moved or removed and were not in this list/);
+    assert.match(await page.locator('#organize-count').innerText(), /0 suggestions/);
+    assert.match(await page.locator('#organize-count').innerText(), /3 more cannot be moved or removed/);
+    assert.deepEqual(await parents(), ['shelf', 'shelf', 'shelf', 'drawer']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('另外 3 条不能移动或删除'));
+    assert.equal(await page.locator('#skip-shown-suggestions').innerText(), '忽略这里列出的建议');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').uncheck();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => !Object.prototype.hasOwnProperty.call(window.testData.protectionRules, 'shelf'));
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('2 条建议'));
+    const listed = await page.locator('#organize-list').innerText();
+    assert.match(listed, /Open page/);
+    assert.match(listed, /Later page/);
+    assert.doesNotMatch(listed, /Home page/);
+    await page.locator('#select-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    const zhDialog = await page.locator('#action-confirm').innerText();
+    assert.match(zhDialog, /可以移动 2 条/);
+    assert.match(zhDialog, /另外 0 条不能移动或删除，会留着/);
+    assert.doesNotMatch(zhDialog, /Home page/);
+    assert.doesNotMatch(zhDialog, /Held page|Home page/);
+    assert.match(zhDialog, /Open page/);
+    assert.match(zhDialog, /Later page/);
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动'));
+    assert.match(await page.locator('#toast').innerText(), /另外 0 条不能移动或删除，留在原地/);
+    assert.match(await page.locator('#toast').innerText(), /选中的建议还留着/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved'));
+    assert.match(await page.locator('#toast').innerText(), /0 bookmarks cannot be moved or removed/);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.locator('#apply-suggestions').click();
+    const again = await page.locator('#action-confirm').innerText();
+    assert.match(again, /2 bookmarks can move/);
+    assert.match(again, /0 bookmarks cannot be moved or removed and stay/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Moved 2'));
+    assert.deepEqual(await parents(), ['shelf', 'drawer', 'drawer', 'drawer']);
+    assert.doesNotMatch(await page.locator('#organize-count').innerText(), /cannot be moved or removed/);
+    assert.match(await page.locator('#organize-list').innerText(), /Held page/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
