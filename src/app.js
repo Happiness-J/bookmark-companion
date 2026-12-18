@@ -532,6 +532,7 @@ async function translate() {
       if (rewritten) semanticNode.textContent = rewritten;
     } catch { /* keep the line already shown */ }
   } else if (semanticNode && !semanticActive) rememberSemanticStatus().catch(()=>{});
+  rewriteClearStatus();
   if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   else if (!analysisController) {
     chrome.storage.local.get({ analysisJob: null }).then(saved => {
@@ -787,6 +788,7 @@ async function updateScope({reset = true} = {}) {
     if (savedJob) renderAnalysisProgress(savedJob);
     else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
   } else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
+  rewriteClearStatus();
   render();
   paintRunAiLabel();
 }
@@ -982,6 +984,7 @@ async function refresh({ reportImport = false } = {}) {
   const peerBusy = $('#semantic-status')?.dataset.peer === '1' && !peerDetailNow.clear && !peerDetailNow.indexGone;
   if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
   else rewritePeerWork();
+  if ($('#protection-status')?.dataset.state === 'peer') showProtectionPeerStatus();
   if (pendingPeerIndex && !peerBusy) {
     pendingPeerIndex = false;
     confirmPeerIndexGone().catch(()=>{});
@@ -2246,16 +2249,29 @@ function suggestions() {
   return result.sort((a,b) => Number(Boolean(b.notice)) - Number(Boolean(a.notice)) || Number(newBookmarkSet.has(b.bookmark.id)) - Number(newBookmarkSet.has(a.bookmark.id)));
 }
 
-function clearRecountLine() {
+function clearRecountFacts() {
   const groups = findDuplicateGroups(scopedBookmarks);
-  const groupCount = groups.exact.length + groups.possible.length;
-  const suggestionCount = suggestions().length;
-  const held = scopedBookmarks.filter(item => !item.managed && hasRule(item, 'protect')).length;
-  const heldZh = held === 1 ? '受保护的那一条还是不能移动或删除。' : `受保护的 ${held} 条还是不能移动或删除。`;
-  const heldEn = held === 1 ? 'The protected one still cannot be moved or removed.' : `The ${held} protected ones still cannot be moved or removed.`;
+  const inbox = analysisInboxFacts([]);
+  return {
+    groups: groups.exact.length + groups.possible.length,
+    suggestions: suggestions().length,
+    held: scopedBookmarks.filter(item => !item.managed && hasRule(item, 'protect')).length,
+    inbox: inbox.listed,
+    fresh: inbox.fresh,
+    analysis: storedAnalysisJob(analysisJobLive) || storedAnalysisJob(lastAnalysisJob) ? 1 : 0,
+  };
+}
+function clearRecountLine() {
+  const facts = clearRecountFacts();
+  const heldZh = facts.held === 0
+    ? '这个范围里没有不能移动或删除的书签。'
+    : (facts.held === 1 ? '受保护的那一条还是不能移动或删除。' : `受保护的 ${facts.held} 条还是不能移动或删除。`);
+  const heldEn = facts.held === 0
+    ? 'This scope has no bookmark that cannot be moved or removed.'
+    : (facts.held === 1 ? 'The protected one still cannot be moved or removed.' : `The ${facts.held} protected ones still cannot be moved or removed.`);
   return language === 'zh'
-    ? `保护规则还在，所以重复组仍是 ${groupCount} 组，目录建议仍是 ${suggestionCount} 条。${heldZh}`
-    : `Protection rules stay, so there are still ${groupCount === 1 ? '1 duplicate group' : groupCount + ' duplicate groups'} and ${suggestionCount === 1 ? '1 folder suggestion' : suggestionCount + ' folder suggestions'}. ${heldEn}`;
+    ? `保护规则还在。按当前范围重数后，重复组是 ${facts.groups} 组，目录建议是 ${facts.suggestions} 条，待处理是 ${facts.inbox} 条，其中新书签 ${facts.fresh} 条，分析任务是 ${facts.analysis} 个。${heldZh}`
+    : `Protection rules stay. Recounted for this scope: ${facts.groups === 1 ? '1 duplicate group' : facts.groups + ' duplicate groups'}, ${facts.suggestions === 1 ? '1 folder suggestion' : facts.suggestions + ' folder suggestions'}, ${facts.inbox === 1 ? '1 review item' : facts.inbox + ' review items'} including ${facts.fresh === 1 ? '1 new bookmark' : facts.fresh + ' new bookmarks'}, and ${facts.analysis === 1 ? '1 analysis job' : facts.analysis + ' analysis jobs'}. ${heldEn}`;
 }
 function emptyFolderSuggestions() {
   const scopeId = $('#scope-select').value;
@@ -4455,6 +4471,17 @@ function clearedIndexLine(accessStill) {
     : (accessStill
       ? `Extension data is cleared, including the local search-by-meaning index. Bookmarks, protection rules, saved provider profiles and the access baseline are still here. Bookmark access was not revoked. Search by meaning needs a new index.${recount}`
       : 'Extension data is cleared, including the local search-by-meaning index. Protection rules, saved provider profiles and the access baseline are still here. Bookmark access is still off, so bookmarks cannot be read here. Allow bookmark access, then build the index again before searching by meaning.');
+}
+function rewriteClearStatus() {
+  const node = $('#semantic-status');
+  if (!node || semanticActive || node.dataset.peer === '1') return;
+  if (!node.dataset.detail) return;
+  try {
+    const detail = JSON.parse(node.dataset.detail);
+    if (detail?.kind !== 'cleared') return;
+    const rewritten = semanticStatusFromDetail(detail);
+    if (rewritten) node.textContent = rewritten;
+  } catch { /* keep the line already shown */ }
 }
 function semanticStatusFromDetail(detail) {
   if (!detail || typeof detail !== 'object') return '';

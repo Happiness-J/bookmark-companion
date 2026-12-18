@@ -10276,12 +10276,12 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     const context = await browser.newContext({ locale: 'en-US' });
     const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
       { id: 'shelf', title: 'Shelf', parentId: '1', children: [
-        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0 },
-        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 20 },
       ] },
       { id: 'drawer', title: 'Drawer', parentId: '1', children: [
-        { id: 'twin', title: 'Twin page', url: 'https://pair.example/held', parentId: 'drawer', index: 0 },
-        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 1 },
+        { id: 'twin', title: 'Twin page', url: 'https://pair.example/held', parentId: 'drawer', index: 0, dateAdded: 30 },
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 1, dateAdded: 40 },
       ] },
     ] }] }];
     await context.addInitScript(() => { window.testGrantDefault = true; });
@@ -10291,8 +10291,16 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
         held: { note: 'keep this note', summary: 'held summary', tags: ['pair'], suggestedFolderId: 'drawer' },
         loose: { note: 'loose note', summary: 'loose summary', tags: ['pair'], suggestedFolderId: 'shelf' },
       };
-      window.testData.checks = { held: { status: 'online', httpStatus: 200, checkedAt: 1 } };
+      window.testData.checks = {
+        held: { status: 'online', httpStatus: 200, checkedAt: 1 },
+        loose: { status: 'not-found', httpStatus: 404, checkedAt: 2 },
+      };
       window.testData.history = [{ id: 'h1', action: 'move', title: 'Held page', state: 'applied' }];
+      window.testData.newBookmarksSince = 1;
+      window.testData.analysisJob = {
+        jobId: 'job-clear', scopeId: 'all', bookmarks: [{ id: 'loose', title: 'Loose page' }],
+        complete: [], pending: [0], processing: [], failed: [],
+      };
       window.testData.protectionRules = { shelf: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
       window.testData.profiles = [{ id: 'kept', name: 'Kept setup', baseUrl: 'https://ai.example/v1', model: 'model-name' }];
       window.testData.language = 'en';
@@ -10354,16 +10362,19 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
       throw new Error(JSON.stringify(probe) + ' ' + error.message);
     }
     const cleared = await page.locator('#semantic-status').innerText();
-    assert.match(cleared, /重复组仍是 1 组/);
-    assert.match(cleared, /目录建议仍是 0 条/);
+    assert.match(cleared, /按当前范围重数后，重复组是 1 组/);
+    assert.match(cleared, /目录建议是 0 条/);
+    assert.match(cleared, /待处理是 4 条，其中新书签 4 条/);
+    assert.match(cleared, /分析任务是 0 个/);
     assert.match(cleared, /受保护的 2 条还是不能移动或删除/);
     const shared = await page.evaluate(() => structuredClone(window.testData));
     await other.evaluate(data => window.chrome.storage.local.set(data), shared);
     try {
       await other.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页清除了插件数据'), null, { timeout: 8000 });
+      await other.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('分析任务是 0 个'), null, { timeout: 8000 });
       await other.locator('[data-view="settings"]').click();
       await other.locator('#advanced-settings').evaluate(node => { node.open = true; });
-      await other.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('保护规则还在'), null, { timeout: 8000 });
+      await other.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('分析任务是 0 个'), null, { timeout: 8000 });
     } catch (error) {
       const probe = await other.evaluate(() => ({
         status: document.querySelector('#semantic-status')?.textContent || '',
@@ -10374,17 +10385,24 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
       throw new Error(JSON.stringify(probe) + ' ' + error.message);
     }
     const peer = await other.locator('#protection-status').innerText();
-    assert.match(peer, /重复组仍是 1 组/);
-    assert.match(peer, /目录建议仍是 0 条/);
+    assert.match(peer, /待处理是 4 条，其中新书签 4 条/);
+    assert.match(peer, /分析任务是 0 个/);
+    assert.match(peer, /目录建议是 0 条/);
     const stored = await page.evaluate(() => ({
       rules: window.testData.protectionRules,
       notes: window.testData.metadata,
       history: window.testData.history,
       profiles: window.testData.profiles,
+      job: window.testData.analysisJob,
+      checks: window.testData.checks,
+      since: window.testData.newBookmarksSince,
     }));
     assert.equal(stored.rules.shelf.protect, true);
     assert.deepEqual(stored.notes, {});
     assert.deepEqual(stored.history, []);
+    assert.equal(stored.job, null);
+    assert.deepEqual(stored.checks, {});
+    assert.equal(stored.since, 1);
     assert.equal(stored.profiles[0].name, 'Kept setup');
     await page.locator('[data-view="organize"]').click();
     await page.waitForFunction(() => (document.querySelector('#suggestion-count')?.textContent || '') === '0');
@@ -10399,9 +10417,21 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Protection rules stay'));
     const english = await page.locator('#semantic-status').innerText();
-    assert.match(english, /1 duplicate group/);
-    assert.match(english, /0 folder suggestions/);
+    assert.match(english, /Recounted for this scope: 1 duplicate group, 0 folder suggestions, 4 review items including 4 new bookmarks, and 0 analysis jobs/);
     assert.match(english, /The 2 protected ones still cannot be moved or removed/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('2 review items'));
+    const narrowed = await page.locator('#semantic-status').innerText();
+    assert.match(narrowed, /0 duplicate groups, 0 folder suggestions, 2 review items including 2 new bookmarks/);
+    assert.match(narrowed, /This scope has no bookmark that cannot be moved or removed/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('2 items'));
+    const inbox = await page.locator('#inbox-list').innerText();
+    assert.match(inbox, /Loose page/);
+    assert.match(inbox, /Twin page/);
+    assert.equal(inbox.includes('Held page'), false);
+    const storedJob = await page.evaluate(() => window.testData.analysisJob);
+    assert.equal(storedJob, null);
     assert.equal(english.includes('重复组'), false);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
