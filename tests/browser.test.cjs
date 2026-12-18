@@ -10133,3 +10133,120 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('first-run import stays on the welcome card until access is allowed', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Guide note', url: 'https://guide.example/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() - 86400000 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    const welcome = await page.locator('#onboarding').innerText();
+    assert.match(welcome, /bookmark manager/);
+    assert.match(welcome, /only adds bookmarks/);
+    assert.match(welcome, /does not come back on the next open/);
+    await page.locator('#decline-bookmarks').click();
+    const declined = await page.locator('#toast').innerText();
+    assert.match(declined, /cannot count them until you allow access/);
+    assert.match(declined, /welcome card stays/);
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children[0];
+      folder.children.push({ id: 'fresh', title: 'Guide note two', url: 'https://guide.example/fresh', parentId: 'shelf', index: 1, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    const blocked = await page.locator('#import-notice').innerText();
+    assert.match(blocked, /1 added/);
+    assert.match(blocked, /welcome card stays/);
+    assert.match(blocked, /not listed yet/);
+    assert.match(await page.locator('#library-list').innerText(), /Allow bookmark access/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#onboarding')?.textContent || '').includes('书签管理器'));
+    const zhWelcome = await page.locator('#onboarding').innerText();
+    assert.match(zhWelcome, /只会追加/);
+    assert.match(zhWelcome, /下次打开不会再出现/);
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('欢迎卡还在'));
+    const zhBlocked = await page.locator('#import-notice').innerText();
+    assert.match(zhBlocked, /新增 1 条/);
+    assert.match(zhBlocked, /还列不出这些书签/);
+    assert.match(await page.locator('#bookmark-permission-note').innerText(), /数不出新增了多少条/);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    const afterGrant = await page.evaluate(() => ({
+      notice: document.querySelector('#import-notice')?.textContent || '',
+      toast: document.querySelector('#toast')?.textContent || '',
+      hidden: document.querySelector('#onboarding')?.hidden,
+      list: document.querySelector('#library-list')?.textContent || '',
+    }));
+    if (!afterGrant.notice.includes('新增 1 条')) throw new Error(JSON.stringify(afterGrant));
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 1 条/);
+    assert.match(notice, /现在一共 2 条/);
+    assert.match(notice, /欢迎卡已经收起/);
+    assert.match(notice, /不在这张卡上/);
+    assert.match(await page.locator('#library-list').innerText(), /Guide note two/);
+    const fresh = await browser.newContext({ locale: 'zh-CN' });
+    await fresh.addInitScript(() => { window.testGrantDefault = true; });
+    await fresh.addInitScript(chromeMock, tree);
+    const againPage = await fresh.newPage();
+    againPage.on('pageerror', error => errors.push(String(error)));
+    await againPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await againPage.locator('#workspace').waitFor({ state: 'visible' });
+    await againPage.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    assert.equal(await againPage.locator('#import-notice').count(), 0);
+    await againPage.evaluate(() => {
+      const folder = window.testTree[0].children[0].children[0];
+      folder.children.push({ id: 'later', title: 'Guide note three', url: 'https://guide.example/later', parentId: 'shelf', index: 1, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await againPage.locator('#import-notice').waitFor();
+    const again = await againPage.locator('#import-notice').innerText();
+    assert.match(again, /新增 1 条/);
+    assert.match(again, /欢迎卡已经收起/);
+    assert.equal(await againPage.locator('#onboarding').isVisible(), false);
+    await againPage.locator('#language-toggle').click();
+    await againPage.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('The welcome card is put away'));
+    const english = await againPage.locator('#import-notice').innerText();
+    assert.match(english, /1 added/);
+    assert.match(english, /The library now has 2/);
+    assert.match(english, /not on this card/);
+    assert.equal(await againPage.locator('#onboarding').isVisible(), false);
+    await fresh.close();
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

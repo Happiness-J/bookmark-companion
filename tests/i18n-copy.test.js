@@ -122,8 +122,10 @@ test('the bulk move button says it confirms and moves, in both languages', () =>
 test('denied bookmark access, link scope, duplicates and just-now copy stay aligned', () => {
   assert.equal(strings.en.permissionDeniedNote.includes('stays empty'), true);
   assert.equal(strings.en.permissionDeniedNote.includes('Allow bookmark access'), true);
+  assert.equal(strings.en.permissionDeniedNote.includes('cannot count them until you allow access'), true);
   assert.equal(strings.zh.permissionDeniedNote.includes('看不到书签'), true);
   assert.equal(strings.zh.permissionDeniedNote.includes('允许访问书签'), true);
+  assert.equal(strings.zh.permissionDeniedNote.includes('数不出新增了多少条'), true);
   for (const key of ['permissionBlockedLibrary','permissionBlockedOrganize','permissionBlockedDuplicates','permissionBlockedHealth','permissionBlockedSettings','permissionBlockedInbox','permissionBlockedActivity']) {
     assert.equal(strings.en[key].includes('Allow bookmark access'), true);
     assert.equal(strings.zh[key].includes('允许访问书签'), true);
@@ -159,8 +161,14 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.libraryEmptyAll.includes('允许访问之后'), false);
   assert.equal(strings.en.welcomeDeclined.includes('Nothing was changed'), true);
   assert.equal(strings.en.welcomeDeclined.includes('Allow bookmark access'), true);
+  assert.equal(strings.en.welcomeDeclined.includes('cannot count them until you allow access'), true);
   assert.equal(strings.zh.welcomeDeclined.includes('没有改动'), true);
   assert.equal(strings.zh.welcomeDeclined.includes('允许访问书签'), true);
+  assert.equal(strings.zh.welcomeDeclined.includes('数不出新增了多少条'), true);
+  assert.match(strings.en.welcomeText, /bookmark manager/);
+  assert.match(strings.en.welcomeText, /does not come back on the next open/);
+  assert.match(strings.zh.welcomeText, /书签管理器/);
+  assert.match(strings.zh.welcomeText, /下次打开不会再出现/);
   assert.equal(strings.en.permissionDenied.includes('Nothing was changed'), true);
   assert.equal(strings.en.permissionDenied.includes('same button'), true);
   assert.equal(strings.zh.permissionDenied.includes('没有改动'), true);
@@ -175,7 +183,9 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /library-semantic[\s\S]{0,500}permissionBlockedLibrary/);
   assert.match(app, /empty\(empties, t\('permissionBlockedOrganize'\)\)/);
   assert.match(strings.en.accessDeniedKept, /Language, sort and added-since-access/);
+  assert.match(strings.en.accessDeniedKept, /cannot count them until you allow access/);
   assert.match(strings.zh.accessDeniedKept, /语言、排序和授权后新添加/);
+  assert.match(strings.zh.accessDeniedKept, /数不出新增了多少条/);
   assert.match(strings.en.accessDeniedPages, /still off/);
   assert.match(strings.zh.accessDeniedPages, /仍是关的/);
   assert.match(app, /accessDeniedKept/);
