@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
   <app appid='iidfnbnjjepjkgibooodknhgmomljlmg'>
-    <updatecheck codebase='https://github.com/Happiness-J/bookmark-companion/releases/download/v0.2.9/bookmark-companion-0.2.9.zip' version='0.2.9' />
+    <updatecheck codebase='https://github.com/Happiness-J/bookmark-companion/releases/download/v0.2.10/bookmark-companion-0.2.10.zip' version='0.2.10' />
   </app>
 </gupdate>
