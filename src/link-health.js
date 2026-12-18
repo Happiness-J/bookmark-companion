@@ -187,6 +187,8 @@ export function healthResumeLine(notChecked, language = 'en') {
 
 export const HEALTH_CHECK_LIMIT = 500;
 export const HEALTH_LIST_LIMIT = 200;
+/** Confirmed removals from one filter, not an automatic delete. */
+export const HEALTH_DELETE_LIMIT = 50;
 
 /** Plain labels for one saved check. Copy stays here so the list and tests agree. */
 export function describeHealthCheck(check, language = 'en') {
@@ -329,14 +331,16 @@ export function healthOutcomeSentence(looked = 0, skipped = 0, failed = 0, langu
     : `Looked at ${lookedAt}, skipped ${skippedCount}, could not check ${failedCount}`;
 }
 
-export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, broken = 0, inFlight = 0, notChecked = 0, beyondLimit = 0, stopped } = {}) {
+export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, broken = 0, inFlight = 0, notChecked = 0, beyondLimit = 0, scopeTotal = 0, stopped } = {}) {
   const zh = language === 'zh';
   const counts = healthOutcomeSentence(looked, skipped, failed, language, broken);
   if (stopped === true) {
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
       : (notChecked ? `${englishHealthCount(notChecked, 'bookmark')} ${notChecked === 1 ? 'was' : 'were'} not checked this time. Finished results stay.` : 'Finished results stay.');
-    const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
+    const again = zh
+      ? '再点一次会重新检查这个范围，不会接着这次没查完的请求。这次检查没有删除书签。'
+      : 'Checking again starts this scope over. It does not continue the requests that were still open. This check did not delete a bookmark.';
     return zh ? `检查已停下。${counts}。${waiting}${again}` : `Check stopped. ${counts}. ${waiting} ${again}`;
   }
   if (stopped === false) {
@@ -350,9 +354,22 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
   const waiting = zh
     ? (open ? `还有 ${open} 条正在等回应。` : '')
     : (open ? `${open} ${open === 1 ? 'is' : 'are'} still waiting for an answer. ` : '');
+  const scope = Math.max(0, Number(scopeTotal) || 0);
+  const scopeLine = scope
+    ? (zh ? `这次范围一共 ${scope} 条。` : `This scope has ${englishHealthCount(scope, 'bookmark')}. `)
+    : '';
   return zh
-    ? `正在检查 ${handled} / ${planned}。${counts}。${waiting}`
-    : `Checking ${handled} / ${planned}. ${counts}. ${waiting}`.trim();
+    ? `${scopeLine}正在检查 ${handled} / ${planned}。${counts}。${waiting}`
+    : `${scopeLine}Checking ${handled} / ${planned}. ${counts}. ${waiting}`.trim();
+}
+
+export function healthTallyLine(summary, filterCount, language = 'en') {
+  const zh = language === 'zh';
+  const saved = Math.max(0, Number(summary?.total) || 0);
+  const shown = Math.max(0, Number(filterCount) || 0);
+  return zh
+    ? `已保存的检查一共 ${saved} 条。这个筛选 ${shown} 条。`
+    : `Saved checks: ${englishHealthCount(saved, 'result')}. This filter: ${englishHealthCount(shown, 'result')}.`;
 }
 
 

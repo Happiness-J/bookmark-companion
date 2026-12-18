@@ -3159,7 +3159,7 @@ test('a large link check shows finished progress, keeps each result, and explain
     assert.ok(failedCount >= 1 && reviewCount >= 1);
     await page.getByRole('button', { name: 'Reachable' }).click();
     assert.equal(await page.getByRole('button', { name: 'Remove bookmark' }).count(), 0);
-    await page.getByRole('button', { name: 'Did not open' }).click();
+    await page.getByRole('button', { name: 'Did not open', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: 'Remove bookmark' }).count(), failedCount);
     await page.getByRole('button', { name: 'Needs a look' }).click();
     assert.equal(await page.getByRole('button', { name: 'Remove bookmark' }).count(), 0);
@@ -10004,6 +10004,129 @@ test('duplicate removal says where notes and tags go, then undo brings them back
       return back ? window.testData.metadata[back.id]?.tags : null;
     });
     assert.deepEqual(restoredTags, ['oak']);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a large link check names the whole scope, pauses, filters, and caps removal', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const children = [];
+    for (let index = 0; index < 1000; index += 1) {
+      children.push({ id: `bulk-${index}`, title: index < 60 ? `Gone page ${index}` : `Kept page ${index}`, url: `https://bulk.example/${index}`, parentId: 'shelf', index, dateAdded: 1700000000000 + index });
+    }
+    children.push({ id: 'held', title: 'Held page', url: 'https://bulk.example/held', parentId: 'shelf', index: 1000, dateAdded: 1700000000000 });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      window.releaseSlow = null;
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.includes('/0') && !window.slowReleased) {
+          return new Promise(resolve => { window.releaseSlow = () => resolve(new Response('', { status: 200 })); });
+        }
+        if (href.includes('/held')) return new Response('', { status: 200 });
+        const id = Number(href.split('/').pop());
+        if (id < 60) return new Response('', { status: 404 });
+        return new Response('', { status: 200 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const confirm = await page.locator('#health-confirm').innerText();
+    assert.match(confirm, /first 500/);
+    assert.match(confirm, /1001 are eligible|1001 bookmarks are eligible|eligible/);
+    assert.match(confirm, /not opened/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => /Checking \d+ \/ 500/.test(document.querySelector('#check-progress')?.textContent || '') && (document.querySelector('#check-progress')?.textContent || '').includes('This scope has 1001 bookmarks'));
+    const started = Date.now();
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check stopped'));
+    assert.ok(Date.now() - started < 8000);
+    const stopped = await page.locator('#check-progress').innerText();
+    assert.match(stopped, /starts this scope over/);
+    assert.match(stopped, /This check did not delete a bookmark/);
+    await page.evaluate(() => { window.slowReleased = true; window.releaseSlow?.(); });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('检查已停下'));
+    const chineseStop = await page.locator('#check-progress').innerText();
+    assert.match(chineseStop, /重新检查这个范围/);
+    assert.match(chineseStop, /不会接着这次没查完的请求/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('starts this scope over'));
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'), null, { timeout: 20000 });
+    const finished = await page.locator('#check-progress').innerText();
+    assert.match(finished, /not queued/);
+    const tally = await page.locator('#health-tally').innerText();
+    assert.match(tally, /Saved checks: 1001 results/);
+    assert.match(await page.locator('#health-list').innerText(), /Listed 200 of 1001 results/);
+    await page.getByRole('button', { name: 'Not checked this time' }).click();
+    await page.waitForFunction(() => (document.querySelector('#health-tally')?.textContent || '').includes('This filter: 501 results'));
+    await page.getByRole('button', { name: 'All results' }).click();
+    assert.match(await page.locator('#health-list').innerText(), /At most 50/);
+    await page.getByRole('button', { name: 'Did not open' }).click();
+    await page.waitForFunction(() => (document.querySelector('#health-tally')?.textContent || '').includes('This filter: 60 results'));
+    assert.match(await page.locator('#health-count').innerText(), /Listed 60 of 60 results/);
+    await page.locator('#health-select-listed').click();
+    await page.waitForFunction(() => (document.querySelector('#health-selection')?.textContent || '').includes('60 bookmarks selected'));
+    const rowsBefore = await page.locator('#health-list .bookmark-row').count();
+    assert.equal(rowsBefore, 60);
+    await page.locator('#health-delete-selected').click();
+    assert.match(await page.locator('#toast').innerText(), /At most 50/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page 0')), true);
+    for (let index = 10; index < 60; index += 1) {
+      await page.locator('#health-list .bookmark-row', { hasText: `Gone page ${index}` }).locator('input[type="checkbox"]').uncheck();
+    }
+    await page.waitForFunction(() => (document.querySelector('#health-selection')?.textContent || '').includes('10 bookmarks selected'));
+    await page.locator('#health-delete-selected').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /At most 50/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('一次最多 50'));
+    await dialog.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个筛选里已删除 10 条'));
+    assert.match(await page.locator('#health-tally').innerText(), /已保存的检查一共 991 条/);
+    assert.match(await page.locator('#health-tally').innerText(), /这个筛选 50 条/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Removed 10 from this filter'));
+    assert.match(await page.locator('#health-tally').innerText(), /Saved checks: 991 results/);
+    assert.match(await page.locator('#health-tally').innerText(), /This filter: 50 results/);
+    const still = await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page 0'));
+    assert.equal(still, false);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page 10')), true);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

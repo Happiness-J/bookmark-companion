@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, reattachHealthCheck, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT } from '../src/link-health.js';
+import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthFilterKey, healthOutcomeSentence, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, reattachHealthCheck, healthTallyLine, HEALTH_CHECK_CONCURRENCY, HEALTH_CHECK_LIMIT, HEALTH_DELETE_LIMIT } from '../src/link-health.js';
 
 const DAY = 86_400_000;
 const extensionLocation = { protocol: 'chrome-extension:', hostname: 'testextension' };
@@ -467,6 +467,14 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.match(healthOutcomeSentence(1, 1, 0, 'en'), /Looked at 1 bookmark, skipped 1 bookmark/);
   assert.match(healthProgressLine({ language: 'en', looked: 1, skipped: 0, failed: 0, notChecked: 1, stopped: true }), /1 bookmark was not checked this time/);
   assert.match(healthProgressLine({ language: 'en', looked: 1, skipped: 0, failed: 0, beyondLimit: 1, stopped: false }), /1 bookmark was not queued this time/);
+  assert.match(healthProgressLine({ language: 'zh', handled: 2, planned: 500, looked: 2, skipped: 0, failed: 0, scopeTotal: 1200 }), /这次范围一共 1200 条/);
+  assert.match(healthProgressLine({ language: 'en', handled: 2, planned: 500, looked: 2, skipped: 0, failed: 0, scopeTotal: 1200 }), /This scope has 1200 bookmarks/);
+  assert.match(healthProgressLine({ language: 'zh', looked: 1, skipped: 0, failed: 0, notChecked: 2, stopped: true }), /重新检查这个范围/);
+  assert.match(healthProgressLine({ language: 'en', looked: 1, skipped: 0, failed: 0, notChecked: 2, stopped: true }), /starts this scope over/);
+  assert.match(healthTallyLine({ total: 1200 }, 40, 'zh'), /一共 1200 条/);
+  assert.match(healthTallyLine({ total: 1200 }, 40, 'zh'), /这个筛选 40 条/);
+  assert.match(healthTallyLine({ total: 1 }, 1, 'en'), /1 result/);
+  assert.equal(HEALTH_DELETE_LIMIT, 50);
 
   assert.match(healthOutcomeSentence(12, 0, 0, 'zh', 12), /都没有打开/);
   assert.match(healthOutcomeSentence(12, 0, 0, 'en', 12), /none of them opened/);
