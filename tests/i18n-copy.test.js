@@ -294,6 +294,14 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.zh.duplicateKeepSummary, /不会删掉这篇摘要/);
   assert.match(strings.en.duplicateRemoveSummary, /restore that bookmark/);
   assert.match(strings.zh.duplicateRemoveSummary, /恢复那一条/);
+  assert.match(strings.en.duplicateRemovedKeptMeta, /note and tags on the one you kept/);
+  assert.match(strings.zh.duplicateRemovedKeptMeta, /笔记和标签还在这条上/);
+  assert.match(strings.en.duplicateRemovedDroppedMeta, /come back only if you restore it/);
+  assert.match(strings.zh.duplicateRemovedDroppedMeta, /只有恢复那一条才会回来/);
+  assert.match(strings.en.duplicateRestoredMeta, /note and tags are back/);
+  assert.match(strings.zh.duplicateRestoredMeta, /笔记和标签回到了这条上/);
+  assert.match(app, /duplicateRemovalFollowUp/);
+  assert.match(app, /duplicateRemovalNote/);
   assert.match(app, /A later analysis does not replace this summary/);
   assert.match(app, /以后的分析不会盖掉这篇摘要/);
   assert.match(app, /A later analysis does not replace these tags/);
