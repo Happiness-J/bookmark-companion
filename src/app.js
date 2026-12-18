@@ -765,6 +765,11 @@ async function updateScope({reset = true} = {}) {
   // the folder changes makes "looked at 5" sit next to an empty folder.
   const progress = $('#check-progress');
   if (progress && !controller && !healthRetryActive && progress.dataset.healthHold !== '1') progress.textContent = '';
+  if (!analysisController) {
+    const savedJob = storedAnalysisJob(analysisJobLive) || storedAnalysisJob(lastAnalysisJob);
+    if (savedJob) renderAnalysisProgress(savedJob);
+    else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
+  } else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   render();
   paintRunAiLabel();
 }
@@ -1303,10 +1308,27 @@ function analysisInboxFacts(candidates) {
     sent: (candidates || []).filter(item => items.some(row => row.id === item.id)).length,
     scope: analysisScopeTitle(looking),
     template: inboxTemplateLabel(template),
+    health: analysisHealthFacts(candidates),
   };
 }
 function analysisInboxOverlap(candidates) {
   return analysisInboxFacts(candidates);
+}
+function analysisHealthFacts(candidates) {
+  const sending = new Set((candidates || []).map(item => item.id));
+  const readable = item => readableHealthCheck(checks[item.id]);
+  const broken = item => readable(item) && healthFilterKey(checks[item.id]) === 'failed';
+  const inScope = scopedBookmarks.filter(readable);
+  const brokenInScope = scopedBookmarks.filter(broken);
+  const brokenSent = brokenInScope.filter(item => sending.has(item.id));
+  return { checked: inScope.length, broken: brokenInScope.length, brokenSent: brokenSent.length };
+}
+function analysisHealthNote(facts) {
+  if (!facts) return '';
+  const zh = language === 'zh';
+  return zh
+    ? `同一范围里已有链接结果 ${facts.checked} 条，其中失效 ${facts.broken} 条。这次分析含失效 ${facts.brokenSent} 条。失效标记和目录建议一起留着，暂停或恢复后按这个范围重数，不按待处理条数重数。`
+    : `The same scope already has ${englishCount(facts.checked, 'link result')}, including ${englishCount(facts.broken, 'link that did not open', 'links that did not open')}. This analysis includes ${englishCount(facts.brokenSent, 'link that did not open', 'links that did not open')}. A broken mark stays beside the folder suggestion. Pause and resume recount this scope, not the review count.`;
 }
 function analysisInboxNote(facts, kind) {
   if (!facts) return '';
@@ -1315,21 +1337,23 @@ function analysisInboxNote(facts, kind) {
   const leftLine = zh
     ? `另外 ${left} 条新书签这次不发送。`
     : `${englishCount(left, 'new bookmark')} ${left === 1 ? 'is' : 'are'} not sent.`;
+  const healthLine = analysisHealthNote(facts.health);
   if (kind === 'batch') {
     return zh
-      ? `待处理「${facts.template}」里现在有 ${facts.listed} 条，其中新书签 ${facts.fresh} 条。这次会分析其中 ${facts.sent} 条，含新书签 ${facts.freshSent} 条。${leftLine}接受目录建议后，待处理按现在的筛选重数，不会把已移走的再算成待移动。`
-      : `Review inbox “${facts.template}” lists ${englishCount(facts.listed, 'item')} now, including ${englishCount(facts.fresh, 'new bookmark')}. This run analyzes ${englishCount(facts.sent, 'item')} of them, including ${englishCount(facts.freshSent, 'new bookmark')}. ${leftLine} After you accept a folder suggestion, the inbox recounts the current view and does not keep a moved bookmark as one still to move.`;
+      ? `待处理「${facts.template}」里现在有 ${facts.listed} 条，其中新书签 ${facts.fresh} 条。这次会分析其中 ${facts.sent} 条，含新书签 ${facts.freshSent} 条。${leftLine}${healthLine}接受目录建议后，待处理按现在的筛选重数，不会把已移走的再算成待移动。`
+      : `Review inbox “${facts.template}” lists ${englishCount(facts.listed, 'item')} now, including ${englishCount(facts.fresh, 'new bookmark')}. This run analyzes ${englishCount(facts.sent, 'item')} of them, including ${englishCount(facts.freshSent, 'new bookmark')}. ${leftLine} ${healthLine} After you accept a folder suggestion, the inbox recounts the current view and does not keep a moved bookmark as one still to move.`;
   }
   return zh
-    ? `待处理「${facts.template}」里现在有 ${facts.listed} 条，其中新书签 ${facts.fresh} 条。这次发送其中 ${facts.sent} 条，含新书签 ${facts.freshSent} 条。${leftLine}`
-    : `Review inbox “${facts.template}” lists ${englishCount(facts.listed, 'item')} now, including ${englishCount(facts.fresh, 'new bookmark')}. This sends ${englishCount(facts.sent, 'item')} of them, including ${englishCount(facts.freshSent, 'new bookmark')}. ${leftLine}`;
+    ? `待处理「${facts.template}」里现在有 ${facts.listed} 条，其中新书签 ${facts.fresh} 条。这次发送其中 ${facts.sent} 条，含新书签 ${facts.freshSent} 条。${leftLine}${healthLine}`
+    : `Review inbox “${facts.template}” lists ${englishCount(facts.listed, 'item')} now, including ${englishCount(facts.fresh, 'new bookmark')}. This sends ${englishCount(facts.sent, 'item')} of them, including ${englishCount(facts.freshSent, 'new bookmark')}. ${leftLine} ${healthLine}`;
 }
 function analysisPauseInboxNote() {
   const job = storedAnalysisJob(analysisJobLive) || storedAnalysisJob(lastAnalysisJob);
   if (!job || !(job.failed || []).some(entry => entry.code === 'cancelled')) return '';
+  const health = analysisHealthNote(analysisHealthFacts(job.bookmarks || []));
   return language === 'zh'
-    ? '分析已暂停。上面的条数仍是这个筛选里的待处理，不是还没分析的批次数。'
-    : 'Analysis is paused. The count above is still this view, not how many batches are not started.';
+    ? `分析已暂停。上面的条数仍是这个筛选里的待处理，不是还没分析的批次数。${health}`
+    : `Analysis is paused. The count above is still this view, not how many batches are not started. ${health}`;
 }
 function analysisScopeTitle(scopeId) {
   if (!scopeId || scopeId === 'all') return t('all');
@@ -1356,6 +1380,7 @@ function analysisProgressLine(job) {
   const pauseNote = paused
     ? (language === 'zh' ? ' · 已暂停，待处理仍按现在的筛选列出' : ' · Paused. Review inbox still lists the current view')
     : '';
+  const healthNote = analysisHealthNote(analysisHealthFacts(job.bookmarks || []));
   const counts = `${language === 'zh' ? '已完成' : 'Done'} ${finished} · ${language === 'zh' ? '还没分析' : 'Not started'} ${waiting} · ${language === 'zh' ? '没完成' : 'Not finished'} ${unfinished}${pauseNote}`;
   const looking = $('#scope-select')?.value || 'all';
   const same = (job.scopeId || 'all') === looking;
@@ -1366,7 +1391,7 @@ function analysisProgressLine(job) {
   const match = language === 'zh'
     ? `这次分析的是「${analysisScopeTitle(job.scopeId)}」里的 ${count}。`
     : `This run is the ${count} from “${analysisScopeTitle(job.scopeId)}”.`;
-  return `${counts} · ${same ? match : scope}`;
+  return `${counts} · ${same ? match : scope}${healthNote ? ` · ${healthNote}` : ''}`;
 }
 function analysisProcessingLine(index, names, running) {
   const zh = language === 'zh';
@@ -2472,8 +2497,8 @@ function linkResultCopy(bookmark) {
     return {
       tag: zh ? '打不开' : 'Did not open',
       note: zh
-        ? `链接检查：${plain.label}。这和目录建议是分开的，建议还在。`
-        : `Link check: ${plain.label}. That stays separate from the folder suggestion, which is still here.`,
+        ? `链接检查：${plain.label}。这和目录建议是分开的，建议还在。暂停或恢复分析后，失效标记仍留在这一条上，并按当前范围重数。`
+        : `Link check: ${plain.label}. That stays separate from the folder suggestion, which is still here. After analysis pauses or resumes, the broken mark stays on this row and is recounted for the current scope.`,
     };
   }
   if (key === 'redirect') {
@@ -4679,7 +4704,8 @@ async function runBatchAnalysis(mode) {
       : `${englishCount(summarized, 'bookmark')} already ${summarized === 1 ? 'has' : 'have'} a summary and ${summarized === 1 ? 'is' : 'are'} not sent. A summary or tags you edited stay.`)
     : '';
   const inboxLine = mode === 'start' ? [analysisInboxNote(analysisInboxOverlap(job.bookmarks), 'batch'), summarizedLine].filter(Boolean).join(' ') : '';
-  if (!confirm(`${language === 'zh' ? '批量任务会在本地保存完整书签快照，向服务商发送数据；继续前请确认无敏感内容。' : 'This job saves full bookmark snapshots locally and sends data to the provider. Confirm there is no sensitive content.'}\n${siteText}\n${baseUrl}\n${language === 'zh' ? job.bookmarks.length + ' ' + t('scopeResults') : englishCount(job.bookmarks.length, 'bookmark')} · ${language === 'zh' ? Math.ceil(job.bookmarks.length/20) + ' 批（费用依实际用量）' : englishCount(Math.ceil(job.bookmarks.length/20), 'batch') + ' (charges depend on usage)'}${heldLine ? `\n${heldLine}` : ''}${inboxLine ? `\n${inboxLine}` : ''}\n${language === 'zh' ? '最多发送目录数' : 'Maximum folder names sent'}: ${allowedFolders.length}\n${allowedFolders.map(item=>`• ${item.path}`).join('\n')}`)) { releaseAnalysisBusy(); return; }
+  const resumeHealth = mode === 'resume' ? analysisHealthNote(analysisHealthFacts(job.bookmarks || [])) : '';
+  if (!confirm(`${language === 'zh' ? '批量任务会在本地保存完整书签快照，向服务商发送数据；继续前请确认无敏感内容。' : 'This job saves full bookmark snapshots locally and sends data to the provider. Confirm there is no sensitive content.'}\n${siteText}\n${baseUrl}\n${language === 'zh' ? job.bookmarks.length + ' ' + t('scopeResults') : englishCount(job.bookmarks.length, 'bookmark')} · ${language === 'zh' ? Math.ceil(job.bookmarks.length/20) + ' 批（费用依实际用量）' : englishCount(Math.ceil(job.bookmarks.length/20), 'batch') + ' (charges depend on usage)'}${heldLine ? `\n${heldLine}` : ''}${inboxLine ? `\n${inboxLine}` : ''}${resumeHealth ? `\n${resumeHealth}` : ''}\n${language === 'zh' ? '最多发送目录数' : 'Maximum folder names sent'}: ${allowedFolders.length}\n${allowedFolders.map(item=>`• ${item.path}`).join('\n')}`)) { releaseAnalysisBusy(); return; }
   const provider = new URL(baseUrl); const origins = [`${provider.protocol}//${provider.hostname}/*`, ...(job.includePageContent ? ['http://*/*','https://*/*'] : [])];
   try { if (!(await chrome.permissions.contains({origins})) && !(await chrome.permissions.request({origins}))) { releaseAnalysisBusy(); return toast(t('permissionDenied')); } } catch { releaseAnalysisBusy(); return toast(t('grantError')); }
   if (!navigator.locks?.request) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前浏览器不支持任务锁，无法安全运行。' : 'A browser job lock is required.'); }

@@ -11610,3 +11610,155 @@ test('a new bookmark in a duplicate group is counted in review inbox and both re
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('analysis names broken links in the same scope, and pause or resume recounts them beside the suggestion', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://cross.example/gone', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'open', title: 'Open page', url: 'https://cross.example/open', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'home', title: 'Home page', url: 'https://cross.example/gone', parentId: 'drawer', index: 0, dateAdded: 40 },
+        { id: 'kept', title: 'Kept page', url: 'https://cross.example/open', parentId: 'drawer', index: 1, dateAdded: 35 },
+        { id: 'aside', title: 'Aside page', url: 'https://cross.example/aside', parentId: 'drawer', index: 2, dateAdded: 10 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.checks = {
+        gone: { status: 'not-found', kind: 'not-found', checkedAt: 1 },
+        open: { status: 'online', kind: 'online', checkedAt: 1 },
+        aside: { status: 'gone', kind: 'gone', checkedAt: 1 },
+      };
+    });
+    const page = await context.newPage();
+    const dialogs = [];
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('[data-view="organize"]').click();
+    const row = page.locator('#organize-list .bookmark-row', { hasText: 'Gone page' });
+    await row.waitFor();
+    assert.match(await row.innerText(), /Did not open/);
+    assert.match(await row.innerText(), /folder suggestion, which is still here/);
+    assert.match(await row.innerText(), /broken mark stays on this row/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('cross-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#scope-select').selectOption('shelf');
+    dialogs.length = 0;
+    await page.locator('#start-analysis').click();
+    await page.waitForTimeout(300);
+    const start = dialogs.at(-1) || '';
+    if (!/same scope already has 2 link results/.test(start)) throw new Error('START:' + start);
+    assert.match(start, /including 1 link that did not open/);
+    assert.match(start, /This analysis includes 1 link that did not open/);
+    assert.match(start, /recount this scope, not the review count/);
+    assert.doesNotMatch(start, /Gone page|Open page|Aside page|https:\/\/cross\.example/);
+    const pausedContext = await browser.newContext({ locale: 'en-US' });
+    await pausedContext.addInitScript(() => { window.testGrantDefault = true; });
+    await pausedContext.addInitScript(chromeMock, tree);
+    await pausedContext.addInitScript(() => {
+      window.testData.checks = {
+        gone: { status: 'not-found', kind: 'not-found', checkedAt: 1 },
+        open: { status: 'online', kind: 'online', checkedAt: 1 },
+        aside: { status: 'gone', kind: 'gone', checkedAt: 1 },
+      };
+      window.testData.analysisJob = {
+        version: 1,
+        jobId: '11111111-1111-4111-8111-111111111111',
+        scopeId: 'shelf',
+        modelId: JSON.stringify(['https://ai.example/v1', 'cross-model']),
+        includePageContent: false,
+        bookmarks: [
+          { id: 'gone', title: 'Gone page', url: 'https://cross.example/gone', path: 'Shelf', parentId: 'shelf' },
+          { id: 'open', title: 'Open page', url: 'https://cross.example/open', path: 'Shelf', parentId: 'shelf' },
+        ],
+        definitionHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        pending: [],
+        processing: [],
+        complete: [],
+        failed: [{ batchIndex: 0, code: 'cancelled' }],
+        current: null,
+      };
+    });
+    const pausedPage = await pausedContext.newPage();
+    const resumeDialogs = [];
+    pausedPage.on('dialog', dialog => { resumeDialogs.push(dialog.message()); return dialog.dismiss(); });
+    pausedPage.on('pageerror', error => errors.push(String(error)));
+    pausedPage.on('request', request => requests.push(request.url()));
+    await pausedPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await pausedPage.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await pausedPage.locator('[data-view="settings"]').click();
+    await pausedPage.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await pausedPage.locator('#scope-select').selectOption('shelf');
+    await pausedPage.waitForTimeout(400);
+    const scopeNow = await pausedPage.locator('#scope-select').inputValue();
+    const progressNow = await pausedPage.locator('#analysis-progress').innerText();
+    if (!/2 link results/.test(progressNow)) throw new Error('SCOPE:' + scopeNow + ' PROGRESS:' + progressNow);
+    const progress = await pausedPage.locator('#analysis-progress').innerText();
+    assert.match(progress, /Paused/);
+    assert.match(progress, /including 1 link that did not open/);
+    assert.match(progress, /This analysis includes 1 link that did not open/);
+    await pausedPage.locator('[data-view="inbox"]').click();
+    await pausedPage.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Analysis is paused'));
+    const paused = await pausedPage.locator('#inbox-count').innerText();
+    assert.match(paused, /same scope already has 2 link results/);
+    assert.match(paused, /not how many batches are not started/);
+    assert.match(paused, /not the review count/);
+    await pausedPage.locator('[data-view="settings"]').click();
+    await pausedPage.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await pausedPage.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await pausedPage.locator('#ai-model').fill('cross-model');
+    await pausedPage.locator('#ai-key').fill('fake-key');
+    await pausedPage.locator('#resume-analysis').click();
+    await pausedPage.waitForTimeout(300);
+    const resume = resumeDialogs.at(-1) || '';
+    const resumeToast = await pausedPage.locator('#toast').innerText();
+    if (!/This analysis includes 1 link that did not open/.test(resume)) throw new Error('RESUME:' + resume + ' TOAST:' + resumeToast);
+    assert.match(resume, /same scope already has 2 link results/);
+    assert.match(resume, /recount this scope, not the review count/);
+    assert.doesNotMatch(resume, /Gone page|Open page|https:\/\/cross\.example/);
+    await pausedPage.locator('#language-toggle').click();
+    await pausedPage.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('同一范围里已有链接结果 2 条'));
+    const zh = await pausedPage.locator('#analysis-progress').innerText();
+    assert.match(zh, /已暂停/);
+    assert.match(zh, /其中失效 1 条/);
+    assert.match(zh, /这次分析含失效 1 条/);
+    assert.match(zh, /按这个范围重数，不按待处理条数重数/);
+    await pausedPage.locator('[data-view="organize"]').click();
+    const zhRow = await pausedPage.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(zhRow, /打不开/);
+    assert.match(zhRow, /目录建议/);
+    assert.match(zhRow, /失效标记仍留在这一条上/);
+    await pausedContext.close();
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
