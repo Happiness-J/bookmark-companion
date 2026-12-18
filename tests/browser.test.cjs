@@ -810,7 +810,7 @@ function chromeMock(tree) {
   const data = {};
   function locate(id, node = window.testTree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
   const bookmarkListeners = new Map();
-  window.testTree = tree; window.testData = data; window.testRequests = [];
+  window.testTree = tree; window.testData = Object.assign(data, window.testData || {}); window.testRequests = [];
   window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
   const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
   window.fetch = async (url, options) => {
@@ -11408,6 +11408,111 @@ test('changed settings stay out of export and survive an html import', { skip: (
     assert.equal(await page.locator('#ai-key').inputValue(), 'page-only-key');
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('welcome card counts saved folder rules until access is allowed', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Guide note', url: 'https://guide.example/kept', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => {
+      window.testData = {
+        protectionRules: {
+          shelf: { protect: true, noCloud: false, noCheck: false, noSearch: false },
+          drawer: { protect: false, noCloud: true, noCheck: false, noSearch: false },
+          gone: 'not-a-rule',
+        },
+      };
+    });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    await page.locator('#welcome-rules').waitFor();
+    const welcome = await page.locator('#welcome-rules').innerText();
+    assert.match(welcome, /The welcome card stays/);
+    assert.match(welcome, /Saved folder rules: 2 folder rules/);
+    assert.match(welcome, /Folders stay unlisted/);
+    assert.match(await page.locator('#onboarding').innerText(), /counts them without listing folders/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const blockedCard = await page.locator('#protection-welcome').innerText();
+    assert.match(blockedCard, /folders stay unlisted/);
+    assert.match(blockedCard, /Saved folder rules: 2 folder rules/);
+    assert.equal(await page.locator('#protected-folder option').count(), 0);
+    assert.equal(await page.locator('#save-protection').isDisabled(), true);
+    const before = await page.evaluate(() => structuredClone(window.testData.protectionRules));
+    assert.equal(await page.locator('#rule-protect').isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => window.testData.protectionRules), before);
+    await page.locator('#decline-bookmarks').click();
+    const declined = await page.locator('#toast').innerText();
+    assert.match(declined, /this card still counts them/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Saving a rule stays off'));
+    const refused = await page.locator('#toast').innerText();
+    assert.match(refused, /this card still counts them/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /2 folder rules/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('已保存的目录规则 2 条'));
+    const zhWelcome = await page.locator('#welcome-rules').innerText();
+    assert.match(zhWelcome, /欢迎卡还在/);
+    assert.match(zhWelcome, /列不出目录/);
+    assert.match(await page.locator('#protection-welcome').innerText(), /不能保存规则/);
+    assert.match(await page.locator('#protection-welcome').innerText(), /2 条/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('Saved folder rules: 2 folder rules'));
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('still the same count'));
+    assert.match(await page.locator('#toast').innerText(), /welcome card is put away/i);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protection-welcome').waitFor();
+    const allowedCard = await page.locator('#protection-welcome').innerText();
+    assert.match(allowedCard, /Folders can be chosen now/);
+    assert.match(allowedCard, /still 2 folder rules/);
+    assert.equal(await page.locator('#save-protection').isDisabled(), false);
+    const options = await page.locator('#protected-folder option').allTextContents();
+    assert.equal(options.some(item => item.includes('Shelf')), true);
+    assert.equal(options.some(item => item.includes('Drawer')), true);
+    await page.locator('#protected-folder').selectOption('shelf');
+    assert.equal(await page.locator('#rule-protect').isChecked(), true);
+    assert.deepEqual(await page.evaluate(() => window.testData.protectionRules.shelf), { protect: true, noCloud: false, noCheck: false, noSearch: false });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-welcome')?.textContent || '').includes('欢迎卡已经收起'));
+    assert.match(await page.locator('#protection-welcome').innerText(), /仍是 2 条/);
+    assert.match(await page.locator('#protection-welcome').innerText(), /目录可以选了/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

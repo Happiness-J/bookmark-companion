@@ -173,6 +173,16 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.en.welcomeText, /does not come back on the next open/);
   assert.match(strings.zh.welcomeText, /书签管理器/);
   assert.match(strings.zh.welcomeText, /下次打开不会再出现/);
+  assert.match(strings.en.welcomeNote, /counts them without listing folders/);
+  assert.match(strings.zh.welcomeNote, /列不出目录/);
+  assert.match(strings.en.welcomeDeclined, /this card still counts them/);
+  assert.match(strings.zh.welcomeDeclined, /仍会数出条数/);
+  assert.match(strings.en.accessDeniedKept, /Saving a rule stays off/);
+  assert.match(strings.zh.accessDeniedKept, /保存规则要等允许访问之后/);
+  assert.match(strings.en.accessBaseline, /still the same count/);
+  assert.match(strings.zh.accessBaseline, /还是刚才那一份/);
+  assert.match(app, /function welcomeRuleCount/);
+  assert.match(app, /showDeniedProtection/);
   assert.equal(strings.en.permissionDenied.includes('Nothing was changed'), true);
   assert.equal(strings.en.permissionDenied.includes('same button'), true);
   assert.equal(strings.zh.permissionDenied.includes('没有改动'), true);
