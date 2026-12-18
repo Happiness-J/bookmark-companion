@@ -669,6 +669,12 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(strings.en.confirmHealth, /still follows the bookmark in Review inbox/);
   assert.match(strings.zh.confirmHealth, /不会缩小这次检查/);
   assert.match(strings.zh.confirmHealth, /还跟着这条出现在待处理里/);
+  assert.match(strings.en.confirmHealth, /A library search does not narrow this check either/);
+  assert.match(strings.zh.confirmHealth, /书签搜索也不会缩小这次检查/);
+  assert.match(strings.en.healthSearchFailed, /not the search count/);
+  assert.match(strings.zh.healthSearchFailed, /不是搜索条数/);
+  assert.match(app, /health-search-failed/);
+  assert.match(app, /search-failed-result/);
   assert.match(app, /function healthInboxFacts/);
   assert.match(app, /moved-link-result/);
   assert.match(app, /还是移动前的那一份/);

@@ -11171,3 +11171,103 @@ test('undoing a duplicate removal recounts the group and says where notes and ta
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a library search stays out of the link check, and the broken filter recounts back into search', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other gone', url: 'https://pair.example/other', parentId: 'drawer', index: 0, dateAdded: 10 },
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'drawer', index: 1, dateAdded: 8 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.checks = {
+        gone: { status: 'unreachable', reason: 'timeout', checkedAt: 4 },
+        open: { status: 'online', reason: 'ok', checkedAt: 4 },
+        other: { status: 'not-found', reason: 'status', checkedAt: 4 },
+        kept: { status: 'online', reason: 'ok', checkedAt: 4 },
+      };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('pair.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 results did not open'));
+    const count = await page.locator('#library-count').innerText();
+    assert.match(count, /Showing 4 of 4/);
+    assert.match(count, /The broken filter recounts the current folder, not this search/);
+    const goneRow = page.locator('#library-list .bookmark-row').filter({ hasText: 'Gone page' });
+    assert.match(await goneRow.innerText(), /Link result: did not open/);
+    assert.match(await goneRow.innerText(), /The search text stays/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const confirm = await page.locator('#health-confirm').innerText();
+    assert.match(confirm, /A library search does not narrow this check either/);
+    assert.match(confirm, /A library search is still showing 4 results/);
+    assert.match(confirm, /still checks “All bookmarks”/);
+    assert.match(confirm, /does not narrow to those results/);
+    assert.match(confirm, /The search text stays/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#check-links').click();
+    const narrowed = await page.locator('#health-confirm').innerText();
+    assert.match(narrowed, /Check links in “Shelf”/);
+    assert.match(narrowed, /still showing 2 results/);
+    assert.match(narrowed, /still checks “Shelf”/);
+    assert.match(narrowed, /does not narrow to those results/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Did not open' }).click();
+    await page.waitForFunction(() => (document.querySelector('#health-search-failed')?.textContent || '').includes('This filter has 1 result'));
+    const failed = await page.locator('#health-search-failed').innerText();
+    assert.match(failed, /The search lists 1 result/);
+    assert.match(failed, /this filter is not the search count/);
+    assert.match(await page.locator('#health-tally').innerText(), /This filter: 1 result/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#health-search-failed')?.textContent || '').includes('搜索结果里列出其中 1 条'));
+    const chinese = await page.locator('#health-search-failed').innerText();
+    assert.match(chinese, /这个筛选里打不开的有 1 条/);
+    assert.match(chinese, /不是搜索条数/);
+    assert.match(chinese, /搜索词还在/);
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('其中打不开 1 条'));
+    const back = await page.locator('#library-count').innerText();
+    assert.match(back, /显示 2 \/ 共 2/);
+    assert.match(back, /失效筛选按当前范围重数，不是这个搜索条数/);
+    assert.match(await page.locator('#library-list').innerText(), /链接结果：打不开/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
