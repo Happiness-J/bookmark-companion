@@ -798,5 +798,13 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /跟着放回的目录规则/);
   assert.match(app, /the folder that came back/);
   assert.match(app, /function reattachRuleChain/);
+  assert.match(app, /function importInboxFacts/);
+  assert.match(app, /function importInboxCopy/);
+  assert.match(app, /这次导入没有新增。待处理不把已有的书签再标成新书签/);
+  assert.match(app, /This import added nothing\. Review inbox does not mark a bookmark that was already here as New again/);
+  assert.match(app, /还没允许访问，待处理列不出这些新增，也不把它们标成新书签/);
+  assert.match(app, /review inbox does not list these additions or mark them New/);
+  assert.match(app, /再次导入同一批不会把已经在这里的再标一次/);
+  assert.match(app, /Importing the same bookmarks again does not mark one that is already here as New again/);
 
 });

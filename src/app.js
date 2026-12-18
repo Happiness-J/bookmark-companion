@@ -2480,6 +2480,34 @@ function duplicatePeer(id) {
 function deniedPageLine() {
   return bookmarkAccessDenied ? t('accessDeniedPages') : '';
 }
+function importInboxFacts() {
+  if (!importNotice) return null;
+  const addedIds = importNotice.addedIds || [];
+  const added = addedIds.length ? addedIds.length : (importNotice.change?.added || 0);
+  const repeated = importNotice.change?.sameAddress || 0;
+  const live = allBookmarks.filter(item => addedIds.includes(item.id));
+  const marked = live.filter(item => newBookmarkSet.has(item.id)).length;
+  const here = scopedBookmarks.filter(item => addedIds.includes(item.id) && newBookmarkSet.has(item.id)).length;
+  return { added, repeated, marked, here, elsewhere: Math.max(0, marked - here) };
+}
+function importInboxCopy(facts) {
+  if (!facts) return '';
+  const zh = language === 'zh';
+  const scope = libraryScopeName();
+  if (!facts.added) {
+    return zh
+      ? `这次导入没有新增。待处理不把已有的书签再标成新书签。重复网址 ${facts.repeated} 个，没有新的一条进待处理。`
+      : `This import added nothing. Review inbox does not mark a bookmark that was already here as New again. ${englishCount(facts.repeated, 'address', 'addresses')} ${facts.repeated === 1 ? 'was' : 'were'} already here, and none of them enter review inbox as new.`;
+  }
+  if (!hasBookmarkPermission) {
+    return zh
+      ? `这次导入新增 ${facts.added} 条，其中 ${facts.repeated} 个网址原来就有。还没允许访问，待处理列不出这些新增，也不把它们标成新书签。再次允许后按上次记下的起点重数。`
+      : `This import added ${englishCount(facts.added, 'bookmark')}. ${englishCount(facts.repeated, 'address', 'addresses')} already existed. Bookmark access is still off, so review inbox does not list these additions or mark them New. After you allow access again, they are recounted from the earlier start.`;
+  }
+  return zh
+    ? `这次导入新增 ${facts.added} 条，其中 ${facts.repeated} 个网址原来就有，没有合并，也没有跳过。待处理把这次的 ${facts.marked} 条标成新书签。当前范围「${scope}」里有 ${facts.here} 条。${facts.elsewhere ? `另外 ${facts.elsewhere} 条在别的目录。` : '没有新增的新书签在别的目录。'}再次导入同一批不会把已经在这里的再标一次。`
+    : `This import added ${englishCount(facts.added, 'bookmark')}. ${englishCount(facts.repeated, 'address', 'addresses')} already existed. Nothing was merged or skipped. Review inbox marks ${englishCount(facts.marked, 'bookmark')} from this import as New. This scope, “${scope}”, includes ${englishCount(facts.here, 'bookmark')}.${facts.elsewhere ? ` ${englishCount(facts.elsewhere, 'bookmark')} ${facts.elsewhere === 1 ? 'is' : 'are'} in another folder.` : ' No added bookmark marked New is in another folder.'} Importing the same bookmarks again does not mark one that is already here as New again.`;
+}
 function deniedReviewLine() {
   const saved = Object.keys(emptyFolderActions).filter(key => key.startsWith('bookmark:')).length;
   const zh = language === 'zh';
@@ -2876,12 +2904,13 @@ function renderInbox() {
   const scopeCount = language === 'zh' ? `「${scopeName}」里 ` : `in “${scopeName}” · `;
   const pauseCount = analysisPauseInboxNote();
   const acceptedCount = acceptedSuggestionCopy(items);
+  const importedCount = importInboxCopy(importInboxFacts());
   if (count) count.textContent = [items.length
     ? `${scopeCount}${t('inboxListed', { count: language === 'zh' ? items.length : englishCount(items.length, 'item'), listed: inboxListed })}`
-    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), pauseCount, acceptedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
+    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), pauseCount, acceptedCount, importedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
   if (!hasBookmarkPermission) {
     const banner = deniedPageLine();
-    if (count) count.textContent = [deniedReviewLine(), banner].filter(Boolean).join(' ');
+    if (count) count.textContent = [deniedReviewLine(), importedCount, banner].filter(Boolean).join(' ');
     return empty(container, t('permissionBlockedInbox'));
   }
   if (!items.length) return empty(container, t('inboxEmpty'));

@@ -12130,3 +12130,134 @@ test('undoing a batch leaves the protected skip and recounts only the moved rows
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an import enters review inbox, a repeat import does not count it again, and a denial still names the added count', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const added = Date.now();
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: added - 9000 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    await context.addInitScript(() => { window.testData.newBookmarksSince = Date.now() - 1000; });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => /to review/.test(document.querySelector('#inbox-count')?.textContent || ''));
+    assert.equal(await page.locator('#inbox-list').getByText('Held page', { exact: true }).count(), 0);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children[0];
+      shelf.children.push(
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1, dateAdded: Date.now() },
+        { id: 'twin', title: 'Twin page', url: 'https://pair.example/held', parentId: 'shelf', index: 2, dateAdded: Date.now() },
+      );
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('This import added 2 bookmarks'));
+    const imported = await page.locator('#inbox-count').textContent();
+    assert.match(imported, /2 items to review/);
+    assert.match(imported, /1 address already existed/);
+    assert.match(imported, /Nothing was merged or skipped/);
+    assert.match(imported, /marks 2 bookmarks from this import as New/);
+    assert.match(imported, /This scope, “All bookmarks”, includes 2 bookmarks/);
+    assert.match(imported, /does not mark one that is already here as New again/);
+    const fresh = page.locator('#inbox-list .bookmark-row', { hasText: 'Fresh page' });
+    const twin = page.locator('#inbox-list .bookmark-row', { hasText: 'Twin page' });
+    await fresh.waitFor();
+    assert.match(await fresh.innerText(), /New/);
+    assert.match(await twin.innerText(), /New/);
+    await page.evaluate(() => { window.emitBookmark('imported'); });
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('This import added nothing'));
+    const repeated = await page.locator('#inbox-count').textContent();
+    assert.match(repeated, /2 items to review/);
+    assert.match(repeated, /does not mark a bookmark that was already here as New again/);
+    assert.match(repeated, /none of them enter review inbox as new/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row', { hasText: 'Fresh page' }).count(), 1);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('这次导入没有新增'));
+    const repeatedZh = await page.locator('#inbox-count').textContent();
+    assert.match(repeatedZh, /2 条待处理/);
+    assert.match(repeatedZh, /不把已有的书签再标成新书签/);
+    assert.match(repeatedZh, /没有新的一条进待处理/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Shelf'));
+    await page.evaluate(() => {
+      const loose = { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0, dateAdded: Date.now() },
+      ] };
+      window.testTree[0].children[0].children.push(loose);
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('这次导入新增 1 条'));
+    const second = await page.locator('#inbox-count').textContent();
+    assert.match(second, /其中 0 个网址原来就有/);
+    assert.match(second, /待处理把这次的 1 条标成新书签/);
+    assert.match(second, /当前范围「Shelf」里有 0 条/);
+    assert.match(second, /另外 1 条在别的目录/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('当前范围「Drawer」里有 1 条'));
+    await page.locator('#inbox-list').getByText('Loose page', { exact: true }).waitFor();
+    assert.match(await page.locator('#inbox-list .bookmark-row', { hasText: 'Loose page' }).innerText(), /新书签/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('This scope, “Drawer”, includes 1 bookmark'));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#revoke-bookmarks').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved or deleted'));
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.locator('[data-view="inbox"]').click();
+    const denied = await page.locator('#inbox-count').textContent();
+    assert.match(denied, /cannot list items or count the new bookmarks/);
+    assert.match(denied, /This import added 1 bookmark/);
+    assert.match(denied, /0 addresses already existed/);
+    assert.match(denied, /does not list these additions or mark them New/);
+    assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Loose page|Fresh page|Held page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('这次导入新增 1 条'));
+    const deniedZh = await page.locator('#inbox-count').textContent();
+    assert.match(deniedZh, /列不出待处理，也数不出其中的新书签/);
+    assert.match(deniedZh, /其中 0 个网址原来就有/);
+    assert.match(deniedZh, /待处理列不出这些新增，也不把它们标成新书签/);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('上次记下的起点还在'));
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#inbox-list').getByText('Loose page', { exact: true }).waitFor();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('这次导入新增 1 条'));
+    const restored = await page.locator('#inbox-count').textContent();
+    assert.match(restored, /3 条待处理/);
+    assert.match(restored, /待处理把这次的 1 条标成新书签/);
+    assert.match(restored, /当前范围「全部书签」里有 1 条/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
