@@ -6935,6 +6935,114 @@ test('a batch move keeps the leftover selection, follows link results, and undoe
   }
 });
 
+test('a protected skip keeps its link result and undo restores the moved one', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'src', title:'来源', parentId:'1', children:[
+        { id:'move-a', title:'Move alpha', url:'https://pair.example/alpha', parentId:'src', index:0 },
+        { id:'held', title:'Held beta', url:'https://pair.example/beta', parentId:'src', index:1 },
+      ]},
+      { id:'dst', title:'到达', parentId:'1', children:[
+        { id:'home', title:'Home alpha', url:'https://pair.example/home', parentId:'dst', index:0 },
+        { id:'home2', title:'Home beta', url:'https://pair.example/home-b', parentId:'dst', index:1 },
+        { id:'home3', title:'Home gamma', url:'https://pair.example/home-c', parentId:'dst', index:2 },
+      ]},
+      { id:'quiet', title:'安静', parentId:'1', children:[] },
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.testData.checks = {
+        'move-a': { kind:'not-found', status:'not-found', checkedAt: 1 },
+        held: { kind:'redirect', status:'redirect', checkedAt: 2 },
+      };
+      window.testData.metadata = {
+        'move-a': { suggestedFolderId: 'dst' },
+        held: { suggestedFolderId: 'quiet' },
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('quiet');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (window.testData.protectionRules || {}).quiet && window.testData.protectionRules.quiet.protect === true);
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Move alpha' }).waitFor();
+    const before = await page.locator('#organize-list').innerText();
+    assert.match(before, /Move alpha/);
+    assert.match(before, /打不开/);
+    assert.match(before, /Held beta/);
+    assert.match(before, /发生了跳转/);
+    await page.locator('#select-shown-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('已移动 1 条'));
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /跳过 1 条/);
+    assert.match(result, /Held beta/);
+    assert.match(result, /不能移动或删除/);
+    assert.match(result, /链接结果还算在它身上/);
+    assert.match(result, /已保存的链接结果没有变/);
+    assert.match(result, /还有 1 条没移动，选择还留着/);
+    assert.match(await page.locator('#suggestion-selection').textContent(), /^已选 1/);
+    const heldRow = await page.locator('#organize-list .bookmark-row', { hasText: 'Held beta' }).innerText();
+    assert.match(heldRow, /发生了跳转/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.some(item => item.id === 'held')), true);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'dst').children.some(item => item.id === 'move-a')), true);
+    const stored = await page.evaluate(() => ({ ...window.testData.checks }));
+    assert.equal(stored['move-a'].kind, 'not-found');
+    assert.equal(stored.held.kind, 'redirect');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1');
+    const english = await page.locator('#organize-result').innerText();
+    assert.match(english, /Moved 1/);
+    assert.match(english, /Skipped 1/);
+    assert.match(english, /still belongs to this bookmark/);
+    assert.match(english, /same saved link result/);
+    assert.match(english, /stay selected/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    await page.getByRole('button', { name:'撤销这一批' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('已经放回'));
+    const undone = await page.locator('#organize-result').innerText();
+    assert.match(undone, /移动前的那一份/);
+    assert.doesNotMatch(undone, /还算在它身上/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.map(item => item.id).sort().join(',')), 'held,move-a');
+    const after = await page.evaluate(() => ({ move: window.testData.checks['move-a'].kind, held: window.testData.checks.held.kind }));
+    assert.deepEqual(after, { move: 'not-found', held: 'redirect' });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1');
+    assert.match(await page.locator('#organize-result').innerText(), /before the move/);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('library search names a note and search by meaning leaves that note out of the index', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');

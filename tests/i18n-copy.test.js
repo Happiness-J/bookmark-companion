@@ -228,6 +228,12 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(app.includes('leftSelected'), true);
   assert.equal(strings.en.batchMoveStillSelected.includes('stay selected'), true);
   assert.equal(strings.zh.batchMoveStillSelected.includes('选择还留着'), true);
+  assert.match(strings.en.linkResultUnchanged, /same saved link result/);
+  assert.match(strings.zh.linkResultUnchanged, /没有变/);
+  assert.match(strings.en.linkResultRestored, /before the move/);
+  assert.match(strings.zh.linkResultRestored, /移动前/);
+  assert.equal(app.includes('link-result-unchanged'), true);
+  assert.equal(app.includes('link-result-restored'), true);
   assert.equal(app.includes('另外 ${heldBack} 条不能移动或删除'), true);
   assert.equal(app.includes('not in these ${scopeCount}'), true);
   assert.equal(app.includes('batchReasonFolderChanged'), false);
