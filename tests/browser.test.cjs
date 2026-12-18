@@ -10617,3 +10617,171 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('new bookmarks enter analysis, accepting a suggestion recounts review, and a pause keeps the inbox', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const added = Date.now();
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'home', title: 'Home page', url: 'https://cross.example/home', parentId: 'shelf', index: 0, dateAdded: added - 5000 },
+        { id: 'kept', title: 'Kept page', url: 'https://cross.example/kept', parentId: 'shelf', index: 1, dateAdded: added - 4000 },
+      ] },
+      { id: 'loose', title: 'Loose', parentId: '1', children: [
+        { id: 'fresh', title: 'Fresh page', url: 'https://cross.example/fresh', parentId: 'loose', index: 0, dateAdded: added + 4000 },
+        { id: 'older', title: 'Older page', url: 'https://cross.example/older', parentId: 'loose', index: 1, dateAdded: added + 1000 },
+        { id: 'quiet', title: 'Quiet page', url: 'https://cross.example/quiet', parentId: 'loose', index: 2, dateAdded: added - 9000 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    await context.addInitScript(() => {
+      window.testData.metadata = {
+        fresh: { summary: 'Already written', summaryEdited: true, tags: [] },
+        quiet: { summary: 'Already written too', tags: [] },
+      };
+    });
+    const page = await context.newPage();
+    const dialogs = [];
+    page.on('dialog', dialog => {
+      const message = dialog.message();
+      dialogs.push(message);
+      if (dialogs.length <= 2) return dialog.accept();
+      return dialog.dismiss();
+    });
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Fresh page', { exact: true }).waitFor();
+    assert.match(await page.locator('#inbox-count').textContent(), /4 items to review/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('cross-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#scope-select').selectOption('loose');
+    await page.evaluate(() => {
+      window.fetch = async (url, options) => {
+        window.testRequests.push({ url, body: options?.body });
+        if (!String(url).includes('/chat/completions')) throw new Error('unexpected');
+        const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+        if (input.bookmarks.some(item => item.id === 'older')) {
+          await new Promise((resolveHold, rejectHold) => {
+            const timer = setTimeout(() => rejectHold(new Error('held too long')), 20000);
+            window.releaseAnalysis = () => { clearTimeout(timer); resolveHold(); };
+          });
+        }
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'Synthetic result', tags: [], suggestedFolderId: item.id === 'older' ? 'shelf' : null }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    dialogs.length = 0;
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' }).getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#run-ai').click();
+    await page.waitForTimeout(300);
+    const single = dialogs.at(-1) || '';
+    if (!/including 1 new bookmark/.test(single)) throw new Error('SINGLE:' + single);
+    assert.match(single, /lists 2 items now, including 2 new bookmarks/);
+    assert.match(single, /This sends 1 item of them, including 1 new bookmark/);
+    assert.match(single, /1 new bookmark is not sent/);
+    assert.doesNotMatch(single, /New bookmarks not sent:/);
+    await page.locator('#ai-dialog').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => !document.querySelector('#run-ai')?.disabled);
+    dialogs.length = 0;
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
+    const batch = dialogs.at(-1) || '';
+    assert.match(batch, /lists 2 items now, including 2 new bookmarks/);
+    assert.match(batch, /including 1 new bookmark/);
+    assert.match(batch, /1 new bookmark is not sent/);
+    assert.doesNotMatch(batch, /Fresh page|Older page|Quiet page|Home page|Kept page/);
+    assert.match(batch, /already have a summary and are not sent/);
+    assert.match(batch, /does not keep a moved bookmark as one still to move/);
+    await page.locator('#pause-analysis').click();
+    await page.evaluate(() => window.releaseAnalysis?.());
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('You stopped this batch'));
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Analysis is paused'));
+    const pausedCount = await page.locator('#inbox-count').textContent();
+    assert.match(pausedCount, /2 items to review/);
+    assert.match(pausedCount, /not how many batches are not started/);
+    assert.doesNotMatch(pausedCount, /Not started/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Older page/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.evaluate(() => { window.releaseAnalysis = null; });
+    dialogs.length = 0;
+    await page.locator('#resume-analysis').click();
+    await page.waitForTimeout(400);
+    const resume = dialogs.at(-1) || '';
+    if (!/1 bookmark/.test(resume)) throw new Error('RESUME:' + resume);
+    assert.doesNotMatch(resume, /Fresh page|Older page|Quiet page|Home page|Kept page/);
+    await page.waitForFunction(() => window.testRequests.length >= 2);
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
+    await page.evaluate(() => window.releaseAnalysis?.());
+    await page.waitForFunction(() => window.testData.metadata?.older?.suggestedFolderId === 'shelf');
+    await page.locator('[data-view="inbox"]').click();
+    const older = page.locator('#inbox-list .bookmark-row', { hasText: 'Older page' });
+    await older.waitFor();
+    assert.match(await older.innerText(), /Folder suggestion/);
+    assert.match(await older.innerText(), /Shelf/);
+    await older.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Accepted 1 folder suggestion'));
+    const after = await page.locator('#inbox-count').textContent();
+    assert.match(after, /2 items to review/);
+    assert.match(after, /Accepted 1 folder suggestion/);
+    assert.match(after, /Same saved view/);
+    assert.match(after, /still in this scope/);
+    assert.doesNotMatch(after, /Older page|Shelf/);
+    const olderRow = page.locator('#inbox-list .bookmark-row', { hasText: 'Older page' });
+    assert.equal(await olderRow.getByRole('button', { name: 'Move here' }).count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('3 items to review'));
+    assert.match(await page.locator('#inbox-count').textContent(), /folder menu is no longer that scope/);
+    assert.match(await page.locator('#inbox-count').textContent(), /still new/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row', { hasText: 'Older page' }).getByRole('button', { name: 'Move here' }).count(), 0);
+    await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.waitForFunction(() => (document.querySelector('#inbox-template-note')?.textContent || '').includes('do not show a suggestion'));
+    assert.equal(await page.locator('#inbox-list').getByText('Folder suggestion').count(), 0);
+    await page.locator('#inbox-filter-suggestions').check();
+    await page.locator('#inbox-template-select').selectOption('builtin-dead-links');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0 to review'));
+    assert.match(await page.locator('#inbox-count').textContent(), /different saved view/);
+    await page.locator('#inbox-template-select').selectOption('builtin-all');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Same saved view'));
+    await page.locator('#inbox-list').getByText('Fresh page', { exact: true }).waitFor();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await page.locator('#inbox-count').textContent(), /待处理/);
+    assert.match(await page.locator('#inbox-count').textContent(), /刚接受 1 条目录建议/);
+    assert.match(await page.locator('#inbox-count').textContent(), /还是这个筛选/);
+    assert.match(await page.locator('#inbox-count').textContent(), /仍算新的/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
