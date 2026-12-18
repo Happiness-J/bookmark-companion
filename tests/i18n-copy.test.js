@@ -591,6 +591,7 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(html, language === 'zh' ? /文件名带本机日期和时间/ : /file name includes the local date and time/);
     assert.match(html, language === 'zh' ? /不会合并/ : /does not merge or replace/);
     assert.match(copy, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
+    assert.match(copy, language === 'zh' ? /再导入 HTML 书签也不会改/ : /importing an HTML bookmark file does not change/);
     assert.match(shown(language, 'exportUnconfirmed'), /\{file\}/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /读不回来/ : /cannot be read back/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /书签 HTML 里有标题、网址、目录和日期，没有笔记、摘要和标签/ : /bookmark HTML file has titles, addresses, folders and dates, not notes, summaries or tags/);
@@ -598,6 +599,11 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /不含留下哪一条/ : /not which duplicate you chose to keep/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /导出后重复组不变/ : /does not change duplicate groups/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /两种文件都没有语言、排序和搜索引擎/ : /Neither file has language, sort or search engines/);
+    assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /也不会改语言、排序和搜索引擎/ : /does not change language, sort or search engines/);
+    assert.match(shown(language, 'metaExport'), language === 'zh' ? /再导入 HTML 书签也不会改语言、排序和搜索引擎/ : /importing an HTML bookmark file does not change language, sort or search engines/);
+    assert.match(shown(language, 'dataText'), language === 'zh' ? /两种文件都不写入/ : /are not written in either file/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /语言、排序和搜索引擎仍是原来的/ : /Language, sort and search engines stayed as they were/);
     assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
     assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /再导入这个文件后/ : /Importing the file again/);
     assert.match(shown(language, 'metaExport'), language === 'zh' ? /不含留下哪一条、勾了哪些组/ : /which duplicate you chose to keep, or which groups you selected/);
@@ -615,7 +621,7 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(data, language === 'zh' ? /带密钥的配置整段不写入，密钥也不会写进去/ : /saved profile that includes a key is left out, and the key is not written/);
     assert.doesNotMatch(data, language === 'zh' ? /插件数据导出、/ : /never-a-split-export-sentence/);
     assert.match(data, language === 'zh' ? /文件名带本机日期和时间/ : /file name includes the local date and time/);
-    assert.match(data, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
+    assert.match(data, language === 'zh' ? /不能把插件数据文件再读回来/ : /cannot read the extension data file back in/);
     assert.match(data, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
     assert.match(data, language === 'zh' ? /按意思找的本地向量索引/ : /local search-by-meaning index/);
     assert.match(data, language === 'zh' ? /卸掉插件会删掉/ : /Removing the extension deletes/);
@@ -627,6 +633,8 @@ test('plugin data export names history titles and says it is not the whole libra
   }
   assert.match(app, /按意思找的本地向量索引/);
   assert.match(app, /the local search-by-meaning index/);
+  assert.match(app, /function currentViewSettingsLabel/);
+  assert.match(app, /exportSettingsStatus/);
   assert.equal(app.includes('、语义索引、'), false);
   assert.equal(app.includes('the semantic index,'), false);
 });
