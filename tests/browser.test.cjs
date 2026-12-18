@@ -589,7 +589,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#clear-index').click();
     await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('is deleted'));
     const deleted = await page.locator('#semantic-status').textContent();
-    assert.match(deleted, /another model stays/);
+    assert.match(deleted, /another address or model stays/);
     assert.match(deleted, /needs a new index/);
     assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
     await page.locator('#ai-key').fill('');
@@ -1379,6 +1379,119 @@ test('local model presets fill the form and do not request or change bookmarks',
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('changing the address or a preset says the old index stays and engines are not that search', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  const errors = [];
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'2',title:'Shelf',parentId:'1',children:[
+        {id:'a',title:'Guide note',url:'https://guide.example/note',parentId:'2',index:0}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(String(error)));
+    const dialogs = [];
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#embedding-model').fill('guide-embed');
+    await page.locator('#ai-key').fill('fake-key');
+    page.once('dialog', dialog => dialog.accept());
+    await page.evaluate(() => document.querySelector('#build-index').click());
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Index finished'));
+    const built = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length);
+    assert.equal(built, 1);
+    await page.locator('#ai-endpoint').fill('https://other.example/v1');
+    await page.locator('#ai-endpoint').blur();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('The address changed'));
+    const moved = await page.locator('#semantic-status').textContent();
+    assert.match(moved, /previous address stays/);
+    assert.match(moved, /not used for this one/);
+    assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('换了地址'));
+    assert.match(await page.locator('#semantic-status').textContent(), /上一个地址已经建立的索引还在/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('The address changed'));
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-endpoint').blur();
+    await page.waitForTimeout(400);
+    const back = await page.locator('#semantic-status').textContent();
+    if (!back.includes('Index finished')) throw new Error('back ' + back);
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    await page.locator('#local-preset-select').selectOption('builtin-ollama-qwen');
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('previous address or model'));
+    assert.match(await page.locator('#toast').textContent(), /is not used for the fields now/);
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#embedding-model').fill('guide-embed');
+    const presetStatus = await page.locator('#semantic-status').textContent();
+    assert.match(presetStatus, /This address has no index|The address changed|Search by meaning has not started/);
+    assert.match(await page.locator('#toast').textContent(), /index already built|previous address or model/);
+    const afterPreset = await page.evaluate(() => window.testRequests.length);
+    assert.equal(afterPreset, built);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-endpoint').blur();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Index finished'));
+    dialogs.length = 0;
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#clear-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Only the local index'));
+    assert.match(dialogs.at(-1) || '', /Delete only the local index/);
+    assert.match(dialogs.at(-1) || '', /another address or model stays/);
+    const deleted = await page.locator('#semantic-status').textContent();
+    assert.match(deleted, /another address or model stays/);
+    assert.match(deleted, /needs a new index for this one/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('只删了当前这一份'));
+    assert.match(await page.locator('#semantic-status').textContent(), /别的地址或模型的索引还在/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Only the local index'));
+    await page.locator('#engine-ddg').check();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Search engines only change'));
+    assert.match(await page.locator('#semantic-status').textContent(), /not search by meaning/);
+    assert.match(await page.locator('#semantic-status').textContent(), /do not use or delete an index/);
+    assert.match(await page.locator('[data-i18n="searchSettingText"]').textContent(), /not search by meaning/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('搜索引擎只管搜索页提醒'));
+    assert.match(await page.locator('#semantic-status').textContent(), /不是按意思找/);
+    assert.match(await page.locator('[data-i18n="searchSettingText"]').textContent(), /不是按意思找/);
+    const ops = await page.evaluate(() => ({
+      requests: window.testRequests.filter(item => !String(item.url).includes('ai.example') && !String(item.url).includes('other.example')).length,
+      bookmarks: window.testTree[0].children[0].children[0].children.length,
+    }));
+    assert.equal(ops.requests, 0);
+    assert.equal(ops.bookmarks, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
   }
 });
 
@@ -3613,7 +3726,7 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     pageA.once('dialog', dialog => dialog.accept());
     await pageA.locator('#clear-index').click();
     try {
-      await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('已删除'));
+      await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('只删了当前这一份'));
     } catch (error) {
       throw new Error(`clear A:${await pageA.locator('#semantic-status').textContent()}\ntoast:${await pageA.locator('#toast').textContent()}`);
     }
@@ -3708,7 +3821,7 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     await pageA.locator('#ai-key').fill('fake-key');
     pageA.once('dialog', dialog => dialog.accept());
     await pageA.locator('#clear-index').click();
-    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('已删除'));
+    await pageA.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('只删了当前这一份'));
     await pageB.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('另一页删掉了'));
     assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着建立/);
     assert.equal((await pageB.locator('#semantic-status').textContent()).includes('实际保存'), false);
