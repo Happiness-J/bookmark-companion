@@ -134,6 +134,8 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.permissionBlockedDuplicates.includes('没有删除'), true);
   assert.equal(strings.en.permissionBlockedHealth.includes('no addresses are opened'), true);
   assert.equal(strings.en.permissionBlockedInbox.includes('none are listed'), true);
+  assert.equal(strings.en.permissionBlockedInbox.includes('not counted here until you allow access again'), true);
+  assert.equal(strings.zh.permissionBlockedInbox.includes('再次允许后才在这里重数'), true);
   assert.equal(strings.en.permissionBlockedInbox.includes('stays on this device'), true);
   assert.equal(strings.zh.permissionBlockedInbox.includes('没有移动'), true);
   assert.equal(strings.zh.permissionBlockedInbox.includes('还留在这台电脑上'), true);
@@ -141,6 +143,8 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.permissionBlockedSettings.includes('bookmark export'), true);
   assert.equal(strings.en.permissionBlockedSettings.includes('added-since-access'), true);
   assert.equal(strings.en.permissionBlockedSettings.includes('Extension data can still be exported'), true);
+  assert.equal(strings.en.permissionBlockedSettings.includes('review inbox is not sent'), true);
+  assert.equal(strings.zh.permissionBlockedSettings.includes('待处理也不会发送'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('书签导出'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('授权后新添加'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('插件数据仍可以导出'), true);
@@ -183,9 +187,9 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /library-semantic[\s\S]{0,500}permissionBlockedLibrary/);
   assert.match(app, /empty\(empties, t\('permissionBlockedOrganize'\)\)/);
   assert.match(strings.en.accessDeniedKept, /Language, sort and added-since-access/);
-  assert.match(strings.en.accessDeniedKept, /cannot count them until you allow access/);
+  assert.match(strings.en.accessDeniedKept, /cannot count new bookmarks until you allow access again/);
   assert.match(strings.zh.accessDeniedKept, /语言、排序和授权后新添加/);
-  assert.match(strings.zh.accessDeniedKept, /数不出新增了多少条/);
+  assert.match(strings.zh.accessDeniedKept, /数不出新书签/);
   assert.match(strings.en.accessDeniedPages, /still off/);
   assert.match(strings.zh.accessDeniedPages, /仍是关的/);
   assert.match(app, /accessDeniedKept/);

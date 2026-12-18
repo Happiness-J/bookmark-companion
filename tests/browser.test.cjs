@@ -1026,6 +1026,7 @@ test('duplicates explain why they match and activity says if undo is possible', 
     await page.locator('[data-view="inbox"]').click();
     assert.match(await page.locator('#inbox-list').textContent(), /stays on this device/);
     assert.match(await page.locator('#inbox-count').textContent(), /1 saved suggestion/);
+    assert.match(await page.locator('#inbox-count').textContent(), /not counted until then/);
     assert.doesNotMatch(await page.locator('#inbox-list').textContent(), /Nothing needs review/);
     await page.locator('[data-view="activity"]').click();
     assert.match(await page.locator('#activity-list').textContent(), /1 activity record/);
@@ -10778,6 +10779,122 @@ test('new bookmarks enter analysis, accepting a suggestion recounts review, and 
     assert.match(await page.locator('#inbox-count').textContent(), /刚接受 1 条目录建议/);
     assert.match(await page.locator('#inbox-count').textContent(), /还是这个筛选/);
     assert.match(await page.locator('#inbox-count').textContent(), /仍算新的/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('denied access hides review and analysis, then allow restores the new count', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const added = Date.now();
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'home', title: 'Home page', url: 'https://cross.example/home', parentId: 'shelf', index: 0, dateAdded: added - 8000 },
+      ] },
+      { id: 'loose', title: 'Loose', parentId: '1', children: [
+        { id: 'fresh', title: 'Fresh page', url: 'https://cross.example/fresh', parentId: 'loose', index: 0, dateAdded: added + 5000 },
+        { id: 'older', title: 'Older page', url: 'https://cross.example/older', parentId: 'loose', index: 1, dateAdded: added + 2000 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    await context.addInitScript(() => {
+      window.testData.newBookmarksSince = Date.now() - 1000;
+      window.testData.emptyFolderActions = { 'bookmark:fresh': { action: 'skipped', at: 1 } };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Fresh page', { exact: true }).waitFor();
+    assert.match(await page.locator('#inbox-count').textContent(), /3 items to review/);
+    assert.match(await page.locator('#summary').textContent(), /Added since access/);
+    const baseline = await page.evaluate(() => window.testData.newBookmarksSince);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#revoke-bookmarks').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved or deleted'));
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    const deniedToast = await page.locator('#toast').textContent();
+    assert.match(deniedToast, /Review inbox and analysis cannot count new bookmarks/);
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince), baseline);
+    await page.locator('[data-view="inbox"]').click();
+    const deniedInbox = await page.locator('#inbox-count').textContent();
+    assert.match(deniedInbox, /1 saved suggestion/);
+    assert.match(deniedInbox, /cannot list items or count the new bookmarks|new-bookmark count stays/);
+    assert.match(deniedInbox, /Analysis does not start/);
+    assert.match(deniedInbox, /recount new bookmarks from the earlier start/);
+    assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Fresh page|Older page|Home page/);
+    assert.equal(await page.locator('#summary').textContent(), '');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('cross-model');
+    await page.locator('#ai-key').fill('fake-key');
+    const requestsBefore = await page.evaluate(() => window.testRequests.length);
+    await page.locator('#start-analysis').click();
+    const blocked = `${await page.locator('#ai-status').textContent()} ${await page.locator('#analysis-progress').textContent()} ${await page.locator('#toast').textContent()}`;
+    assert.match(blocked, /Analysis does not start/);
+    assert.match(blocked, /review inbox is not sent/);
+    assert.match(blocked, /new-bookmark count comes back/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), requestsBefore);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="inbox"]').click();
+    const zhInbox = await page.locator('#inbox-count').textContent();
+    assert.match(zhInbox, /还留着 1 条建议/);
+    assert.match(zhInbox, /数不出其中的新书签|要等再次允许/);
+    assert.match(zhInbox, /分析不会开始/);
+    assert.match(zhInbox, /上次记下的起点重数新书签/);
+    assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Fresh page|Older page|Home page/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#start-analysis').click();
+    const zhBlocked = `${await page.locator('#ai-status').textContent()} ${await page.locator('#analysis-progress').textContent()}`;
+    assert.match(zhBlocked, /分析不会开始/);
+    assert.match(zhBlocked, /待处理也不会发送/);
+    assert.match(zhBlocked, /再次允许后才重数/);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('上次记下的起点还在'));
+    assert.match(await page.locator('#toast').textContent(), /待处理和分析重新按那个起点数新书签/);
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince), baseline);
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Fresh page', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('Older page', { exact: true }).waitFor();
+    assert.match(await page.locator('#inbox-count').textContent(), /条待处理/);
+    assert.match(await page.locator('#summary').textContent(), /授权后新添加/);
+    const recent = await page.locator('#summary .stat').filter({ hasText: '授权后新添加' }).locator('.stat-number').textContent();
+    assert.equal(recent, '2');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
+    assert.match(await page.locator('#inbox-count').textContent(), /3 items to review/);
+    const recentEn = await page.locator('#summary .stat').filter({ hasText: 'Added since access' }).locator('.stat-number').textContent();
+    assert.equal(recentEn, '2');
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
