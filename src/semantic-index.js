@@ -99,9 +99,10 @@ export function semanticProgressLine(state = {}, language = 'en') {
       : `Indexing stopped here. ${counts} What is already saved can still be searched. Closing the page does not continue it. Choose “Build or resume index” to go on. Bookmarks were not changed.`;
   }
   if (state.status === 'failed') {
+    const reason = failure || (zh ? '可以再点「建立或继续索引」。' : 'Choose “Build or resume index” to continue.');
     return zh
-      ? `索引没有建完。${counts}${failure || '可以再点「建立或继续索引」。'}已经写入的还能搜。书签没有改动。`
-      : `The index did not finish. ${counts} ${failure || 'Choose “Build or resume index” to continue.'} What is already saved can still be searched. Bookmarks were not changed.`;
+      ? `索引没有建完。${reason}进度仍是：${counts}已经写入的还能搜。书签没有改动。`
+      : `The index did not finish. ${reason} Progress stays: ${counts} What is already saved can still be searched. Bookmarks were not changed.`;
   }
   return zh
     ? `正在建立索引。${counts}${failure}书签没有改动。`
@@ -376,7 +377,7 @@ export async function runSemanticIndex(options = {}) {
       await storage(() => store.commit(namespace, { state: copy(next), dimension: newDimension, records: copy(records) }));
       state = next;
       dimension = newDimension;
-      if (status !== 'failed') await notify(onProgress, state);
+      await notify(onProgress, state);
     }
     await save('running');
     while (state.cursor < items.length) {

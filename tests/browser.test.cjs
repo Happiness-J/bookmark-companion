@@ -5467,6 +5467,168 @@ test('provider errors say the same next step for analysis and search by meaning'
   }
 });
 
+test('a failed analysis keeps finished work and a failed index keeps its progress', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const filePath = resolve(root, `.${decodeURIComponent(pathname)}`);
+    if (!filePath.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(filePath)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(filePath));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const children = [];
+  for (let i = 0; i < 21; i += 1) {
+    children.push({ id: `p${i}`, title: i === 20 ? 'Last page' : `Kept page ${i}`, url: `https://pair.example/p${i}`, parentId: '1' });
+  }
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Shelf', parentId:'0', children }, { id:'2', title:'Drawer', parentId:'0', children: [] }] }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.failAfterChat = 1;
+      window.failNextEmbed = false;
+      window.chatBodies = [];
+      window.embedBodies = [];
+      const realFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        const target = String(url);
+        if (target.includes('/v1/chat/completions')) {
+          window.chatBodies.push(options?.body || '');
+          if (window.chatBodies.length > window.failAfterChat) {
+            return new Response('no', { status: 500 });
+          }
+          const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+          const content = JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'mock summary', tags: ['sample'], suggestedFolderId: null })));
+          return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (target.includes('/v1/embeddings')) {
+          window.embedBodies.push(options?.body || '');
+          if (window.failNextEmbed) {
+            window.failNextEmbed = false;
+            return new Response('no', { status: 500 });
+          }
+          const input = JSON.parse(options.body).input;
+          return new Response(JSON.stringify({ data: input.map((_, index) => ({ index, embedding: [1, 0] })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return realFetch(url, options);
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('pair-model');
+    await page.locator('#ai-key').fill('pair-key');
+    await page.locator('#embedding-model').fill('pair-embed');
+    await page.evaluate(() => document.querySelector('#start-analysis').click());
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#analysis-failures')?.innerText || '';
+      const progress = document.querySelector('#analysis-progress')?.innerText || '';
+      return text.includes('returned an error') || progress.includes('Not finished') || (document.querySelector('#toast')?.textContent || '').length > 0;
+    }, null, { timeout: 15000 });
+    const probe = await page.evaluate(() => ({
+      progress: document.querySelector('#analysis-progress')?.innerText || '',
+      failures: document.querySelector('#analysis-failures')?.innerText || '',
+      toast: document.querySelector('#toast')?.textContent || '',
+      chats: window.chatBodies.length,
+      job: window.testData.analysisJob ? { complete: window.testData.analysisJob.complete, failed: window.testData.analysisJob.failed, pending: window.testData.analysisJob.pending } : null,
+    }));
+    if (!probe.failures.includes('returned an error')) throw new Error('analysis probe ' + JSON.stringify(probe));
+    const firstFailure = await page.locator('#analysis-failures').innerText();
+    if (!/Done 1/.test(await page.locator('#analysis-progress').innerText())) throw new Error('progress ' + await page.locator('#analysis-progress').innerText());
+    assert.match(firstFailure, /Batch 2/);
+    assert.match(firstFailure, /returned an error/);
+    assert.match(firstFailure, /Finished results stay/);
+    assert.match(firstFailure, /only a batch that did not finish/);
+    assert.match(firstFailure, /Kept page 0/);
+    const sentBeforeRetry = await page.evaluate(() => window.chatBodies.length);
+    const firstIds = await page.evaluate(() => window.chatBodies.map(body => {
+      const input = JSON.parse(JSON.parse(body).messages[1].content);
+      return input.bookmarks.map(item => item.id).join(',');
+    }));
+    await page.evaluate(() => { window.failAfterChat = 99; });
+    await page.locator('#retry-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.innerText || '').includes('Done 2'));
+    const sentAfterRetry = await page.evaluate(() => window.chatBodies.map(body => {
+      const input = JSON.parse(JSON.parse(body).messages[1].content);
+      return input.bookmarks.map(item => item.id);
+    }));
+    if (sentAfterRetry.length !== sentBeforeRetry + 1) {
+      throw new Error('retry bodies ' + JSON.stringify({ before: sentBeforeRetry, after: sentAfterRetry.map(ids => ids.join(',')) }));
+    }
+    const retried = sentAfterRetry[sentAfterRetry.length - 1];
+    assert.deepEqual(retried, ['p0']);
+    assert.equal(sentAfterRetry.slice(0, -1).filter(ids => ids.join(',') === 'p0').length, 1);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.innerText || '').includes('已完成 2'));
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-semantic').click();
+    await page.locator('#build-index').waitFor();
+    await page.evaluate(() => { window.failNextEmbed = true; });
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => {
+      const line = document.querySelector('#semantic-status')?.textContent || '';
+      return line.includes('returned an error') || line.includes('not allowed') || line.includes('could not be opened') || line.includes('cancelled');
+    }, null, { timeout: 8000 }).catch(async () => {});
+    const indexProbe = await page.locator('#semantic-status').textContent();
+    if (!indexProbe.includes('returned an error')) throw new Error('index probe ' + indexProbe);
+    const indexLine = await page.locator('#semantic-status').textContent();
+    assert.match(indexLine, /returned an error/);
+    assert.match(indexLine, /this batch was not saved/i);
+    assert.match(indexLine, /Progress stays/);
+    assert.match(indexLine, /Looked at/);
+    assert.ok(indexLine.indexOf('returned an error') < indexLine.indexOf('Looked at'));
+    const embedBefore = await page.evaluate(() => window.embedBodies.length);
+    await page.evaluate(() => { window.failNextEmbed = false; });
+    const dialogs = [];
+    page.removeAllListeners('dialog');
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
+    await page.locator('#build-index').click();
+    await page.waitForTimeout(1500);
+    const afterClick = await page.locator('#semantic-status').textContent();
+    if (!afterClick.includes('Index finished')) {
+      throw new Error('resume dialogs ' + JSON.stringify({ dialogs, line: afterClick, embeds: await page.evaluate(() => window.embedBodies.length) }));
+    }
+    const embedAfter = await page.evaluate(() => window.embedBodies.length);
+    assert.equal(embedAfter, embedBefore + 1);
+    await page.locator('#semantic-query').fill('kept');
+    await page.evaluate(() => { window.failNextEmbed = true; });
+    const searchDialogs = [];
+    page.removeAllListeners('dialog');
+    page.on('dialog', dialog => { searchDialogs.push(dialog.message()); return dialog.accept(); });
+    await page.locator('#semantic-search').click();
+    await page.waitForTimeout(1200);
+    const searchNow = await page.locator('#semantic-status').textContent();
+    if (!searchNow.includes('returned an error')) throw new Error('search dialogs ' + JSON.stringify({ searchDialogs, line: searchNow, embeds: await page.evaluate(() => window.embedBodies.length) }));
+    const searchLine = await page.locator('#semantic-status').textContent();
+    assert.match(searchLine, /Check the address, model and key, then try again/);
+    assert.match(searchLine, /index is still there/);
+    assert.match(searchLine, /Index finished/);
+    await page.locator('#language-toggle').click();
+    await page.waitForTimeout(400);
+    const zhLine = await page.locator('#semantic-status').textContent();
+    if (!zhLine.includes('返回了错误') || !zhLine.includes('索引建完')) throw new Error('zh line ' + zhLine);
+    assert.equal((await page.locator('#semantic-status').textContent()).includes('pair-key'), false);
+    assert.equal(await page.evaluate(() => window.chatBodies.some(body => body.includes('pair-key')) || window.embedBodies.some(body => body.includes('pair-key'))), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('large counts name what is listed, checked, selected and kept', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');

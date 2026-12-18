@@ -490,7 +490,7 @@ async function translate() {
   repaintSemanticHits();
   const semanticNode = $('#semantic-status');
   if (semanticNode?.dataset.peer === '1' && !semanticActive) rewritePeerWork();
-  else if (semanticNode?.dataset.detail && !semanticActive && $('#semantic-query')?.dataset.carried !== '1') {
+  else if (semanticNode?.dataset.detail && !semanticActive) {
     try {
       const rewritten = semanticStatusFromDetail(JSON.parse(semanticNode.dataset.detail));
       if (rewritten) semanticNode.textContent = rewritten;
@@ -1113,17 +1113,21 @@ function analysisFailureReason(code) {
     ? providerFailureCopy(code, language) : null;
   if (shared) {
     const [what, next] = shared;
-    const kept = zh ? '这一批没有保存，书签没有移动。' : 'This batch was not saved and no bookmark was moved.';
+    const kept = zh ? '这一批没有保存，已完成的结果还在，书签没有移动。' : 'This batch was not saved. Finished results stay and no bookmark was moved.';
+    const retryOnly = zh ? '重试只重发没完成的批次。' : 'A retry sends only a batch that did not finish.';
     const step = zh
-      ? (code === 'rate-limit' ? '等一会儿再点「重试失败项」。' : next.replace('再试一次。', '点「重试失败项」。').replace('再试。', '点「重试失败项」。'))
-      : (code === 'timeout' || code === 'invalid-results' ? 'Use “Retry failures”.' : next.replace('try again.', 'use “Retry failures”.').replace('Try again.', 'Use “Retry failures”.'));
+      ? (code === 'rate-limit' ? `等一会儿再点「重试失败项」。${retryOnly}` : `${next.replace('再试一次。', '点「重试失败项」。').replace('再试。', '点「重试失败项」。')}${retryOnly}`)
+      : (code === 'timeout' || code === 'invalid-results'
+        ? `Use “Retry failures”. ${retryOnly}`
+        : `${next.replace('try again.', 'use “Retry failures”.').replace('Try again.', 'Use “Retry failures”.')} ${retryOnly}`);
     return zh ? `${what}${kept}${step}` : `${what} ${kept} ${step}`;
   }
-  if (code === 'cancelled') return zh ? '你停了这一批。已完成的还在。书签没有移动。可以点「继续任务」。' : 'You stopped this batch. Finished results stay. No bookmark was moved. Use “Resume”.';
-  if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在。书签没有移动。可以点「重试失败项」。' : 'This batch was interrupted. Finished results stay. No bookmark was moved. Use “Retry failures”.';
-  if (code === 'results-save-failed') return zh ? '结果没能保存。书签没有移动。可以点「重试失败项」。' : 'The result could not be saved. No bookmark was moved. Use “Retry failures”.';
-  return zh ? '这一批没有完成。书签没有移动。可以点「重试失败项」。' : 'This batch did not finish. No bookmark was moved. Use “Retry failures”.';
+  if (code === 'cancelled') return zh ? '你停了这一批。已完成的还在。书签没有移动。可以点「继续任务」。继续不会重发已完成的批次。' : 'You stopped this batch. Finished results stay. No bookmark was moved. Use “Resume”. Resume does not send a finished batch again.';
+  if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在。书签没有移动。可以点「重试失败项」。重试只重发没完成的批次。' : 'This batch was interrupted. Finished results stay. No bookmark was moved. Use “Retry failures”. A retry sends only a batch that did not finish.';
+  if (code === 'results-save-failed') return zh ? '结果没能保存。已完成的还在。书签没有移动。可以点「重试失败项」。重试只重发没完成的批次。' : 'The result could not be saved. Finished results stay. No bookmark was moved. Use “Retry failures”. A retry sends only a batch that did not finish.';
+  return zh ? '这一批没有完成。已完成的还在。书签没有移动。可以点「重试失败项」。重试只重发没完成的批次。' : 'This batch did not finish. Finished results stay. No bookmark was moved. Use “Retry failures”. A retry sends only a batch that did not finish.';
 }
+
 function classifyAnalysisError(error) {
   const code = classifyProviderError(error);
   if (code === 'bad-address' || code === 'bad-model' || code === 'missing-key') return 'process-failed';
@@ -3518,6 +3522,15 @@ function clearedIndexLine(accessStill) {
 function semanticStatusFromDetail(detail) {
   if (!detail || typeof detail !== 'object') return '';
   if (detail.kind === 'cleared') return clearedIndexLine(detail.accessStill === true);
+  if (detail.kind === 'search-failure') {
+    const [what, next] = providerFailureCopy(detail.code || 'http-error', language);
+    const kept = language === 'zh' ? '所以这次没有列出结果。书签没有改动，索引也还在。' : 'Nothing is listed. Bookmarks were not changed and the index is still there.';
+    const reason = detail.stopped
+      ? (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有改动，索引也还在。' : 'This search stopped here, so nothing is listed. Bookmarks were not changed and the index is still there.')
+      : (language === 'zh' ? `${what}${kept}${next}` : `${what} ${kept} ${next}`);
+    const progress = `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`;
+    return `${reason} ${progress}`;
+  }
   if (detail.kind === 'index') {
     return `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`;
   }
@@ -3622,8 +3635,8 @@ async function semanticAction(build) {
     if (build) {
       let restart = false;
       const progress = async state => {
-      if (state.status === 'running' || state.status === 'completed') semanticProgressText(state);
-      if (state.status !== 'running' && state.status !== 'completed') return;
+      if (state.status === 'running' || state.status === 'completed' || state.status === 'failed' || state.status === 'paused') semanticProgressText(state);
+      if (state.status !== 'running' && state.status !== 'completed' && state.status !== 'failed' && state.status !== 'paused') return;
       await chrome.storage.local.set({ semanticProgress: { status: state.status, cursor: state.cursor, total: state.total, indexed: state.indexed, skipped: state.skipped, batchIndexed: state.batchIndexed, batchSkipped: state.batchSkipped, failure: state.failure || '', at: Date.now() } }).catch(()=>{});
     };
       const options = {store,baseUrl,model,apiKey,bookmarks:indexItems,confirmed:true,checkBatch,embedBatch:embedTexts,withLock:withSemanticIndexLock,signal:semanticController.signal,onProgress:progress};
@@ -3706,9 +3719,19 @@ async function semanticAction(build) {
     } else if (!build && (badVectors || embedFailed || failed)) {
       const [what, next] = providerFailureCopy(badVectors ? 'invalid-results' : classifyProviderError(error), language);
       const kept = language === 'zh' ? '所以这次没有列出结果。书签没有改动，索引也还在。' : 'Nothing is listed. Bookmarks were not changed and the index is still there.';
-      showSemanticStatus(badVectors || embedFailed
+      const searchFailure = badVectors || embedFailed
         ? (language === 'zh' ? `${what}${kept}${next}` : `${what} ${kept} ${next}`)
-        : (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有改动，索引也还在。' : 'This search stopped here, so nothing is listed. Bookmarks were not changed and the index is still there.'));
+        : (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有改动，索引也还在。' : 'This search stopped here, so nothing is listed. Bookmarks were not changed and the index is still there.');
+      const savedProgress = await stoppedIndexLine(store, baseUrl, model);
+      const savedIndex = store ? await getSemanticIndexState({ store, baseUrl, model }).catch(() => null) : null;
+      showSemanticStatus(savedProgress ? `${searchFailure} ${savedProgress}` : searchFailure, savedIndex?.state ? {
+        kind: 'search-failure',
+        code: badVectors ? 'invalid-results' : classifyProviderError(error),
+        stopped: !(badVectors || embedFailed),
+        state: savedIndex.state,
+        stored: savedIndex.records,
+        dimension: savedIndex.dimension,
+      } : null);
     } else if (error?.code === 'STORAGE_CORRUPT') {
       showSemanticStatus(language === 'zh'
         ? '这个模型的索引读不全，所以这次没有写入，也没有发送。这里不拿它搜索。书签没有改动。可以删掉这个索引再重建。'

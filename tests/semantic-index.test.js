@@ -126,8 +126,14 @@ test('progress copy counts bookmarks walked, newly saved and already saved', () 
   assert.doesNotMatch(oldPause, /This batch/);
   const failed = semanticProgressLine({ status: 'failed', cursor: 32, total: 70, indexed: 32, skipped: 0, failure: 'INVALID_VECTORS' }, 'zh');
   assert.match(failed, /返回的向量没法用/);
+  assert.match(failed, /看过 32 \/ 70/);
+  assert.ok(failed.indexOf('返回的向量没法用') < failed.indexOf('看过 32'));
+  assert.match(failed, /进度仍是/);
   assert.match(failed, /这一批没有写入/);
   const embed = semanticProgressLine({ status: 'failed', cursor: 0, total: 4, indexed: 0, skipped: 0, failure: 'EMBED_FAILED' }, 'en');
+  assert.match(embed, /Progress stays/);
+  assert.ok(embed.toLowerCase().indexOf('index request failed') < embed.indexOf('Looked at'));
+
   assert.match(embed, /index request failed/);
   assert.match(embed, /this batch was not saved/i);
   const rejected = semanticProgressLine({ status: 'failed', cursor: 0, total: 2, indexed: 0, skipped: 0, failure: 'EMBED_UNAUTHORIZED' }, 'zh');
