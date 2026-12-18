@@ -10502,3 +10502,118 @@ test('search results mark a protected bookmark, count it, and leave it when the 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('export leaves duplicate groups, lists repeated addresses, and import counts them again', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+        { id: 'one', title: 'Twin page', url: 'https://pair.example/twin', parentId: 'shelf', index: 0, dateAdded: 3 },
+        { id: 'two', title: 'Twin page again', url: 'https://pair.example/twin', parentId: 'shelf', index: 1, dateAdded: 2 },
+        { id: 'near', title: 'Near page', url: 'https://pair.example/twin?utm_source=guide', parentId: 'shelf', index: 2, dateAdded: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testDownloads = []; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { one: { note: 'Keep this note', tags: ['guide'] } };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.textContent || '').includes('Showing 2 of 2 groups'));
+    const before = await page.locator('#duplicates-list').innerText();
+    assert.match(before, /Exact duplicate/);
+    assert.match(before, /Possible duplicate/);
+    const group = page.locator('.duplicate-group').first();
+    await group.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await group.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await page.locator('[data-view="settings"]').click();
+    const card = await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText();
+    assert.match(card, /repeated address is written once for each bookmark/);
+    assert.match(card, /does not change duplicate groups/);
+    assert.match(card, /which duplicate you chose to keep/);
+    const htmlFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal(html.split('https://pair.example/twin').length - 1, 3);
+    assert.equal(html.includes('Keep this note'), false);
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('did not change duplicate groups'));
+    const status = await page.locator('#duplicate-export-status').innerText();
+    assert.match(status, /still has 2 groups/);
+    assert.match(status, /once for each bookmark/);
+    assert.match(status, /does not include which one you chose to keep/);
+    assert.match(status, /counts the added bookmarks in duplicate groups/);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not change duplicate groups'));
+    assert.match(await page.locator('#toast').innerText(), /repeated address is written once/);
+    await page.locator('[data-view="duplicates"]').click();
+    const afterExport = await page.locator('#duplicates-list').innerText();
+    assert.match(afterExport, /Showing 2 of 2 groups/);
+    assert.match(afterExport, /Twin page again/);
+    assert.match(afterExport, /Near page/);
+    const ops = await page.evaluate(() => window.testBookmarkOps || { move: 0, remove: 0, update: 0, create: 0 });
+    assert.deepEqual(ops, { move: 0, remove: 0, update: 0, create: 0 });
+    await page.locator('[data-view="settings"]').click();
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    assert.equal(payload.metadata.one.note, 'Keep this note');
+    assert.equal(JSON.stringify(payload).includes('duplicateKeep'), false);
+    assert.equal(JSON.stringify(payload).includes('Twin page'), false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not change duplicate groups'));
+    assert.match(await page.locator('#toast').innerText(), /which duplicate you chose to keep/);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children[0];
+      shelf.children.push({ id: 'added', title: 'Twin page imported', url: 'https://pair.example/twin', parentId: 'shelf', index: 3, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('#duplicate-import-notice').waitFor();
+    const notice = await page.locator('#duplicate-import-notice').innerText();
+    assert.match(notice, /Duplicate groups here: 2/);
+    assert.match(notice, /added just now/);
+    const recounted = await page.locator('#duplicates-list').innerText();
+    assert.match(recounted, /Showing 2 of 2 groups/);
+    assert.match(recounted, /Twin page imported/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('导出没有改变重复组'));
+    const chinese = await page.locator('#duplicate-export-status').innerText();
+    assert.match(chinese, /这个范围仍是 2/);
+    assert.match(chinese, /按每条书签各写一次/);
+    assert.match(chinese, /不含留下哪一条/);
+    assert.match(chinese, /再导入这个 HTML/);
+    assert.match(await page.locator('#duplicate-import-notice').innerText(), /重复组现在是 2 组/);
+    await page.locator('[data-view="settings"]').click();
+    assert.match(await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText(), /导出后重复组不变/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

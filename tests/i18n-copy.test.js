@@ -572,6 +572,17 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /读不回来/ : /cannot be read back/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /书签 HTML 里有标题、网址、目录和日期，没有笔记、摘要和标签/ : /bookmark HTML file has titles, addresses, folders and dates, not notes, summaries or tags/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /插件数据文件里有这些笔记、摘要和标签/ : /extension data file has those notes, summaries and tags/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /不含留下哪一条/ : /not which duplicate you chose to keep/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /导出后重复组不变/ : /does not change duplicate groups/);
+    assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
+    assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /再导入这个文件后/ : /Importing the file again/);
+    assert.match(shown(language, 'metaExport'), language === 'zh' ? /不含留下哪一条、勾了哪些组/ : /which duplicate you chose to keep, or which groups you selected/);
+    assert.match(shown(language, 'dataText'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
+    assert.match(shown(language, 'dataText'), language === 'zh' ? /不含留下哪一条、勾了哪些组/ : /which duplicate you chose to keep/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{count\}/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /导出没有改变重复组/ : /did not change duplicate groups/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入这个 HTML/ : /Importing that HTML file again/);
     const data = shown(language, 'dataText');
     assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
     assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);
