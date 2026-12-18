@@ -603,6 +603,13 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.zh.healthCountLine, '已列出 {shown} / 这个筛选 {total} 条');
   assert.equal(strings.en.inboxListed, '{count} to review · {listed} listed');
   assert.equal(strings.zh.inboxListed, '{count} 条待处理 · 已列出 {listed}');
+  assert.match(strings.en.confirmHealth, /Added since access does not narrow this check/);
+  assert.match(strings.en.confirmHealth, /still follows the bookmark in Review inbox/);
+  assert.match(strings.zh.confirmHealth, /不会缩小这次检查/);
+  assert.match(strings.zh.confirmHealth, /还跟着这条出现在待处理里/);
+  assert.match(app, /function healthInboxFacts/);
+  assert.match(app, /moved-link-result/);
+  assert.match(app, /还是移动前的那一份/);
   assert.match(strings.en.inboxEmpty, /folder you are looking at/);
   assert.match(strings.en.inboxEmpty, /no longer added since access/);
   assert.equal(strings.en.inboxEmpty.includes('recently added'), false);

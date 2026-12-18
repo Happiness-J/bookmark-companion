@@ -5535,7 +5535,7 @@ test('a failed analysis keeps finished work and a failed index keeps its progres
     await page.waitForFunction(() => {
       const text = document.querySelector('#analysis-failures')?.innerText || '';
       const progress = document.querySelector('#analysis-progress')?.innerText || '';
-      return text.includes('returned an error') || progress.includes('Not finished') || (document.querySelector('#toast')?.textContent || '').length > 0;
+      return text.includes('returned an error') || progress.includes('Not finished');
     }, null, { timeout: 15000 });
     const probe = await page.evaluate(() => ({
       progress: document.querySelector('#analysis-progress')?.innerText || '',
@@ -9637,6 +9637,111 @@ test('an import into a protected same-named folder keeps the old rule and does n
     await page.locator('#search-input').fill('Shelf');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Same folder name, side by side'));
     assert.match(await page.locator('#library-list').innerText(), /This row is “Bookmarks bar \/ Shelf”/);
+    assert.equal(requests.filter(url => !url.includes('127.0.0.1')).length, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+test('link check names the new bookmarks it opens, and a moved result follows back after undo', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'home', title: 'Home page', url: 'https://pair.example/home', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'home-two', title: 'Home again', url: 'https://pair.example/again', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'drawer', index: 0, dateAdded: Date.now() },
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'drawer', index: 1, dateAdded: 10 },
+        { id: 'quiet', title: 'Quiet page', url: 'https://pair.example/quiet', parentId: 'drawer', index: 2, dateAdded: 8 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.testData.newBookmarksSince = 1000;
+      window.testData.checks = { gone: { status: 'unreachable', reason: 'timeout', checkedAt: 4 } };
+      window.testData.metadata = { gone: { suggestedFolderId: 'shelf' } };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#refresh-button').click();
+    await page.locator('#new-only').check();
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Fresh page' }).waitFor();
+    const fresh = await page.locator('#inbox-list .bookmark-row', { hasText: 'Fresh page' }).innerText();
+    assert.match(fresh, /New/);
+    assert.doesNotMatch(fresh, /Did not open/);
+    const gone = await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(gone, /Did not open/);
+    assert.match(gone, /folder suggestion, which is still here/);
+    assert.equal((await page.locator('#inbox-list').innerText()).includes('Quiet page'), false);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const confirm = await page.locator('#health-confirm').innerText();
+    assert.match(confirm, /Review inbox has 1 new bookmark/);
+    assert.match(confirm, /This scope opens 1 new bookmark/);
+    assert.match(confirm, /3 older bookmarks/);
+    assert.match(confirm, /Added since access filters the library only/);
+    assert.match(confirm, /does not narrow this check/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#check-links').click();
+    const narrowed = await page.locator('#health-confirm').innerText();
+    assert.match(narrowed, /Check links in “Drawer”/);
+    assert.match(narrowed, /This scope opens 1 new bookmark/);
+    assert.match(narrowed, /1 older bookmark/);
+    assert.match(narrowed, /opened too/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).waitFor();
+    await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-list')?.innerText || '').includes('still follows this bookmark'));
+    const followed = await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(followed, /Did not open/);
+    assert.match(followed, /After the move, the link result “Did not open” still follows this bookmark/);
+    assert.match(followed, /cannot be moved or removed now/);
+    const parent = await page.evaluate(() => {
+      const walk = node => {
+        if (node.title === 'Gone page') return node.parentId;
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+      };
+      return walk(window.testTree[0]);
+    });
+    assert.equal(parent, 'shelf');
+    const stillThere = await page.evaluate(() => window.testData.checks.gone.status);
+    assert.equal(stillThere, 'unreachable');
+    await page.locator('[data-view="inbox"]').click();
+    const stayed = await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).innerText();
+    assert.match(stayed, /Did not open/);
+    assert.match(stayed, /still follows this bookmark/);
     assert.equal(requests.filter(url => !url.includes('127.0.0.1')).length, 0);
     assert.deepEqual(errors, []);
   } finally {
