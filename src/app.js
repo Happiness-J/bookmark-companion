@@ -390,6 +390,17 @@ function syncBookmarkDenial() {
   if (toastNode.dataset.toastKey === 'batchCancelLeft' && args && Number.isInteger(args.left)) {
     args = { left: language === 'zh' ? args.left : englishCount(args.left, 'bookmark') };
   }
+  if (toastNode.dataset.toastKey === 'duplicateRemovalStatus' || toastNode.dataset.toastKey === 'duplicateUndoStatus') {
+    const status = $('#duplicates-list [data-duplicate-status]');
+    let detail = args;
+    if (status?.dataset.detail) {
+      try { detail = JSON.parse(status.dataset.detail); } catch { detail = args; }
+    }
+    const line = detail?.kind === 'undo' ? duplicateUndoStatus(detail) : duplicateRemovalStatus(detail);
+    if (line && toastNode.dataset.toastKey === 'duplicateUndoStatus') return;
+    if (line) toastNode.textContent = line;
+    return;
+  }
   const rewritten = t(toastNode.dataset.toastKey, args || undefined);
   if (rewritten && rewritten !== toastNode.dataset.toastKey) toastNode.textContent = rewritten;
 }
@@ -538,6 +549,7 @@ async function translate() {
     const total = suggestions().length;
     selectionNode.textContent = suggestionSelectionCopy(total, listed);
   }
+  rewriteDuplicateRemovalStatus();
   if (progress && progressHold) {
     progress.dataset.healthHold = '1';
     progress.textContent = rewriteHealthHold(progressHold);
@@ -2475,7 +2487,12 @@ function renderDuplicates() {
     return;
   }
   const groups = findDuplicateGroups(scopedBookmarks);
+  const status = container.querySelector('[data-duplicate-status]');
   container.replaceChildren();
+  if (status) {
+    container.append(status);
+    rewriteDuplicateRemovalStatus();
+  }
   const ordered = [
     ...groups.exact.map(group => ({ type: 'exact', group })),
     ...groups.possible.map(group => ({ type: 'possible', group })),
@@ -3540,6 +3557,79 @@ function rememberDuplicateRemovalNote(detail) {
   if (detail) node.dataset.duplicateRemoval = JSON.stringify(detail);
   else delete node.dataset.duplicateRemoval;
 }
+function duplicateRemovalStatusNode() {
+  const list = $('#duplicates-list');
+  if (!list) return null;
+  let node = list.querySelector('[data-duplicate-status]');
+  if (!node) {
+    node = el('div', 'small duplicate-status');
+    node.dataset.duplicateStatus = '1';
+  }
+  return node;
+}
+function duplicateScopeCounts() {
+  const groups = findDuplicateGroups(scopedBookmarks);
+  return { bookmarks: scopedBookmarks.length, groups: groups.exact.length + groups.possible.length };
+}
+function duplicateUndoStatus(detail) {
+  if (!detail || typeof detail !== 'object') return '';
+  const zh = language === 'zh';
+  const bookmarks = Number.isInteger(detail.bookmarks) ? detail.bookmarks : duplicateScopeCounts().bookmarks;
+  const groups = Number.isInteger(detail.groups) ? detail.groups : duplicateScopeCounts().groups;
+  const restoredNote = detail.note === true;
+  const restoredTags = detail.tags === true;
+  const meta = restoredNote && restoredTags
+    ? (zh ? '笔记和标签回到了这一条上。' : 'The note and tags are back on this one.')
+    : restoredNote
+      ? (zh ? '笔记回到了这一条上。' : 'The note is back on this one.')
+      : restoredTags
+        ? (zh ? '标签回到了这一条上。' : 'The tags are back on this one.')
+        : (zh ? '这一条没有笔记或标签要放回。' : 'This one had no note or tags to put back.');
+  const again = zh
+    ? '再删一次会再问一次，留下的那条还在。'
+    : 'Removing it again asks again. The one you kept stays.';
+  const lead = zh
+    ? `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。`
+    : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.`;
+  return [lead, meta, again].filter(Boolean).join(' ');
+}
+function duplicateRemovalStatus(detail) {
+  if (!detail || typeof detail !== 'object') return '';
+  if (detail.kind === 'undo') return duplicateUndoStatus(detail);
+  const zh = language === 'zh';
+  const count = Number.isInteger(detail.count) ? detail.count : 0;
+  const bookmarks = Number.isInteger(detail.bookmarks) ? detail.bookmarks : duplicateScopeCounts().bookmarks;
+  const groups = Number.isInteger(detail.groups) ? detail.groups : duplicateScopeCounts().groups;
+  const lead = zh
+    ? `已删除 ${count} 条。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。`
+    : `Removed ${count}. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.`;
+  const lines = (Array.isArray(detail.groupNotes) ? detail.groupNotes : []).flatMap(item => duplicateRemovalLinesFromCounts(item.kept, item.removed));
+  const again = zh
+    ? '撤销后会按这个范围再数一次。再删仍要先确认。'
+    : 'Undo counts this scope again. Removing them again asks first.';
+  return [lead, ...lines, again].filter(Boolean).join(' ');
+}
+function showDuplicateRemovalStatus(detail) {
+  const node = duplicateRemovalStatusNode();
+  if (!node) return;
+  node.dataset.detail = JSON.stringify(detail);
+  node.textContent = duplicateRemovalStatus(detail);
+  const list = $('#duplicates-list');
+  if (list && node.parentElement !== list) list.prepend(node);
+}
+function rewriteDuplicateRemovalStatus() {
+  const node = $('#duplicates-list [data-duplicate-status]');
+  if (!node?.dataset.detail) return;
+  let detail = null;
+  try { detail = JSON.parse(node.dataset.detail); } catch { detail = null; }
+  if (!detail) return;
+  if (detail.kind === 'undo' || detail.kind === 'remove') {
+    const counts = duplicateScopeCounts();
+    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups };
+    node.dataset.detail = JSON.stringify(detail);
+  }
+  node.textContent = duplicateRemovalStatus(detail);
+}
 function duplicateRemovalNote(detail) {
   if (!detail || !Number.isInteger(detail.count)) return '';
   const count = detail.count;
@@ -3678,7 +3768,6 @@ async function removeDuplicateGroups(plans, button) {
         duplicateSelected.delete(item.key);
         recentActivityId = entries[0]?.id || recentActivityId;
       }
-      toast([t('duplicateRemovedToast', { count: removed }), ...removalFollowUp.lines].filter(Boolean).join(' '));
       const node = $('#check-progress');
       const removalDetail = { count: removed, groups: removalFollowUp.groups };
       if (node && !controller) {
@@ -3687,6 +3776,10 @@ async function removeDuplicateGroups(plans, button) {
         node.textContent = duplicateRemovalNote(removalDetail);
       }
       await refresh();
+      const counts = duplicateScopeCounts();
+      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups };
+      showDuplicateRemovalStatus(duplicateDetail);
+      toast([t('duplicateRemovedToast', { count: removed }), duplicateRemovalStatus(duplicateDetail)].filter(Boolean).join(' '), { key: 'duplicateRemovalStatus', args: duplicateDetail });
       await noteIndexAfterChange('remove', removed, '#duplicates-list');
     });
   } catch (error) {
@@ -3768,8 +3861,13 @@ async function undoRemoval(entry, button) {
       const restoredNote = Boolean(noteText(restoredMeta).trim());
       const restoredTags = Array.isArray(restoredMeta.tags) && restoredMeta.tags.some(tag => typeof tag === 'string' && tag.trim());
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
-      toast(restoredKey ? `${t(backToSearch ? 'healthSearchRestored' : 'restored')} ${t(restoredKey)}` : t(backToSearch ? 'healthSearchRestored' : 'restored'), backToSearch ? { key: 'healthSearchRestored' } : {});
       await refresh();
+      const counts = duplicateScopeCounts();
+      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, bookmarks: counts.bookmarks, groups: counts.groups };
+      showDuplicateRemovalStatus(undoDetail);
+      const undoLine = duplicateUndoStatus(undoDetail);
+      const undoLead = backToSearch ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));
+      toast(`${undoLead} ${undoLine}`, { key: 'duplicateUndoStatus', args: { ...undoDetail, search: backToSearch } });
       folderIndex = buildFolderIndex(allBookmarks, allFolders);
       if (view === 'organize' || view === 'inbox') render();
       if (backToSearch) showView('library');

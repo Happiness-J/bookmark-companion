@@ -329,6 +329,12 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.zh.duplicateRestoredMeta, /笔记和标签回到了这条上/);
   assert.match(app, /duplicateRemovalFollowUp/);
   assert.match(app, /duplicateRemovalNote/);
+  assert.match(app, /Duplicate groups were counted again/);
+  assert.match(app, /重复组重算后是/);
+  assert.match(app, /The note and tags are back on this one/);
+  assert.match(app, /笔记和标签回到了这一条上/);
+  assert.match(app, /Removing it again asks again/);
+  assert.match(app, /再删一次会再问一次/);
   assert.match(app, /A later analysis does not replace this summary/);
   assert.match(app, /以后的分析不会盖掉这篇摘要/);
   assert.match(app, /A later analysis does not replace these tags/);

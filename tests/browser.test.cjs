@@ -11040,3 +11040,134 @@ test('batch accept and skip leave protected bookmarks and recount both languages
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('undoing a duplicate removal recounts the group and says where notes and tags went', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'keep', title: 'Kept page', url: 'https://pair.example/item', parentId: 'shelf', index: 0 },
+        { id: 'drop', title: 'Extra page', url: 'https://pair.example/item#copy', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'near', title: 'Near page', url: 'https://pair.example/item?utm_source=mail', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = {
+        keep: { note: 'Kept note', tags: ['kept-tag'] },
+        drop: { note: 'Dropped note', tags: ['dropped-tag'] },
+      };
+      window.testData.language = 'en';
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const before = await page.locator('#duplicates-list').innerText();
+    assert.match(before, /Showing 2 of 2 groups/);
+    const exact = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    await exact.getByRole('button', { name: 'Remove the other 1' }).click();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /Kept page/);
+    assert.match(dialog, /Extra page/);
+    assert.match(dialog, /does not remove that note/);
+    assert.match(dialog, /does not remove those tags/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('Duplicate groups were counted again: 1'));
+    const removed = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(removed, /Removed 1/);
+    assert.match(removed, /This scope now has 2/);
+    assert.match(removed, /note and tags on the one you kept stay with it/);
+    assert.match(removed, /come back only if you restore it/);
+    assert.match(removed, /Undo counts this scope again/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /Showing 1 of 1 group/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.keep.note), 'Kept note');
+    assert.equal(await page.evaluate(() => window.testData.metadata.drop), undefined);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('重复组重算后是 1 组'));
+    const removedZh = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(removedZh, /已删除 1 条/);
+    assert.match(removedZh, /笔记和标签还在这条上/);
+    assert.match(removedZh, /只有恢复那一条才会回来/);
+    assert.match(removedZh, /再删仍要先确认|撤销后会按这个范围再数一次/);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('counted again: 2'));
+    const undone = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(undone, /Undid this removal/);
+    assert.match(undone, /This scope now has 3/);
+    assert.match(undone, /The note and tags are back on this one/);
+    assert.match(undone, /Removing it again asks again/);
+    const afterUndo = await page.locator('#duplicates-list').innerText();
+    assert.match(afterUndo, /Showing 1 of 1 group/);
+    assert.match(afterUndo, /Possible duplicate/);
+    assert.doesNotMatch(afterUndo, /Exact duplicate/);
+    const restored = await page.evaluate(() => {
+      const walk = node => {
+        if (node.url && node.title === 'Extra page') return node.id;
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return '';
+      };
+      const id = walk(window.testTree[0]);
+      return { id, meta: window.testData.metadata[id] };
+    });
+    assert.equal(restored.meta.note, 'Dropped note');
+    assert.deepEqual(restored.meta.tags, ['dropped-tag']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('重复组重算后是 2 组'));
+    assert.match(await page.locator('[data-duplicate-status]').innerText(), /笔记和标签回到了这一条上/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const possible = page.locator('.duplicate-group').filter({ hasText: 'Possible duplicate' });
+    await possible.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await possible.getByRole('button', { name: /Remove the other/ }).click();
+    const possibleDialog = await page.locator('#action-confirm').innerText();
+    assert.match(possibleDialog, /Near page/);
+    assert.match(possibleDialog, /Kept page/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('counted again: 0'));
+    const afterSecond = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(afterSecond, /Removed 2/);
+    assert.match(afterSecond, /This scope now has 1/);
+    assert.match(afterSecond, /note and tags on the one you kept stay with it/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /No duplicates in this view/);
+    assert.equal(await page.evaluate(() => {
+      const walk = node => (node.url ? 1 : 0) + (node.children || []).reduce((sum, child) => sum + walk(child), 0);
+      return walk(window.testTree[0]);
+    }), 1);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
