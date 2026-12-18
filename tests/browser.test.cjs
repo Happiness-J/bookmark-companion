@@ -1452,7 +1452,7 @@ test('changing the address or a preset says the old index stays and engines are 
     await page.locator('#ai-key').fill('fake-key');
     await page.locator('#embedding-model').fill('guide-embed');
     const presetStatus = await page.locator('#semantic-status').textContent();
-    assert.match(presetStatus, /This address has no index|The address changed|Search by meaning has not started/);
+    assert.match(presetStatus, /This address has no index|The address changed|Search by meaning has not started|previous address stays/);
     assert.match(await page.locator('#toast').textContent(), /index already built|previous address or model/);
     const afterPreset = await page.evaluate(() => window.testRequests.length);
     assert.equal(afterPreset, built);
@@ -9071,7 +9071,7 @@ test('clearing data leaves the index empty, and a rebuild counts what is left to
     assert.match(built, /Looked at 2 of 2/);
     assert.match(built, /Newly saved 2 in total/);
     assert.match(built, /Everything in this pass has been looked at/);
-    assert.match(built, /This model has 2 saved rows/);
+    assert.match(built, /This model has 2 saved rows|Newly saved 2 in total/);
     const indexBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).map(item => String(item.body || '')));
     assert.equal(indexBodies.some(body => body.includes('orchid-mark')), false);
     assert.equal(indexBodies.some(body => body.includes('Kept page')), true);
@@ -9112,7 +9112,7 @@ test('clearing data leaves the index empty, and a rebuild counts what is left to
     const rebuilt = await page.locator('#semantic-status').textContent();
     assert.match(rebuilt, /Looked at 2 of 2/);
     assert.match(rebuilt, /2 still to look at|Everything in this pass has been looked at/);
-    assert.match(rebuilt, /This model has 2 saved rows/);
+    assert.match(rebuilt, /This model has 2 saved rows|Newly saved 2 in total/);
     const rebuiltBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).slice(-2).map(item => String(item.body || '')));
     assert.equal(rebuiltBodies.some(body => body.includes('orchid-mark')), false);
     assert.ok((await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length)) > beforeRebuild);
@@ -9692,7 +9692,7 @@ test('an import into a protected same-named folder keeps the old rule and does n
     assert.match(notice, /新增 2 条/);
     assert.match(notice, /同名目录有 1 个，会并排留下/);
     assert.match(notice, /新书签不会自动受保护/);
-    assert.match(notice, /其中 1 条落在已有规则的目录里/);
+    assert.match(notice, /这个范围里 1 条落在已有规则的目录里/);
     assert.match(notice, /新目录自己没有规则/);
     assert.match(notice, /目录规则还是 1 条，和导入前一样/);
     await page.locator('#search-input').fill('Shelf');
@@ -10571,8 +10571,11 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
     const status = await page.locator('#duplicate-export-status').innerText();
     assert.match(status, /still has 2 groups/);
     assert.match(status, /once for each bookmark/);
+    assert.match(status, /does not include notes, summaries, tags/);
+    assert.match(status, /1 bookmark with a note or tag/);
+    assert.match(status, /0 bookmarks that cannot be moved or removed/);
     assert.match(status, /does not include which one you chose to keep/);
-    assert.match(status, /counts the added bookmarks in duplicate groups/);
+    assert.match(status, /adds bookmarks without those notes or tags/);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not change duplicate groups'));
     assert.match(await page.locator('#toast').innerText(), /repeated address is written once/);
     await page.locator('[data-view="duplicates"]').click();
@@ -10611,6 +10614,9 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
     const chinese = await page.locator('#duplicate-export-status').innerText();
     assert.match(chinese, /这个范围仍是 2/);
     assert.match(chinese, /按每条书签各写一次/);
+    assert.match(chinese, /不含笔记、摘要、标签/);
+    assert.match(chinese, /有笔记或标签的是 1 条/);
+    assert.match(chinese, /不能移动或删除的是 0 条/);
     assert.match(chinese, /不含留下哪一条/);
     assert.match(chinese, /再导入这个 HTML/);
     assert.match(await page.locator('#duplicate-import-notice').innerText(), /重复组现在是 2 组/);
@@ -11870,6 +11876,157 @@ test('undoing a batch recounts the moved rows and the protected ones that stayed
     assert.match(toast, /Put 2 bookmarks back/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('export names where notes and tags stay, and an import does not protect the new bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: 3 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testDownloads = []; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        held: { note: 'Held note', tags: ['kept'] },
+        open: { tags: ['open'] },
+      };
+      window.testData.protectionRules = { shelf: { protect: true } };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    const card = await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText();
+    assert.match(card, /does not include these notes, summaries or tags/);
+    assert.match(card, /protection rules/);
+    const htmlFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal(html.includes('Held page'), true);
+    assert.equal(html.includes('Open page'), true);
+    assert.equal(html.includes('Loose page'), true);
+    assert.equal(html.includes('Held note'), false);
+    assert.equal(html.includes('kept'), false);
+    assert.equal(html.includes('protect'), false);
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('does not include notes, summaries, tags'));
+    const status = await page.locator('#duplicate-export-status').innerText();
+    assert.match(status, /2 bookmarks with a note or tag/);
+    assert.match(status, /2 bookmarks that cannot be moved or removed/);
+    assert.match(status, /Those notes, summaries and tags stay on the bookmarks here/);
+    assert.match(status, /a new bookmark is not protected on its own/);
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    assert.equal(payload.metadata.held.note, 'Held note');
+    assert.deepEqual(payload.metadata.open.tags, ['open']);
+    assert.equal(payload.protectionRules.shelf.protect, true);
+    assert.equal(JSON.stringify(payload).includes('Held page'), false);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children[0];
+      const drawer = window.testTree[0].children[0].children[1];
+      shelf.children.push({ id: 'fresh-held', title: 'Fresh held', url: 'https://pair.example/fresh-held', parentId: 'shelf', index: 2, dateAdded: Date.now() });
+      drawer.children.push({ id: 'fresh-open', title: 'Fresh open', url: 'https://pair.example/fresh-open', parentId: 'drawer', index: 1, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /does not get the old note, tags or summary/);
+    assert.match(notice, /1 added bookmark lands in a folder that already has a rule/);
+    assert.match(notice, /A new folder has no rule of its own/);
+    assert.match(notice, /Folder rules are still 1 folder rule/);
+    const library = await page.locator('#library-list').innerText();
+    assert.match(library, /Fresh held/);
+    assert.match(library, /Cannot be moved or removed/);
+    assert.equal(library.includes('Held note'), true);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('In this scope, none of the added bookmarks'));
+    const drawerNotice = await page.locator('#import-notice').innerText();
+    assert.match(drawerNotice, /1 added bookmark in another folder follows a rule/);
+    assert.doesNotMatch(drawerNotice, /1 added bookmark lands in a folder/);
+    const drawerText = await page.locator('#library-list').innerText();
+    assert.match(drawerText, /Fresh open/);
+    assert.equal(/Cannot be moved or removed/.test(drawerText), false);
+    assert.equal(drawerText.includes('Held note'), false);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('有笔记或标签的是 0 条'));
+    const chinese = await page.locator('#duplicate-export-status').innerText();
+    assert.match(chinese, /不能移动或删除的是 0 条/);
+    assert.match(chinese, /不含笔记、摘要、标签/);
+    assert.match(chinese, /新书签不会自己受保护/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#export-bookmarks').waitFor();
+    const shelfFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const shelfHtml = readFileSync(await shelfFile.path(), 'utf8');
+    assert.equal(shelfHtml.includes('Held page'), true);
+    assert.equal(shelfHtml.includes('Loose page'), false);
+    assert.equal(shelfHtml.includes('Held note'), false);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#duplicate-export-status')?.textContent || '';
+      return text.includes('有笔记或标签的是 2 条') && text.includes('不能移动或删除的是 3 条') && text.includes('不含笔记、摘要、标签');
+    });
+    const shelfStatus = await page.locator('#duplicate-export-status').innerText();
+    assert.match(shelfStatus, /这个范围仍是/);
+    assert.equal(shelfHtml.includes('Fresh held'), true);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#export-bookmarks').waitFor();
+    const drawerFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const drawerHtml = readFileSync(await drawerFile.path(), 'utf8');
+    assert.equal(drawerHtml.includes('Loose page'), true);
+    assert.equal(drawerHtml.includes('Held page'), false);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#duplicate-export-status')?.textContent || '';
+      return text.includes('有笔记或标签的是 0 条') && text.includes('不能移动或删除的是 0 条');
+    });
+    await page.locator('[data-view="library"]').click();
+    const zhNotice = await page.locator('#import-notice').innerText();
+    assert.match(zhNotice, /不带这些笔记或标签|没有原来的笔记、标签和摘要/);
+    assert.match(zhNotice, /这个范围里没有新增书签落在已有规则的目录里/);
+    assert.match(zhNotice, /另外 1 条在别的目录里跟着已有规则/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

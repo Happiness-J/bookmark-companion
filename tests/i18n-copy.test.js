@@ -628,8 +628,13 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'dataText'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
     assert.match(shown(language, 'dataText'), language === 'zh' ? /不含留下哪一条、勾了哪些组/ : /which duplicate you chose to keep/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{count\}/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{notes\}/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{protected\}/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /导出没有改变重复组/ : /did not change duplicate groups/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /不含笔记、摘要、标签/ : /does not include notes, summaries, tags/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /不能移动或删除/ : /cannot be moved or removed/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入这个 HTML/ : /Importing that HTML file again/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /新书签不会自己受保护/ : /not protected on its own/);
     const data = shown(language, 'dataText');
     assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
     assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);
@@ -653,6 +658,7 @@ test('plugin data export names history titles and says it is not the whole libra
   assert.match(app, /the local search-by-meaning index/);
   assert.match(app, /function currentViewSettingsLabel/);
   assert.match(app, /exportSettingsStatus/);
+  assert.match(app, /exportScopeMetaCount/);
   assert.equal(app.includes('、语义索引、'), false);
   assert.equal(app.includes('the semantic index,'), false);
 });
@@ -780,7 +786,8 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /same depth as before/);
   assert.match(app, /新书签不会自动受保护/);
   assert.match(app, /A new bookmark is not protected on its own/);
-  assert.match(app, /落在已有规则的目录里/);
+  assert.match(app, /这个范围里 \$\{protectedHere\} 条落在已有规则的目录里/);
+  assert.match(app, /In this scope, \$\{englishCount\(protectedHere, 'added bookmark'\)\}/);
   assert.match(app, /A new folder has no rule of its own/);
   assert.match(app, /目录规则还是/);
   assert.match(app, /Folder rules are still/);
