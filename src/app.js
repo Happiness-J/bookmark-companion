@@ -406,7 +406,8 @@ function syncBookmarkDenial() {
       const restoredTags = detail.tags === true;
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
       const lead = detail.search ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));
-      toastNode.textContent = detail.search ? lead : `${lead} ${line}`.trim();
+      const extra = importActionLine('undo-remove', detail?.importId);
+      toastNode.textContent = [detail.search ? lead : `${lead} ${line}`.trim(), extra].filter(Boolean).join(' ');
       return;
     }
     if (line) toastNode.textContent = line;
@@ -414,6 +415,11 @@ function syncBookmarkDenial() {
   }
   if (toastNode.dataset.toastKey === 'welcomeRules') {
     toastNode.textContent = welcomeRuleCopy();
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'healthSearchRemoved') {
+    const extra = importActionLine('remove', args?.importId);
+    toastNode.textContent = [t('healthSearchRemoved'), extra].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'healthPermissionDenied') {
@@ -1029,6 +1035,10 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
   newBookmarkIds = bookmarksAddedSince(allBookmarks, data.newBookmarksSince).map(item => item.id);
   newBookmarkSet = new Set(newBookmarkIds);
+  for (const row of history) {
+    if (row?.action === 'remove' && row.undone && row.restoredId && newBookmarkSet.has(row.bookmarkId)) newBookmarkSet.add(row.restoredId);
+  }
+  newBookmarkIds = [...newBookmarkSet];
   folderIndex = buildFolderIndex(allBookmarks, allFolders); folderMap = new Map(allFolders.map(folder => [folder.id,folder]));
   updateScopeOptions();
   ({ bookmarks: scopedBookmarks, folders: scopedFolders } = scopeFromLoadedTree($('#scope-select').value));
@@ -1057,7 +1067,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     reportBookmarkImport(beforeBookmarks, beforeFolders, allBookmarks, allFolders);
     importSnapshot = null;
     bookmarkImportRefresh = false;
-  }
+  } else rewriteOpenImportCopy();
 }
 
 function semanticSetupGap(baseUrl, model, apiKey) {
@@ -1177,10 +1187,54 @@ function importedEmptyFolders(addedIds) {
   }
   return { empty: empty.length, beside };
 }
+function importActionLine(kind, bookmarkId) {
+  if (!importedBookmarkIds().has(bookmarkId)) return '';
+  const roll = importRollbackFacts(importNotice.change);
+  const zh = language === 'zh';
+  if (kind === 'move') {
+    return zh
+      ? `这一条是这次导入的。新增计数仍是 ${roll.still} 条，其中 ${roll.moved} 条已移动。撤销后回到导入时的目录。导入本身仍不能在这里撤销。`
+      : `This one came from the import. The added count is still ${englishCount(roll.still, 'bookmark')}, and ${englishCount(roll.moved, 'bookmark')} ${roll.moved === 1 ? 'has' : 'have'} moved. Undo puts it back in the folder from the import. The import itself still cannot be undone here.`;
+  }
+  if (kind === 'remove') {
+    return zh
+      ? `这一条是这次导入的。已经删掉 ${roll.removed} 条，新增计数现在是 ${roll.still} 条。「授权后新添加」不再列出删掉的。导入本身仍不能在这里撤销。`
+      : `This one came from the import. ${englishCount(roll.removed, 'bookmark')} ${roll.removed === 1 ? 'was' : 'were'} deleted, so the added count is now ${englishCount(roll.still, 'bookmark')}. Added since access no longer lists the deleted one. The import itself still cannot be undone here.`;
+  }
+  if (kind === 'undo-move') {
+    return zh
+      ? `这一条是这次导入的，已放回导入时的目录。新增计数仍是 ${roll.still} 条。导入本身仍不能在这里撤销。`
+      : `This one came from the import and is back in the folder from the import. The added count is still ${englishCount(roll.still, 'bookmark')}. The import itself still cannot be undone here.`;
+  }
+  if (kind === 'undo-remove') {
+    return zh
+      ? `这一条是这次导入的，撤销删除后放了回去。新增计数加回，现在是 ${roll.still} 条。「授权后新添加」重新列出它。导入本身仍不能在这里撤销。`
+      : `This one came from the import. Undoing the delete put it back, so the added count includes it again and is now ${englishCount(roll.still, 'bookmark')}. Added since access lists it again. The import itself still cannot be undone here.`;
+  }
+  return '';
+}
+function importedBookmarkIds() {
+  const ids = new Set(importNotice?.addedIds || []);
+  for (const row of history) {
+    if (row?.action === 'remove' && row.undone && row.restoredId && ids.has(row.bookmarkId)) ids.add(row.restoredId);
+  }
+  return ids;
+}
+function importRollbackFacts(change) {
+  const addedIds = importedBookmarkIds();
+  const liveAdded = allBookmarks.filter(item => addedIds.has(item.id));
+  const moved = liveAdded.filter(item => history.some(row => row && row.bookmarkId === item.id && row.action !== 'remove' && activitySettled(row) && !row.undone && row.fromId && row.toId && row.toId === item.parentId)).length;
+  const removedRows = history.filter(row => row && row.action === 'remove' && addedIds.has(row.bookmarkId) && activitySettled(row) && !row.undone).length;
+  const restored = history.filter(row => row && row.action === 'remove' && addedIds.has(row.bookmarkId) && row.undone && row.restoredId && allBookmarks.some(item => item.id === row.restoredId)).length;
+  const still = liveAdded.length;
+  const gone = Math.max(0, (change?.added || 0) - still);
+  return { still, moved, removed: Math.max(removedRows, gone), restored, gone };
+}
 function importScopeFacts(change) {
-  const addedIds = new Set(importNotice?.addedIds || []);
+  const addedIds = importedBookmarkIds();
   const addedHere = scopedBookmarks.filter(item => addedIds.has(item.id));
-  const addedElsewhere = Math.max(0, (change?.added || 0) - addedHere.length);
+  const rollback = importRollbackFacts(change);
+  const addedElsewhere = Math.max(0, rollback.still - addedHere.length);
   const sameHere = new Set();
   const beforeUrls = new Set(allBookmarks.filter(item => !addedIds.has(item.id)).map(item => normalizeUrl(item.url)).filter(Boolean));
   for (const item of addedHere) {
@@ -1199,11 +1253,11 @@ function importScopeFacts(change) {
     if (!scope) return true;
     return folder.id === scope.id || folder.path === scope.path || folder.path.startsWith(scope.path + ' / ');
   }).length;
-  return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck, emptyAdded: empties.empty, emptyBeside: empties.beside, emptyHere };
+  return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck, emptyAdded: empties.empty, emptyBeside: empties.beside, emptyHere, rollback };
 }
 
 function importProtectionFacts() {
-  const addedIds = new Set(importNotice?.addedIds || []);
+  const addedIds = importedBookmarkIds();
   const addedFolderIds = new Set(importNotice?.addedFolderIds || []);
   const protectedAdded = allBookmarks.filter(item => addedIds.has(item.id) && hasRule(item, 'protect')).length;
   const protectedHere = scopedBookmarks.filter(item => addedIds.has(item.id) && hasRule(item, 'protect')).length;
@@ -1250,13 +1304,21 @@ function bookmarkImportCopy(change, marked) {
   const ruleLine = language === 'zh'
     ? `目录规则还是 ${placed.rules} 条，和导入前一样。`
     : `Folder rules are still ${englishCount(placed.rules, 'folder rule')}, the same as before this import.`;
+  const roll = scope.rollback || { still: change.added || 0, moved: 0, removed: 0, restored: 0 };
+  const rollbackLine = language === 'zh'
+    ? (roll.moved || roll.removed || roll.restored
+      ? `这次新增还在的有 ${roll.still} 条。${roll.moved ? `其中 ${roll.moved} 条已经移到别的目录，撤销后会回到导入时的目录。` : ''}${roll.removed ? `已经删掉 ${roll.removed} 条，新增计数不再算它们。「授权后新添加」也不再列出。` : ''}${roll.restored ? `撤销删除后放回 ${roll.restored} 条，新书签计数加回这 ${roll.restored} 条。导入本身仍不能在这里撤销。` : ''}`
+      : '')
+    : (roll.moved || roll.removed || roll.restored
+      ? `${englishCount(roll.still, 'added bookmark')} ${roll.still === 1 ? 'is' : 'are'} still here.${roll.moved ? ` ${englishCount(roll.moved, 'bookmark')} ${roll.moved === 1 ? 'was' : 'were'} moved to another folder. Undo puts ${roll.moved === 1 ? 'it' : 'them'} back in the folder from the import.` : ''}${roll.removed ? ` ${englishCount(roll.removed, 'bookmark')} ${roll.removed === 1 ? 'was' : 'were'} deleted, so the added count no longer includes ${roll.removed === 1 ? 'it' : 'them'}. Added since access no longer lists ${roll.removed === 1 ? 'it' : 'them'}.` : ''}${roll.restored ? ` Undoing that delete put ${englishCount(roll.restored, 'bookmark')} back, and the new-bookmark count includes ${roll.restored === 1 ? 'it' : 'them'} again. The import itself still cannot be undone here.` : ''}`
+      : '');
   const scopeLine = language === 'zh'
     ? (scope.addedHere
-      ? `当前范围「${scopeName}」里有这次新增的 ${scope.addedHere} 条。上面写的 ${sameLibrary} 个重复网址是整个书签库；这个范围里原来就有的是 ${scope.sameHere} 个。${scope.sameHere ? '这些会进重复组。' : '这个范围里没有和原来完全相同的网址。'}${scope.groupCount ? `重复组现在是 ${scope.groupCount} 组。只差跟踪参数的也会进重复组，即使上面写成没有重复网址。` : '重复组现在是 0 组。'}链接检查会算上这 ${scope.addedHere} 条。${scope.withCheck ? `已有结果 ${scope.withCheck} 条，再检查时不会重新打开。` : ''}${scope.withoutCheck ? `还没有结果 ${scope.withoutCheck} 条，不会算进已列出的结果。` : ''}${placedLine}${ruleLine}`
-      : `当前范围「${scopeName}」里没有这次新增的书签。${hasBookmarkPermission && scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}${hasBookmarkPermission ? '这里的链接检查和重复组都不算它们。' : '还没允许访问，所以这里还列不出这些书签。'}${placedLine}${ruleLine}`)
+      ? `当前范围「${scopeName}」里有这次新增的 ${scope.addedHere} 条。${scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}上面写的 ${sameLibrary} 个重复网址是整个书签库；这个范围里原来就有的是 ${scope.sameHere} 个。${scope.sameHere ? '这些会进重复组。' : '这个范围里没有和原来完全相同的网址。'}${scope.groupCount ? `重复组现在是 ${scope.groupCount} 组。只差跟踪参数的也会进重复组，即使上面写成没有重复网址。` : '重复组现在是 0 组。'}链接检查会算上这 ${scope.addedHere} 条。${scope.withCheck ? `已有结果 ${scope.withCheck} 条，再检查时不会重新打开。` : ''}${scope.withoutCheck ? `还没有结果 ${scope.withoutCheck} 条，不会算进已列出的结果。` : ''}${placedLine}${ruleLine}${rollbackLine}`
+      : `当前范围「${scopeName}」里没有这次新增的书签。${hasBookmarkPermission && scope.addedElsewhere ? `另外 ${scope.addedElsewhere} 条在别的目录。` : ''}${hasBookmarkPermission ? '这里的链接检查和重复组都不算它们。' : '还没允许访问，所以这里还列不出这些书签。'}${placedLine}${ruleLine}${rollbackLine}`)
     : (scope.addedHere
-      ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts ${englishCount(scope.addedHere, 'bookmark')}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}${placedLine} ${ruleLine}`
-      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${hasBookmarkPermission && scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}${hasBookmarkPermission ? 'Link check and duplicate groups here do not count them. ' : 'Bookmark access is still off, so they are not listed yet. '}${placedLine} ${ruleLine}`);
+      ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts ${englishCount(scope.addedHere, 'bookmark')}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}${placedLine} ${ruleLine}${rollbackLine ? ` ${rollbackLine}` : ""}`
+      : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${hasBookmarkPermission && scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}${hasBookmarkPermission ? 'Link check and duplicate groups here do not count them. ' : 'Bookmark access is still off, so they are not listed yet. '}${placedLine} ${ruleLine}${rollbackLine ? ` ${rollbackLine}` : ""}`);
   const welcome = language === 'zh'
     ? (hasBookmarkPermission ? '欢迎卡已经收起，下次打开不会再出现。' : '还没允许访问书签，欢迎卡还在。')
     : (hasBookmarkPermission ? 'The welcome card is put away and does not come back on the next open.' : 'Bookmark access is still off, so the welcome card stays.');
@@ -1290,7 +1352,7 @@ function applyImportReport(report, { announce = false } = {}) {
     rewriteOpenImportCopy();
     return true;
   }
-  if (announce) toast(bookmarkImportCopy(readable.change, readable.addedIds.filter(id => newBookmarkSet.has(id)).length));
+  if (announce) toast(bookmarkImportCopy(readable.change, [...importedBookmarkIds()].filter(id => newBookmarkSet.has(id)).length));
   if (view === 'library') renderLibrary();
   else if (view === 'organize') renderOrganize();
   else if (view === 'health') renderHealth();
@@ -2217,7 +2279,7 @@ function renderLibrary() {
       importLine.id = 'import-notice';
       container.before(importLine);
     }
-    const stillThere = (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length;
+    const stillThere = [...importedBookmarkIds()].filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length;
     importLine.textContent = bookmarkImportCopy(importNotice.change, stillThere);
   } else importLine?.remove();
   if (!list.length && !matchedFolders.length) {
@@ -2634,8 +2696,8 @@ function deniedPageLine() {
 }
 function importInboxFacts() {
   if (!importNotice) return null;
-  const addedIds = importNotice.addedIds || [];
-  const added = addedIds.length ? addedIds.length : (importNotice.change?.added || 0);
+  const addedIds = [...importedBookmarkIds()];
+  const added = importNotice.change?.added || addedIds.length || 0;
   const repeated = importNotice.change?.sameAddress || 0;
   const live = allBookmarks.filter(item => addedIds.includes(item.id));
   const marked = live.filter(item => newBookmarkSet.has(item.id)).length;
@@ -2937,7 +2999,7 @@ function renderDuplicates() {
   healthCross.dataset.i18n = 'duplicateHealthCross';
   container.append(healthCross);
   if (importNotice) {
-    const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
+    const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, [...importedBookmarkIds()].filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
     importLine.id = 'duplicate-import-notice';
     container.append(importLine);
   }
@@ -3312,7 +3374,7 @@ function renderHealth() {
   const scopeName = libraryScopeName();
   container.append(el('div','small', language === 'zh' ? `这些结果属于「${scopeName}」。换范围会清掉上面的结束行，已保存的检查还在。` : `These results are for “${scopeName}”. Changing the folder clears the finish line above. Saved checks stay.`));
   if (importNotice) {
-    const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
+    const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, [...importedBookmarkIds()].filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
     importLine.id = 'health-import-notice';
     container.append(importLine);
   }
@@ -3348,7 +3410,7 @@ function renderHealth() {
     filters.append(button);
   }
   container.append(filters);
-  const addedIds = new Set(importNotice?.addedIds || []);
+  const addedIds = importedBookmarkIds();
   items.sort((a, b) => Number(addedIds.has(b.id)) - Number(addedIds.has(a.id)));
   const healthListed = Math.min(items.length, HEALTH_LIST_LIMIT);
   const healthTotal = language === 'zh' ? items.length : englishCount(items.length, 'result');
@@ -3888,7 +3950,8 @@ async function moveBookmark(bookmark, folderId, button) {
     };
     await refresh();
     const acceptedLine = acceptedSuggestionCopy();
-    toast([t('moved'), followLine, acceptedLine].filter(Boolean).join(' '));
+    const importLine = importActionLine('move', bookmark.id);
+    toast([t('moved'), followLine, importLine, acceptedLine].filter(Boolean).join(' '));
     await noteIndexAfterChange('move', 1, '#library-list');
     });
   } catch (error) {
@@ -4338,6 +4401,14 @@ async function undoRemoval(entry, button) {
       created = true;
       history = history.map(item => item.id === entry.id ? { ...item, undone: true, state: 'undone', restoredId: createdBookmark.id } : item);
       await chrome.storage.local.set({ history });
+      if (newBookmarkSet.has(entry.bookmarkId)) {
+        newBookmarkSet.add(createdBookmark.id);
+        newBookmarkIds = [...newBookmarkSet];
+      }
+      const addedIds = importNotice?.addedIds || [];
+      if (importNotice && addedIds.includes(entry.bookmarkId) && !addedIds.includes(createdBookmark.id)) {
+        importNotice = { ...importNotice, addedIds: [...addedIds, createdBookmark.id] };
+      }
       const storedNotes = await chrome.storage.local.get({ metadata: {}, protectionRules: {}, checks: {} });
       const sourceNotes = storedObject(storedNotes.metadata);
       if (saved.removedMeta && typeof saved.removedMeta === 'object' && !sourceNotes[entry.bookmarkId] && !sourceNotes[createdBookmark.id]) sourceNotes[entry.bookmarkId] = saved.removedMeta;
@@ -4369,11 +4440,12 @@ async function undoRemoval(entry, button) {
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
       await refresh();
       const counts = duplicateScopeCounts();
-      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
+      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts(), importId: restoredId };
       showDuplicateRemovalStatus(undoDetail);
       const undoLine = duplicateUndoStatus(undoDetail);
       const undoLead = backToSearch ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));
-      toast(backToSearch ? undoLead : `${undoLead} ${undoLine}`, { key: 'duplicateUndoStatus', args: { ...undoDetail, search: backToSearch } });
+      const importLine = importActionLine('undo-remove', restoredId);
+      toast([backToSearch ? undoLead : `${undoLead} ${undoLine}`, importLine].filter(Boolean).join(' '), { key: 'duplicateUndoStatus', args: { ...undoDetail, search: backToSearch } });
       folderIndex = buildFolderIndex(allBookmarks, allFolders);
       if (view === 'organize' || view === 'inbox') render();
       if (backToSearch) showView('library');
@@ -4444,7 +4516,9 @@ async function undoMove(entry, button) {
       movedNoteId = entry.bookmarkId;
       movedNoteView = `${activeReviewTemplateId}|${$('#scope-select')?.value || 'all'}`;
     }
-    toast(restoredLine ? `${t('undone')} ${restoredLine}` : t('undone')); await refresh();
+    await refresh();
+    const importLine = importActionLine('undo-move', entry.bookmarkId);
+    toast([restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), importLine].filter(Boolean).join(' '));
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? (language === 'zh' ? '这条或原来的目录现在不能移动或删除，所以没有撤销。' : 'This bookmark or its earlier folder cannot be moved or removed now, so it was not undone.') : t('undoConflict')); await refresh(); }
@@ -5947,7 +6021,8 @@ async function removeCheckedBookmark(bookmark, button) {
       history = history.map(item => item.id === entry.id ? { ...item, state: 'applied' } : item);
       await chrome.storage.local.set({ history, checks });
       recentActivityId = entry.id;
-      toast(t(fromSearch ? 'healthSearchRemoved' : 'healthRemoved'), fromSearch ? { key: 'healthSearchRemoved' } : {});
+      const importLine = importActionLine('remove', bookmark.id);
+      toast([t(fromSearch ? 'healthSearchRemoved' : 'healthRemoved'), importLine].filter(Boolean).join(' '), fromSearch ? { key: 'healthSearchRemoved', args: { importId: bookmark.id } } : {});
       const node = $('#check-progress');
       if (node && !controller) node.dataset.healthHold = '1';
       await refresh();
@@ -7008,7 +7083,7 @@ function rewriteOpenImportCopy() {
   if (!importNotice) return;
   deniedImportLine();
   if (!hasBookmarkPermission) return;
-  const marked = (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length;
+  const marked = [...importedBookmarkIds()].filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length;
   const line = bookmarkImportCopy(importNotice.change, marked);
   for (const id of ['import-notice', 'duplicate-import-notice', 'health-import-notice']) {
     const node = document.getElementById(id);

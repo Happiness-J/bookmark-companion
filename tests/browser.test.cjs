@@ -8472,8 +8472,9 @@ test('an import enters link check and a confirmed removal can be restored', { sk
     const zh = await page.locator('#health-import-notice').innerText();
     assert.match(zh, /新增 2 条/);
     assert.match(zh, /现在一共 3 条/);
-    assert.match(zh, /链接检查会算上这 1 条/);
-    assert.match(zh, /已有结果 1 条，再检查时不会重新打开/);
+    assert.match(zh, /链接检查会算上这 2 条/);
+    assert.match(zh, /撤销删除后放回 1 条/);
+    assert.match(zh, /已有结果 2 条，再检查时不会重新打开/);
     assert.match(zh, /重复组现在是 1 组/);
     assert.match(zh, /这个范围里原来就有的是 1 个/);
     assert.match(await page.locator('#check-progress').innerText(), /已恢复这一条/);
@@ -13234,6 +13235,120 @@ test('search results mark duplicate groups, and removing one recounts the search
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an import recounts a move, a delete, and undo in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() - 5000 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#new-only').check();
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children[0];
+      const drawer = window.testTree[0].children[0].children[1];
+      window.emitBookmark('import-began');
+      shelf.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: shelf.children.length, dateAdded: Date.now() });
+      drawer.children.push({ id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 0, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('2 added'));
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#import-notice')?.textContent || '';
+      return text.includes('includes 1 bookmark added just now') && text.includes('1 bookmark is in another folder');
+    });
+    await page.locator('#search-input').fill('Fresh page');
+    const fresh = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh page' });
+    await fresh.locator('.move-select').selectOption('drawer');
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#toast')?.textContent || '';
+      return text.includes('came from the import') && text.includes('added count is still 2') && text.includes('1 bookmark has moved');
+    });
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#import-notice')?.textContent || '';
+      return text.includes('has none of the bookmarks added just now') && text.includes('2 added bookmarks are still here') && text.includes('1 bookmark was moved');
+    });
+    assert.match(await page.locator('#summary').innerText(), /0/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('back in the folder from the import'));
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('includes 1 bookmark added just now'));
+    assert.doesNotMatch(await page.locator('#import-notice').innerText(), /was moved/);
+    await page.locator('#search-input').fill('Fresh page');
+    await page.locator('#library-list').getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#toast')?.textContent || '';
+      return text.includes('came from the import') && text.includes('1 bookmark was deleted') && text.includes('added count is now 1');
+    });
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#import-notice')?.textContent || '';
+      return text.includes('When that import finished the library had 3') && text.includes('The library now has 2') && text.includes('1 bookmark was deleted') && text.includes('Added since access no longer lists');
+    });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#import-notice')?.textContent || '';
+      const toast = document.querySelector('#toast')?.textContent || '';
+      return text.includes('新增 2 条') && text.includes('已经删掉 1 条') && text.includes('新增计数不再算它们') && text.includes('当前范围「Shelf」里没有这次新增的书签') && toast.includes('这一条是这次导入的') && toast.includes('新增计数现在是 1 条');
+    });
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('新增计数加回'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => {
+      const toast = document.querySelector('#toast')?.textContent || '';
+      return toast.includes('came from the import') && toast.includes('added count includes it again');
+    });
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#import-notice')?.textContent || '';
+      return text.includes('现在一共 3 条') && text.includes('撤销删除后放回 1 条') && text.includes('当前范围「全部书签」里有这次新增的 2 条');
+    });
+    assert.match(await page.locator('#library-list').innerText(), /Fresh page/);
+    assert.match(await page.locator('#summary').innerText(), /2/);
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Fresh page'));
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
