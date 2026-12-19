@@ -10482,14 +10482,24 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     const dialog = page.locator('#action-confirm');
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /At most 50/);
-    await page.evaluate(() => document.querySelector('#language-toggle').click());
-    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('一次最多 50'));
+    assert.match(await dialog.innerText(), /10 bookmarks selected/);
+    assert.match(await dialog.innerText(), /10 bookmarks can be removed/);
+    assert.match(await dialog.innerText(), /0 bookmarks cannot be moved or removed/);
+    await dialog.getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('一次最多 50'));
+    assert.match(await dialog.innerText(), /选中 10 条/);
+    assert.match(await dialog.innerText(), /可以删除 10 条/);
+    assert.match(await dialog.innerText(), /不能移动或删除的 0 条/);
     await dialog.getByRole('button', { name: '继续' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个筛选里已删除 10 条'));
+    assert.match(await page.locator('#toast').innerText(), /跳过不能移动或删除的 0 条/);
+    assert.match(await page.locator('#check-progress').innerText(), /当前范围现在 991 条/);
     assert.match(await page.locator('#health-tally').innerText(), /已保存的检查一共 991 条/);
     assert.match(await page.locator('#health-tally').innerText(), /这个筛选 50 条/);
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Removed 10 from this filter'));
+    await page.waitForTimeout(400);
+    assert.match(await page.locator('#check-progress').innerText(), /Removed 10 bookmarks from this filter/);
+    assert.match(await page.locator('#check-progress').innerText(), /This scope now has 991/);
     assert.match(await page.locator('#health-tally').innerText(), /Saved checks: 991 results/);
     assert.match(await page.locator('#health-tally').innerText(), /This filter: 50 results/);
     const still = await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page 0'));
@@ -13457,5 +13467,114 @@ test('an import before bookmark access rewrites the welcome step and keeps the a
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a protected bookmark is skipped in a bulk removal, then undo recounts the scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'shelf', index: 0, dateAdded: 1700000000000 },
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: 1700000000002 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'drawer', index: 0, dateAdded: 1700000000001 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.includes('/kept')) return new Response('', { status: 200 });
+        return new Response('', { status: 404 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('drawer');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved') || (document.querySelector('#protection-status')?.textContent || '').includes('已保存'));
+    await page.locator('#scope-select').selectOption('1');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'), null, { timeout: 20000 });
+    await page.getByRole('button', { name: 'Did not open' }).click();
+    await page.locator('#health-select-listed').click();
+    await page.waitForFunction(() => (document.querySelector('#health-selection')?.textContent || '').includes('2 bookmarks selected'));
+    assert.match(await page.locator('#health-selection').innerText(), /1 bookmark can be removed/);
+    assert.match(await page.locator('#health-selection').innerText(), /1 bookmark cannot be moved or removed/);
+    await page.locator('#health-delete-selected').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const english = await dialog.innerText();
+    assert.match(english, /Remove these 1 bookmark/);
+    assert.match(english, /2 bookmarks selected/);
+    assert.match(english, /1 bookmark can be removed/);
+    assert.match(english, /1 bookmark cannot be moved or removed and stay/);
+    assert.doesNotMatch(english, /Gone page|Held page|pair\.example/);
+    await dialog.getByRole('button', { name: '中文' }).click();
+    await page.waitForTimeout(300);
+    const chinese = await dialog.innerText();
+        assert.match(chinese, /删除选中的这 1 条/);
+    assert.match(chinese, /选中 2 条/);
+    assert.match(chinese, /不能移动或删除的 1 条会留着/);
+    await dialog.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有进行任何修改'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.reduce((sum, folder) => sum + folder.children.length, 0)), 3);
+    await page.locator('#health-delete-selected').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 1 条'));
+    const done = await page.locator('#toast').innerText();
+    assert.match(done, /跳过不能移动或删除的 1 条/);
+    assert.match(done, /当前范围现在 2 条/);
+    assert.match(await page.locator('#check-progress').innerText(), /已保存的检查结果 2 条/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page')), false);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Held page')), true);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复这一条'));
+    const restored = await page.locator('#check-progress').innerText();
+    assert.match(restored, /当前范围现在 3 条/);
+    assert.match(restored, /已保存的检查结果 3 条/);
+    assert.match(restored, /重复组现在/);
+    assert.match(restored, /目录建议现在/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('This scope now has 3'));
+    assert.match(await page.locator('#check-progress').innerText(), /Saved checks: 3/);
+    assert.match(await page.locator('#toast').innerText(), /Duplicate groups: /);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.reduce((sum, folder) => sum + folder.children.length, 0)), 3);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    server.close();
   }
 });
