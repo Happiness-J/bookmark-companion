@@ -466,6 +466,19 @@ function syncBookmarkDenial() {
     toastNode.textContent = healthNotStartedCopy(planned);
     return;
   }
+  if (toastNode.dataset.toastKey === 'analysisPermissionDenied') {
+    const fresh = analysisDeniedFacts(args?.kind === 'one' ? 'one' : 'batch');
+    toastNode.dataset.toastArgs = JSON.stringify(fresh);
+    toastNode.textContent = analysisDeniedCopy(fresh);
+    const progress = $('#analysis-progress');
+    if (progress?.dataset.analysisDenied && !analysisController) {
+      progress.dataset.analysisDenied = JSON.stringify(fresh);
+      progress.textContent = toastNode.textContent;
+    }
+    const status = $('#ai-status');
+    if (status && !aiSingleActive) status.textContent = toastNode.textContent;
+    return;
+  }
   const rewritten = t(toastNode.dataset.toastKey, args || undefined);
   if (rewritten && rewritten !== toastNode.dataset.toastKey) toastNode.textContent = rewritten;
 }
@@ -880,9 +893,25 @@ async function updateScope({reset = true} = {}) {
   const progress = $('#check-progress');
   if (progress && !controller && !healthRetryActive && progress.dataset.healthHold !== '1') progress.textContent = '';
   if (!analysisController) {
-    const savedJob = storedAnalysisJob(analysisJobLive) || storedAnalysisJob(lastAnalysisJob);
-    if (savedJob) renderAnalysisProgress(savedJob);
-    else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
+    const progress = $('#analysis-progress');
+    let denied = null;
+    try { denied = JSON.parse(progress?.dataset.analysisDenied || 'null'); } catch { denied = null; }
+    if (denied) {
+      const fresh = analysisDeniedFacts(denied.kind === 'one' ? 'one' : 'batch');
+      progress.dataset.analysisDenied = JSON.stringify(fresh);
+      progress.textContent = analysisDeniedCopy(fresh);
+      const status = $('#ai-status');
+      if (status && !aiSingleActive) status.textContent = progress.textContent;
+      const toastNode = $('#toast');
+      if (toastNode && !toastNode.hidden && toastNode.dataset.toastKey === 'analysisPermissionDenied') {
+        toastNode.dataset.toastArgs = JSON.stringify(fresh);
+        toastNode.textContent = progress.textContent;
+      }
+    } else {
+      const savedJob = storedAnalysisJob(analysisJobLive) || storedAnalysisJob(lastAnalysisJob);
+      if (savedJob) renderAnalysisProgress(savedJob);
+      else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
+    }
   } else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   rewriteClearStatus();
   document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
@@ -900,6 +929,53 @@ function healthNotStartedCopy(count) {
   const planned = Number.isInteger(count) ? count : healthPlannedCount();
   const shown = language === 'zh' ? planned : englishCount(planned, 'bookmark');
   return t('healthPermissionDenied', { count: shown });
+}
+function analysisScopePhrase(count) {
+  const value = Number.isInteger(count) ? count : 0;
+  return language === 'zh' ? `${value} 条` : englishCount(value, 'bookmark');
+}
+function analysisDeniedFacts(kind) {
+  const pageContent = Boolean($('#analysis-page-content')?.checked);
+  const looking = $('#scope-select')?.value || 'all';
+  const scope = libraryScopeName();
+  const total = scopedBookmarks.length;
+  const held = scopedBookmarks.filter(item => hasRule(item, 'noCloud')).length;
+  const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCloud') && (kind === 'one' || !pageContent || !hasRule(item, 'noCheck')) && (kind === 'one' || !metadata[item.id]?.summary?.trim()));
+  const targeted = kind === 'one' && aiTargetId ? eligible.filter(item => item.id === aiTargetId) : [];
+  const wouldSend = targeted.length ? targeted.length : (kind === 'one' ? Math.min(20, eligible.length) : eligible.length);
+  return { kind, scope, looking, total, held, eligible: eligible.length, wouldSend, pageContent: kind === 'batch' && pageContent };
+}
+function analysisDeniedCopy(facts) {
+  const zh = language === 'zh';
+  const current = facts || analysisDeniedFacts('batch');
+  const scope = current.scope || libraryScopeName();
+  const total = analysisScopePhrase(current.total);
+  const held = analysisScopePhrase(current.held);
+  const eligible = analysisScopePhrase(current.eligible);
+  const wouldSend = analysisScopePhrase(current.wouldSend);
+  const stay = current.held === 1 ? 'stays' : 'stay';
+  const counts = zh
+    ? `当前范围「${scope}」有 ${total}，其中可分析 ${eligible}，这次会发送 ${wouldSend}，不发送 ${held}。`
+    : `“${scope}” has ${total}, ${eligible} can be analyzed, this run would send ${wouldSend}, and ${held} ${stay} unsent.`;
+  const pages = current.kind === 'one'
+    ? (zh ? '这次本来就不发送网页正文。' : 'Page text was not going to be sent.')
+    : (current.pageContent
+      ? (zh ? '勾了抓取网页正文，这次也不抓、不发送。' : 'Page text was checked, but it is not fetched or sent.')
+      : (zh ? '这次本来就不抓网页正文。' : 'Page text was not going to be fetched.'));
+  return zh
+    ? `没有允许访问这个服务，所以这次分析不开始。${counts}没有发送标题、网址或目录。${pages}书签没有移动或删除。再点同一个分析按钮才会重新申请。在此之前这个服务仍是未允许。`
+    : `Access to this provider was not allowed, so this analysis does not start. ${counts} No title, address or folder was sent. ${pages} No bookmark was moved or deleted. Ask again with the same analysis button. This provider stays not allowed until then.`;
+}
+function rememberAnalysisDenied(facts) {
+  const progress = $('#analysis-progress');
+  const status = $('#ai-status');
+  const line = analysisDeniedCopy(facts);
+  if (progress && !analysisController) {
+    progress.dataset.analysisDenied = JSON.stringify(facts);
+    progress.textContent = line;
+  }
+  if (status && !aiSingleActive) status.textContent = line;
+  toast(line, { key: 'analysisPermissionDenied', args: facts });
 }
 function rememberHealthNotStarted(count) {
   const node = $('#check-progress');
@@ -5477,7 +5553,7 @@ async function runBatchAnalysis(mode) {
   const resumePresent = mode === 'resume' ? analysisBatchPresentNote(analysisBatchPresent(job)) : '';
   if (!(await confirmLive('analysis-send', { pageContent: Boolean(job.includePageContent), baseUrl, bookmarks: job.bookmarks.length, batches: Math.ceil(job.bookmarks.length / 20), heldLine, inboxLine, resumeHealth, resumePresent, folders: allowedFolders.length, folderPaths: allowedFolders.map(item => item.path), recount: mode === 'start', resume: mode === 'resume' }))) { releaseAnalysisBusy(); return; }
   const provider = new URL(baseUrl); const origins = [`${provider.protocol}//${provider.hostname}/*`, ...(job.includePageContent ? ['http://*/*','https://*/*'] : [])];
-  try { if (!(await chrome.permissions.contains({origins})) && !(await chrome.permissions.request({origins}))) { releaseAnalysisBusy(); return toast(t('permissionDenied')); } } catch { releaseAnalysisBusy(); return toast(t('grantError')); }
+  try { if (!(await chrome.permissions.contains({origins})) && !(await chrome.permissions.request({origins}))) { releaseAnalysisBusy(); rememberAnalysisDenied(analysisDeniedFacts('batch')); return; } } catch { releaseAnalysisBusy(); return toast(t('grantError')); }
   if (!navigator.locks?.request) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前浏览器不支持任务锁，无法安全运行。' : 'A browser job lock is required.'); }
   if (analysisController || aiSingleActive) { releaseAnalysisBusy(); return; }
   analysisAccepted = true;
@@ -6547,7 +6623,7 @@ async function runAi() {
   const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
   try {
     const already = await chrome.permissions.contains({origins:[origin]});
-    if (!already && !(await chrome.permissions.request({origins:[origin]}))) { releaseSingleBusy(); return toast(t('aiOriginDenied')); }
+    if (!already && !(await chrome.permissions.request({origins:[origin]}))) { releaseSingleBusy(); rememberAnalysisDenied(analysisDeniedFacts('one')); return; }
   } catch { releaseSingleBusy(); return toast(t('aiOriginDenied')); }
   if (analysisController || semanticActive || aiSingleActive) { releaseSingleBusy(); return; }
   singleAccepted = true;

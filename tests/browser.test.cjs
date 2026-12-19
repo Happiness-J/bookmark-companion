@@ -14216,3 +14216,117 @@ test('a batch move recounts duplicate groups in the current scope, then undo put
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a refused provider permission names the analysis scope, then a folder change rewrites it', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const requests = [];
+  server.on('request', req => requests.push(req.url));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 1, dateAdded: 20 },
+        { id: 'noted', title: 'Noted page', url: 'https://pair.example/noted', parentId: 'shelf', index: 2, dateAdded: 10 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'quiet', title: 'Quiet page', url: 'https://pair.example/quiet', parentId: 'drawer', index: 0, dateAdded: 5 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { held: { noCloud: true } };
+      window.testData.metadata = { noted: { summary: 'Already written', summaryEdited: true } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('dialog', dialog => dialog.accept());
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://model.example/v1');
+    await page.locator('#ai-model').fill('local-model');
+    await page.locator('#ai-key').fill('test-key');
+    await page.evaluate(() => { window.permissionDecision = false; window.permissionRequests = []; });
+    await page.locator('#start-analysis').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('这次分析不开始'));
+    const denied = await page.locator('#analysis-progress').innerText();
+    assert.match(denied, /当前范围「Shelf」有 3 条/);
+    assert.match(denied, /其中可分析 1 条/);
+    assert.match(denied, /这次会发送 1 条/);
+    assert.match(denied, /不发送 1 条/);
+    assert.match(denied, /没有发送标题、网址或目录/);
+    assert.match(denied, /这次本来就不抓网页正文/);
+    assert.match(denied, /书签没有移动或删除/);
+    assert.match(denied, /再点同一个分析按钮才会重新申请/);
+    assert.match(await page.locator('#toast').innerText(), /当前范围「Shelf」有 3 条/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#analysis-page-content').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#start-analysis').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('这次也不抓、不发送'));
+    assert.match(await page.locator('#analysis-progress').innerText(), /当前范围「Shelf」有 3 条/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('「Drawer」有 1 条'));
+    const drawer = await page.locator('#analysis-progress').innerText();
+    assert.match(drawer, /其中可分析 1 条/);
+    assert.match(drawer, /这次会发送 1 条/);
+    assert.match(drawer, /不发送 0 条/);
+    assert.match(drawer, /勾了抓取网页正文，这次也不抓、不发送/);
+    assert.match(await page.locator('#toast').innerText(), /「Drawer」有 1 条/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('this analysis does not start'));
+    const english = await page.locator('#analysis-progress').innerText();
+    assert.match(english, /“Drawer” has 1 bookmark/);
+    assert.match(english, /1 bookmark can be analyzed/);
+    assert.match(english, /this run would send 1 bookmark/);
+    assert.match(english, /0 bookmarks stay unsent/);
+    assert.match(english, /No title, address or folder was sent/);
+    assert.match(english, /Page text was checked, but it is not fetched or sent/);
+    assert.match(english, /No bookmark was moved or deleted/);
+    assert.match(english, /same analysis button/);
+    assert.match(await page.locator('#toast').innerText(), /“Drawer” has 1 bookmark/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('“Shelf” has 3 bookmarks'));
+    await page.locator('#run-ai').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Page text was not going to be sent'));
+    const single = await page.locator('#analysis-progress').innerText();
+    assert.match(single, /“Shelf” has 3 bookmarks/);
+    assert.match(single, /2 bookmarks can be analyzed/);
+    assert.match(single, /this run would send 2 bookmarks/);
+    assert.match(single, /1 bookmark stays unsent/);
+    assert.match(await page.locator('#ai-status').innerText(), /Page text was not going to be sent/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('这次本来就不发送网页正文'));
+    const back = await page.locator('#analysis-progress').innerText();
+    assert.match(back, /当前范围「Shelf」有 3 条/);
+    assert.match(back, /其中可分析 2 条/);
+    assert.match(back, /这次会发送 2 条/);
+    assert.match(back, /不发送 1 条/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

@@ -876,3 +876,20 @@ test('a refused site permission says the link check does not start, in both lang
   assert.match(app, /rememberHealthNotStarted/);
   assert.match(app, /healthNotStartedCopy/);
 });
+
+test('a refused provider permission names the analysis scope in both languages', () => {
+  assert.match(app, /function analysisDeniedFacts/);
+  assert.match(app, /function analysisDeniedCopy/);
+  assert.match(app, /function rememberAnalysisDenied/);
+  assert.match(app, /analysisPermissionDenied/);
+  assert.match(app, /没有允许访问这个服务，所以这次分析不开始/);
+  assert.match(app, /Access to this provider was not allowed, so this analysis does not start/);
+  assert.match(app, /这次会发送/);
+  assert.match(app, /this run would send/);
+  assert.match(app, /没有发送标题、网址或目录/);
+  assert.match(app, /No title, address or folder was sent/);
+  assert.match(app, /再点同一个分析按钮才会重新申请/);
+  assert.match(app, /Ask again with the same analysis button/);
+  assert.match(app, /书签没有移动或删除/);
+  assert.match(app, /No bookmark was moved or deleted/);
+});
