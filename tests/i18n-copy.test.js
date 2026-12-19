@@ -269,16 +269,20 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.batchMoveBody.includes('{max}'), true);
   assert.equal(strings.en.batchMoveBody.includes('{left}'), true);
   assert.match(strings.en.batchMoveBody, /cannot be moved or removed and stay/);
+  assert.match(strings.en.batchMoveBody, /\{blockedLine\}/);
   assert.equal(strings.zh.batchMoveBody.includes('没列出来'), true);
   assert.equal(strings.zh.batchMoveBody.includes('一次最多'), true);
   assert.match(strings.zh.batchMoveBody, /不能移动或删除，会留着/);
+  assert.match(strings.zh.batchMoveBody, /\{blockedLine\}/);
   assert.equal(strings.en.batchSkipShown, 'Skip suggestions listed here');
   assert.equal(strings.zh.batchSkipShown, '忽略这里列出的建议');
   assert.match(strings.en.batchSkipShownDone, /were not in this list/);
   assert.match(strings.zh.batchSkipShownDone, /本来就不在这份建议里/);
   assert.match(strings.en.batchCancelLeft, /Nothing was moved/);
+  assert.match(strings.en.batchCancelLeft, /\{blockedLine\}/);
   assert.match(strings.en.batchCancelLeft, /stay selected/);
   assert.match(strings.zh.batchCancelLeft, /没有移动/);
+  assert.match(strings.zh.batchCancelLeft, /\{blockedLine\}/);
   assert.match(strings.zh.batchCancelLeft, /选中的建议还留着/);
   assert.equal(app.includes('batchProtectedLeft'), true);
   assert.equal(app.includes('skipShownSuggestions'), true);
@@ -597,8 +601,13 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   assert.match(strings.zh.suggestionFolderGone, /不换成别的建议/);
   assert.match(strings.zh.suggestionFolderGone, /没有移动/);
   assert.match(strings.en.suggestionFolderProtected, /cannot be moved or removed/);
+  assert.match(strings.en.suggestionFolderProtected, /does not switch to the site guess/);
+  assert.match(strings.en.suggestionFolderProtected, /Accept does not move this one there/);
   assert.match(strings.zh.suggestionFolderProtected, /不能移动或删除/);
+  assert.match(strings.zh.suggestionFolderProtected, /不改用同网站的猜测/);
+  assert.match(strings.zh.suggestionFolderProtected, /接受不会把这一条移进去/);
   assert.match(app, /suggestion-fallback/);
+  assert.match(app, /blockedSuggestionCount/);
   assert.match(app, /finished \+ waiting \+ unfinished !== batches/);
 });
 

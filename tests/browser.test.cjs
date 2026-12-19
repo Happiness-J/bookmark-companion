@@ -8625,7 +8625,9 @@ test('mixed accept and skip names a missing or protected folder, then undo keeps
     const heldRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Held page' });
     assert.match(await goneRow.innerText(), /That suggested folder is no longer here/);
     assert.equal((await goneRow.innerText()).includes('Put it in'), false);
-    assert.match(await heldRow.innerText(), /cannot be moved or removed now/);
+    assert.match(await heldRow.innerText(), /That suggested folder cannot be moved or removed/);
+    assert.match(await heldRow.innerText(), /does not switch to the site guess/);
+    assert.equal((await heldRow.innerText()).split('That suggested folder cannot be moved or removed').length - 1, 1);
     assert.equal((await heldRow.innerText()).includes('Put it in'), false);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
@@ -10213,7 +10215,9 @@ test('link check names the new bookmarks it opens, and a moved result follows ba
     const followed = await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).innerText();
     assert.match(followed, /Did not open/);
     assert.match(followed, /After the move, the link result “Did not open” still follows this bookmark/);
-    assert.match(followed, /cannot be moved or removed now/);
+    assert.match(followed, /That suggested folder cannot be moved or removed/);
+    assert.match(followed, /does not switch to the site guess/);
+    assert.equal(followed.includes('Move here'), false);
     const parent = await page.evaluate(() => {
       const walk = node => {
         if (node.title === 'Gone page') return node.parentId;
@@ -10486,7 +10490,7 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     assert.match(await dialog.innerText(), /At most 50/);
     assert.match(await dialog.innerText(), /10 bookmarks selected/);
     assert.match(await dialog.innerText(), /10 bookmarks can be removed/);
-    assert.match(await dialog.innerText(), /0 bookmarks cannot be moved or removed/);
+    assert.match(await dialog.innerText(), /0 bookmarks cannot be moved or removed and stay/);
     await dialog.getByRole('button', { name: '中文' }).click();
     await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('一次最多 50'));
     assert.match(await dialog.innerText(), /选中 10 条/);
@@ -13792,6 +13796,114 @@ test('kept broken duplicates stay in the check scope and the confirm recounts th
     assert.match(drawer, /这个范围现在没有重复组/);
     assert.match(drawer, /留下的失效重复项是 0 条，标了再查的是 0 条/);
     await dialog.getByRole('button', { name: '暂时不用' }).click();
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a protected folder suggestion stays listed and accepting it does not move', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext();
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'held', title:'Held page', url:'https://pair.example/held', parentId:'shelf' },
+        { id:'open', title:'Open page', url:'https://other.example/open', parentId:'shelf' },
+        { id:'pair', title:'Pair page', url:'https://other.example/pair', parentId:'shelf' },
+      ]},
+      { id:'locked', title:'Locked', parentId:'1', children:[
+        { id:'kept', title:'Kept page', url:'https://pair.example/kept', parentId:'locked' },
+        { id:'kept-two', title:'Kept page two', url:'https://pair.example/kept-two', parentId:'locked' },
+      ]},
+      { id:'loose', title:'Loose', parentId:'1', children:[
+        { id:'spare', title:'Spare page', url:'https://other.example/spare', parentId:'loose' },
+        { id:'spare-two', title:'Spare page two', url:'https://other.example/spare-two', parentId:'loose' },
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'aside', title:'Aside page', url:'https://pair.example/aside', parentId:'drawer' },
+      ]},
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.protectionRules = { locked: { protect: true } };
+      window.testData.metadata = { held: { suggestedFolderId: 'locked', summary: '', tags: [] } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    const held = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Held page' });
+    const open = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Open page' });
+    await held.waitFor();
+    await open.waitFor();
+    const heldText = await held.innerText();
+    assert.match(heldText, /建议的目录不能移动或删除/);
+    assert.match(heldText, /接受不会把这一条移进去/);
+    assert.match(heldText, /不改用同网站的猜测/);
+    assert.equal(heldText.includes('移过去'), false);
+    assert.equal(heldText.includes('Locked'), false);
+    const openText = await open.innerText();
+    assert.match(openText, /移过去/);
+    assert.match(openText, /Loose/);
+    await held.locator('input[type="checkbox"]').check();
+    await open.locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const copy = await dialog.innerText();
+    assert.match(copy, /可以移动 1 条/);
+    assert.match(copy, /另外 2 条不能移动或删除/);
+    assert.match(copy, /选中的里面有 1 条，建议的目录不能移动或删除，接受不会把它们移进去/);
+    assert.match(copy, /Open page/);
+    assert.equal(copy.includes('Held page'), false);
+    await dialog.locator('[data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('does not move it there'));
+    const english = await dialog.innerText();
+    assert.match(english, /1 bookmark can move/);
+    assert.match(english, /2 bookmarks cannot be moved or removed and stay/);
+    assert.match(english, /1 selected suggestion has a folder that cannot be moved or removed, so accepting does not move it there/);
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('stayed selected too'));
+    const canceled = await page.locator('#toast').innerText();
+    assert.match(canceled, /Nothing was moved/);
+    assert.match(canceled, /2 bookmarks cannot be moved or removed/);
+    assert.match(canceled, /1 selected suggestion has a folder that cannot be moved or removed, and it stayed selected too/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'held')), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const rewritten = await held.innerText();
+    assert.match(rewritten, /建议的目录不能移动或删除/);
+    assert.match(rewritten, /不改用同网站的猜测/);
+    assert.equal(rewritten.includes('移过去'), false);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('0'));
+    assert.equal(await page.locator('#organize-list').innerText().then(text => text.includes('Aside page')), false);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     await context.close();
