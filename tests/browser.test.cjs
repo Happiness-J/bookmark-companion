@@ -10988,7 +10988,9 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
     assert.equal(html.includes('Keep this note'), false);
     await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('did not change duplicate groups'));
     const status = await page.locator('#duplicate-export-status').innerText();
-    assert.match(status, /still has 2 groups/);
+    assert.match(status, /still shows the groups from then: 2 groups/);
+    assert.match(status, /This scope now has 2 groups/);
+    assert.match(status, /counted again for this scope after that import/);
     assert.match(status, /once for each bookmark/);
     assert.match(status, /does not include notes, summaries, tags/);
     assert.match(status, /1 bookmark with a note or tag/);
@@ -11031,7 +11033,9 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('导出没有改变重复组'));
     const chinese = await page.locator('#duplicate-export-status').innerText();
-    assert.match(chinese, /这个范围仍是 2/);
+    assert.match(chinese, /文件里仍是当时的 2/);
+    assert.match(chinese, /这个范围现在是 2/);
+    assert.match(chinese, /再导入后，重复组按当前范围重数/);
     assert.match(chinese, /按每条书签各写一次/);
     assert.match(chinese, /不含笔记、摘要、标签/);
     assert.match(chinese, /有笔记或标签的是 1 条/);
@@ -11039,6 +11043,39 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
     assert.match(chinese, /不含留下哪一条/);
     assert.match(chinese, /再导入这个 HTML/);
     assert.match(await page.locator('#duplicate-import-notice').innerText(), /重复组现在是 2 组/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.evaluate(() => {
+      window.emitBookmark('import-began');
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+        { id: 'pair', title: 'Pair page', url: 'https://pair.example/pair', parentId: 'drawer', index: 0, dateAdded: Date.now() },
+        { id: 'pair-again', title: 'Pair page again', url: 'https://pair.example/pair', parentId: 'drawer', index: 1, dateAdded: Date.now() },
+      ] });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#duplicate-import-notice').waitFor();
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('This scope now has 3 groups'));
+    const recountedExport = await page.locator('#duplicate-export-status').innerText();
+    assert.match(recountedExport, /still shows the groups from then: 2 groups/);
+    assert.match(recountedExport, /This scope now has 3 groups/);
+    assert.match(await page.locator('#duplicate-import-notice').innerText(), /1 address already existed/);
+    assert.match(await page.locator('#duplicate-import-notice').innerText(), /Duplicate groups here: 3/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /Showing 3 of 3 groups/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('This scope now has 1 group'));
+    const drawerExport = await page.locator('#duplicate-export-status').innerText();
+    assert.match(drawerExport, /still shows the groups from then: 2 groups/);
+    assert.match(drawerExport, /This scope now has 1 group/);
+    assert.match(await page.locator('#duplicate-import-notice').innerText(), /Duplicate groups here: 1/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /Showing 1 of 1 group/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('文件里仍是当时的 2'));
+    const drawerChinese = await page.locator('#duplicate-export-status').innerText();
+    assert.match(drawerChinese, /这个范围现在是 1/);
+    assert.match(drawerChinese, /再导入后，重复组按当前范围重数/);
+    const focus = await page.evaluate(() => document.activeElement?.id || '');
+    assert.equal(focus, 'language-toggle');
     await page.locator('[data-view="settings"]').click();
     assert.match(await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText(), /导出后重复组不变/);
     assert.deepEqual(errors, []);
@@ -12438,7 +12475,8 @@ test('export names where notes and tags stay, and an import does not protect the
       return text.includes('有笔记或标签的是 2 条') && text.includes('不能移动或删除的是 3 条') && text.includes('不含笔记、摘要、标签');
     });
     const shelfStatus = await page.locator('#duplicate-export-status').innerText();
-    assert.match(shelfStatus, /这个范围仍是/);
+    assert.match(shelfStatus, /这个范围现在是 0/);
+    assert.match(shelfStatus, /文件里仍是当时的 0/);
     assert.equal(shelfHtml.includes('Fresh held'), true);
     await page.locator('#scope-select').selectOption('drawer');
     await page.locator('#export-bookmarks').waitFor();

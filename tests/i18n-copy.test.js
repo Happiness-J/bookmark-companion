@@ -665,6 +665,9 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /不能移动或删除/ : /cannot be moved or removed/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入这个 HTML/ : /Importing that HTML file again/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /新书签不会自己受保护/ : /not protected on its own/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{now\}/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /这个范围现在是/ : /This scope now has/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入后，重复组按当前范围重数/ : /counted again for this scope after that import/);
     const data = shown(language, 'dataText');
     assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
     assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);
