@@ -13578,3 +13578,114 @@ test('a protected bookmark is skipped in a bulk removal, then undo recounts the 
     server.close();
   }
 });
+
+test('a tag search recounts after the tags change, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1, dateAdded: 30 },
+        { id: 'solo', title: 'Solo page', url: 'https://pair.example/solo', parentId: 'shelf', index: 2, dateAdded: 20 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        kept: { tags: ['cedar'], summary: 'kept brief' },
+        fresh: { note: 'a handwritten line' },
+        solo: { tags: ['maple'] },
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#search-input').fill('maple');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    const solo = page.locator('#library-list .bookmark-row').filter({ hasText: 'Solo page' });
+    assert.match(await solo.innerText(), /This tag counts only in this bookmark search/);
+    await solo.getByRole('button', { name: 'Edit tags', exact: true }).click();
+    await solo.locator('[data-tag-editor] input').fill('maple, cedar');
+    await solo.getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('After recounting tags, search results now show 1 result'));
+    const still = await page.locator('#toast').innerText();
+    assert.match(still, /Tags saved/);
+    assert.match(still, /1 tag match among them/);
+    assert.match(still, /The scope is every bookmark, not the number of tags/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    await page.locator('#search-input').fill('');
+    const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await kept.getByRole('button', { name: 'Edit tags', exact: true }).click();
+    await kept.locator('[data-tag-editor] input').fill('maple');
+    await page.locator('#search-input').evaluate((node, value) => { node.value = value; }, 'maple');
+    await kept.getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('After recounting tags, search results now show 2 results'));
+    const saved = await page.locator('#toast').innerText();
+    assert.match(saved, /Tags saved/);
+    assert.match(saved, /2 tag matches among them/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'maple');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' }).innerText(), /This tag counts only in this bookmark search/);
+    await page.locator('#search-input').fill('');
+    const fresh = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh page' });
+    await fresh.getByRole('button', { name: 'Add tags', exact: true }).click();
+    await fresh.locator('[data-tag-editor] input').fill('');
+    await page.locator('#search-input').evaluate((node, value) => { node.value = value; }, 'maple');
+    await fresh.getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Tags removed') || (document.querySelector('#toast')?.textContent || '').includes('After recounting tags, search results now show 2 results'));
+    const unchanged = await page.locator('#toast').innerText();
+    assert.match(unchanged, /2 tag matches among them/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    assert.equal(await page.evaluate(() => window.testData.metadata.fresh.note), 'a handwritten line');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('按标签重数后，搜索结果现在 2 条'));
+    const chinese = await page.locator('#toast').innerText();
+    assert.match(chinese, /其中标签命中 2 条/);
+    assert.match(chinese, /范围是全部书签，不是标签个数/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' }).locator('.bookmark-why').innerText(), /标签只在这次书签搜索里/);
+    await page.locator('#search-input').fill('');
+    const keptZh = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await keptZh.getByRole('button', { name: '改标签' }).click();
+    await keptZh.locator('[data-tag-editor] input').fill('');
+    await page.locator('#search-input').evaluate((node, value) => { node.value = value; }, 'maple');
+    await keptZh.getByRole('button', { name: '保存标签' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('搜索结果现在 1 条'));
+    const removed = await page.locator('#toast').innerText();
+    assert.match(removed, /标签已去掉/);
+    assert.match(removed, /其中标签命中 1 条/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.equal(await page.evaluate(() => window.testData.metadata.kept.tags), undefined);
+    assert.equal(await page.evaluate(() => window.testData.metadata.kept.summary), 'kept brief');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('After recounting tags, search results now show 1 result'));
+    assert.match(await page.locator('#toast').innerText(), /1 tag match among them/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    server.close();
+  }
+});

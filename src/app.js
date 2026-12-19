@@ -433,6 +433,19 @@ function syncBookmarkDenial() {
     toastNode.textContent = [t('healthSearchRemoved'), extra].filter(Boolean).join(' ');
     return;
   }
+  if (toastNode.dataset.toastKey === 'tagSearchRecount') {
+    const searchQuery = $('#search-input')?.value.trim() || '';
+    const removedNow = args?.removed === true;
+    const changedElsewhere = args?.elsewhere === true;
+    const recount = searchQuery ? tagSearchRecountCopy(searchQuery) : '';
+    const lead = changedElsewhere
+      ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这些标签。' : 'Tags were saved from this page. What the other page had open is not what stayed. A later analysis does not replace these tags.')
+      : removedNow
+      ? (language === 'zh' ? '标签已去掉。书签和摘要还在。以后的分析不会再写回标签。' : 'Tags removed. The bookmark and summary are still there. A later analysis will not write tags back.')
+      : (language === 'zh' ? '标签已保存。书签和摘要没有改动。以后的分析不会盖掉这些标签。' : 'Tags saved. The bookmark and summary were not changed. A later analysis does not replace these tags.');
+    toastNode.textContent = [lead, recount].filter(Boolean).join(' ');
+    return;
+  }
   if (toastNode.dataset.toastKey === 'healthPermissionDenied') {
     const planned = Number.isInteger(args?.count) ? args.count : healthPlannedCount();
     toastNode.textContent = healthNotStartedCopy(planned);
@@ -2091,11 +2104,14 @@ async function saveUserTags(bookmark, value, button) {
     });
     const changedElsewhere = openedTags !== storedTags && openedTags !== value;
     const removedNow = !(Array.isArray(metadata[bookmark.id]?.tags) && metadata[bookmark.id].tags.some(tag => String(tag).trim()));
-    toast(changedElsewhere
+    const searchQuery = $('#search-input')?.value.trim() || '';
+    const recount = view === 'library' && searchQuery ? tagSearchRecountCopy(searchQuery) : '';
+    const lead = changedElsewhere
       ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这些标签。' : 'Tags were saved from this page. What the other page had open is not what stayed. A later analysis does not replace these tags.')
       : removedNow
       ? (language === 'zh' ? '标签已去掉。书签和摘要还在。以后的分析不会再写回标签。' : 'Tags removed. The bookmark and summary are still there. A later analysis will not write tags back.')
-      : (language === 'zh' ? '标签已保存。书签和摘要没有改动。以后的分析不会盖掉这些标签。' : 'Tags saved. The bookmark and summary were not changed. A later analysis does not replace these tags.'));
+      : (language === 'zh' ? '标签已保存。书签和摘要没有改动。以后的分析不会盖掉这些标签。' : 'Tags saved. The bookmark and summary were not changed. A later analysis does not replace these tags.');
+    toast([lead, recount].filter(Boolean).join(' '), searchQuery && view === 'library' ? { key: 'tagSearchRecount', args: { removed: removedNow, elsewhere: changedElsewhere } } : {});
     render();
   } catch (error) {
     button.disabled = false;
@@ -6048,6 +6064,31 @@ function searchRemovalRecount(query) {
     scopeGroups: scope.exact.length + scope.possible.length,
     scopeBookmarks: scopedBookmarks.length,
   };
+}
+function tagSearchFacts(query) {
+  const listed = libraryListedPool();
+  const searchAll = Boolean(query && !searchScopeOverride);
+  const pool = searchAll ? allBookmarks : scopedBookmarks;
+  const filtered = $('#new-only')?.checked ? pool.filter(bookmark => newBookmarkSet.has(bookmark.id)) : pool;
+  const results = query
+    ? mergeRankedResults(searchBookmarks(query, filtered, metadata, filtered.length), fuzzySearchBookmarks(query, filtered, metadata, filtered.length))
+    : [];
+  const tagHits = results.filter(bookmark => {
+    const reasons = matchReasons(query, bookmark, metadata[bookmark.id], 'en');
+    return reasons.includes('tag') && !reasons.some(reason => reason !== 'tag');
+  }).length;
+  return { shown: results.length, tagHits, scope: filtered.length, searchAll };
+}
+function tagSearchRecountCopy(query) {
+  if (!query) return '';
+  const facts = tagSearchFacts(query);
+  const zh = language === 'zh';
+  const scope = zh
+    ? (facts.searchAll ? '全部书签' : `当前范围 ${facts.scope} 条`)
+    : (facts.searchAll ? 'every bookmark' : `this folder’s ${englishCount(facts.scope, 'bookmark')}`);
+  return zh
+    ? `搜索词还在。按标签重数后，搜索结果现在 ${facts.shown} 条，其中标签命中 ${facts.tagHits} 条。范围是${scope}，不是标签个数。`
+    : `The search text stays. After recounting tags, search results now show ${englishCount(facts.shown, 'result')}, ${englishCount(facts.tagHits, 'tag match', 'tag matches')} among them. The scope is ${scope}, not the number of tags.`;
 }
 
 function librarySearchRemoval(bookmark) {
