@@ -4569,6 +4569,24 @@ function rewriteDuplicateConfirm(dialog) {
   if (!Array.isArray(plans)) return;
   node.textContent = duplicateConfirmBody(plans, Number(node.dataset.duplicateProtected) || 0);
 }
+function duplicateTagFacts(bookmarks = scopedBookmarks) {
+  const list = Array.isArray(bookmarks) ? bookmarks : [];
+  let tagged = 0;
+  let noted = 0;
+  for (const bookmark of list) {
+    const entry = metadata[bookmark.id];
+    if (entryHasNote(entry)) noted += 1;
+    if (entryHasTags(entry)) tagged += 1;
+  }
+  return { tagged, noted, bookmarks: list.length };
+}
+function duplicateTagRecountCopy(facts) {
+  const counts = facts || duplicateTagFacts();
+  const zh = language === 'zh';
+  return zh
+    ? `按当前范围重数，还剩有标签 ${counts.tagged} 条，有笔记 ${counts.noted} 条。删掉的标签不另算一条，也不会抄到留下的那条上。`
+    : `Recounted for this scope: ${englishCount(counts.tagged, 'bookmark')} still ${counts.tagged === 1 ? 'has' : 'have'} tags, and ${englishCount(counts.noted, 'bookmark')} still ${counts.noted === 1 ? 'has' : 'have'} a note. A removed tag is not counted again, and it is not copied onto the one you kept.`;
+}
 function duplicateRemovalLinesFromCounts(keptMeta, removedMeta) {
   const kept = keptMeta || {};
   const removed = removedMeta || {};
@@ -4738,7 +4756,7 @@ function duplicateUndoStatus(detail) {
   const lead = zh
     ? `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
     : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`;
-  return [lead, meta, duplicateHealthUndoCopy(detail), again].filter(Boolean).join(' ');
+  return [lead, meta, duplicateTagRecountCopy(detail.tagFacts), duplicateHealthUndoCopy(detail), again].filter(Boolean).join(' ');
 }
 function duplicateRemovalStatus(detail) {
   if (!detail || typeof detail !== 'object') return '';
@@ -4754,7 +4772,8 @@ function duplicateRemovalStatus(detail) {
   const again = zh
     ? '撤销后会按这个范围再数一次。再删仍要先确认。'
     : 'Undo counts this scope again. Removing them again asks first.';
-  return [lead, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
+  const tags = duplicateTagRecountCopy(detail.tagFacts);
+  return [lead, tags, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
 }
 function showDuplicateRemovalStatus(detail) {
   const node = duplicateRemovalStatusNode();
@@ -4780,7 +4799,7 @@ function rewriteDuplicateRemovalStatus() {
   }
   if (detail.kind === 'undo' || detail.kind === 'remove') {
     const counts = duplicateScopeCounts();
-    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
+    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
     node.dataset.detail = JSON.stringify(detail);
   }
   node.textContent = duplicateRemovalStatus(detail);
@@ -4936,7 +4955,7 @@ async function removeDuplicateGroups(plans, button) {
         node.textContent = duplicateRemovalNote(removalDetail);
       }
       const counts = duplicateScopeCounts();
-      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, removedResults, keptResult, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
+      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), removedResults, keptResult, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
       showDuplicateRemovalStatus(duplicateDetail);
       toast([t('duplicateRemovedToast', { count: removed }), duplicateRemovalStatus(duplicateDetail)].filter(Boolean).join(' '), { key: 'duplicateRemovalStatus', args: duplicateDetail });
       await noteIndexAfterChange('remove', removed, '#duplicates-list');
@@ -5030,7 +5049,7 @@ async function undoRemoval(entry, button) {
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
       await refresh();
       const counts = duplicateScopeCounts();
-      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts(), importId: restoredId };
+      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts(), importId: restoredId };
       showDuplicateRemovalStatus(undoDetail);
       const undoLine = duplicateUndoStatus(undoDetail);
       const undoLead = backToSearch ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));

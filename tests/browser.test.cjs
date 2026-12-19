@@ -14747,3 +14747,118 @@ test('onboarding permission denial keeps a continue path for the current page', 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('removing a duplicate says where its tags go and recounts the ones left', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const requests = [];
+  server.on('request', req => requests.push(req.url));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'keep', title: 'Kept page', url: 'https://pair.example/same', parentId: 'shelf', index: 0 },
+        { id: 'drop', title: 'Twin page', url: 'https://pair.example/same#later', parentId: 'shelf', index: 1 },
+        { id: 'solo', title: 'Solo page', url: 'https://pair.example/solo', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local.set({
+        metadata: {
+          keep: { note: 'pond note', tags: ['maple'] },
+          drop: { tags: ['cedar'] },
+          solo: { tags: ['birch'] },
+          side: { note: 'side note', tags: ['oak'] },
+        },
+      });
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    await page.locator('.duplicate-group').first().waitFor();
+    const group = page.locator('.duplicate-group').filter({ hasText: 'Twin page' });
+    await group.getByRole('radio', { name: '留下' }).nth(0).check();
+    await group.getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('还剩有标签 2 条'));
+    const status = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(status, /已删除 1 条/);
+    assert.match(status, /重复组重算后是 0 组/);
+    assert.match(status, /还剩有标签 2 条，有笔记 1 条/);
+    assert.match(status, /删掉的标签不另算一条，也不会抄到留下的那条上/);
+    assert.match(status, /留下的那条，笔记和标签还在这条上/);
+    assert.match(status, /删掉的 1 条，标签还跟着那一条/);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.keep.tags), ['maple']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.drop || null), null);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('还剩有标签 3 条'));
+    assert.match(await page.locator('[data-duplicate-status]').innerText(), /有笔记 2 条/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('still have tags'));
+    const english = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(english, /Removed 1/);
+    assert.match(english, /3 bookmarks still have tags/);
+    assert.match(english, /2 bookmarks still have a note/);
+    assert.match(english, /A removed tag is not counted again/);
+    assert.match(english, /not copied onto the one you kept/);
+    assert.match(english, /The note and tags on the one you kept stay with it/);
+    assert.match(english, /The tags on the removed 1 stay with that bookmark/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('1 bookmark still has tags'));
+    const drawer = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(drawer, /1 bookmark still has a note/);
+    assert.match(drawer, /Duplicate groups were counted again: 0/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    await page.locator('.bookmark-row.just-confirmed, #activity-list .bookmark-row').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('还剩有标签 3 条'));
+    const undone = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(undone, /已撤销这次删除/);
+    assert.match(undone, /标签回到了这一条上/);
+    assert.match(undone, /有笔记 1 条/);
+    assert.match(undone, /删掉的标签不另算一条/);
+    const back = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const twin = shelf.children.find(item => item.title === 'Twin page');
+      return twin ? window.testData.metadata[twin.id]?.tags || null : null;
+    });
+    assert.deepEqual(back, ['cedar']);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('3 bookmarks still have tags'));
+    const englishUndo = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(englishUndo, /Undid this removal/);
+    assert.match(englishUndo, /The tags are back on this one/);
+    assert.match(englishUndo, /1 bookmark still has a note/);
+    assert.match(englishUndo, /not copied onto the one you kept/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
