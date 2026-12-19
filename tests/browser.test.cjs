@@ -14108,3 +14108,111 @@ test('review recounts notes and tags without adding an item, in both languages',
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a batch move recounts duplicate groups in the current scope, then undo puts them back', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const requests = [];
+  server.on('request', req => requests.push(req.url));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'pair-a', title: 'Pair page', url: 'https://pair.example/same', parentId: 'shelf', index: 0 },
+        { id: 'pair-b', title: 'Pair page', url: 'https://pair.example/same', parentId: 'shelf', index: 1 },
+        { id: 'solo', title: 'Solo page', url: 'https://pair.example/solo', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'home-a', title: 'Home one', url: 'https://pair.example/same', parentId: 'drawer', index: 0 },
+        { id: 'home-b', title: 'Home two', url: 'https://pair.example/drawer-b', parentId: 'drawer', index: 1 },
+        { id: 'home-c', title: 'Home three', url: 'https://pair.example/drawer-c', parentId: 'drawer', index: 2 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.innerText || '').includes('显示 1 / 1 组'));
+    assert.match(await page.locator('#duplicates-list').innerText(), /这个范围的重复组 1 组/);
+    await page.locator('[data-view="organize"]').evaluate(node => node.click());
+    const row = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Pair page' }).first();
+    await row.waitFor();
+    await row.locator('input[type="checkbox"]').evaluate(node => node.click());
+    await page.locator('#apply-suggestions').evaluate(node => node.click());
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('从 1 组变成 0 组'));
+    const moved = await page.locator('#organize-result').innerText();
+    assert.match(moved, /已移动 1 条/);
+    assert.match(moved, /这一批移动了 1 条/);
+    assert.match(moved, /1 条离开了这里的一组/);
+    assert.match(moved, /0 条新进了这里的一组/);
+    assert.match(moved, /移动不会删书签/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'pair-a')), true);
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    const afterMove = await page.locator('#duplicates-list').innerText();
+    assert.match(afterMove, /这个范围现在没有重复组/);
+    assert.match(afterMove, /从 1 组变成 0 组/);
+    assert.match(afterMove, /1 条离开了这里的一组/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('.batch-duplicate-cross')?.innerText || '').includes('从 0 组变成 1 组'));
+    const drawer = await page.locator('#duplicates-list').innerText();
+    assert.match(drawer, /显示 1 /);
+    assert.match(drawer, /1 条新进了这里的一组/);
+    assert.match(drawer, /0 条离开了这里的一组/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('.batch-duplicate-cross')?.innerText || '').includes('went from 0 groups to 1 group'));
+    const englishDrawer = await page.locator('#duplicates-list').innerText();
+    assert.match(englishDrawer, /This batch moved 1 bookmark/);
+    assert.match(englishDrawer, /1 bookmark joined a group here/);
+    assert.match(englishDrawer, /0 bookmarks left a group here/);
+    assert.match(englishDrawer, /Moving does not remove a bookmark/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('.batch-duplicate-cross')?.innerText || '').includes('went from 1 group to 0 groups'));
+    await page.locator('[data-view="organize"]').evaluate(node => node.click());
+    const englishResult = await page.locator('#organize-result').innerText();
+    assert.match(englishResult, /went from 1 group to 0 groups/);
+    assert.match(englishResult, /1 bookmark left a group here/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    await page.getByRole('button', { name: '撤销这一批' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('从 0 组变成 1 组'));
+    const undone = await page.locator('#organize-result').innerText();
+    assert.match(undone, /放回了 1 条/);
+    assert.match(undone, /这一批移动了 1 条/);
+    assert.match(undone, /1 条新进了这里的一组/);
+    assert.match(undone, /0 条离开了这里的一组/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.filter(item => item.id === 'pair-a' || item.id === 'pair-b').length), 2);
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    const restored = await page.locator('#duplicates-list').innerText();
+    assert.match(restored, /这个范围的重复组 1 组/);
+    assert.match(restored, /从 0 组变成 1 组/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('.batch-duplicate-cross')?.innerText || '').includes('went from 0 groups to 1 group'));
+    assert.match(await page.locator('#duplicates-list').innerText(), /Undo puts them back and counts this scope again/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
