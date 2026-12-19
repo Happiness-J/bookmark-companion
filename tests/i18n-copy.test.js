@@ -749,6 +749,14 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(strings.zh.inboxEmpty, /现在看的这个目录/);
   assert.match(strings.zh.inboxEmpty, /不再算新添加/);
   assert.match(app, /inboxScope = looking === 'all' \? allBookmarks : scopedBookmarks/);
+  assert.match(app, /function inboxNoteTagCountCopy/);
+  assert.match(app, /function inboxNoteTagRecountCopy/);
+  assert.match(app, /do not add an item to review on their own/);
+  assert.match(app, /不按笔记或标签个数另算一条/);
+  assert.match(app, /does not add or drop an item from review/);
+  assert.match(app, /加上或去掉笔记、标签不会让一条进出待处理/);
+  assert.match(app, /noteInboxRecount/);
+
   assert.equal(strings.en.duplicateGroupCount, 'Showing {shown} of {total}');
   assert.equal(strings.zh.duplicateGroupCount, '显示 {shown} / {total} 组');
   assert.equal(strings.en.duplicateMore.includes('{rest} are not on this page'), true);

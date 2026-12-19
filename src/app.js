@@ -438,12 +438,25 @@ function syncBookmarkDenial() {
     const removedNow = args?.removed === true;
     const changedElsewhere = args?.elsewhere === true;
     const recount = searchQuery ? tagSearchRecountCopy(searchQuery) : '';
+    const inbox = inboxNoteTagRecountCopy();
     const lead = changedElsewhere
       ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这些标签。' : 'Tags were saved from this page. What the other page had open is not what stayed. A later analysis does not replace these tags.')
       : removedNow
       ? (language === 'zh' ? '标签已去掉。书签和摘要还在。以后的分析不会再写回标签。' : 'Tags removed. The bookmark and summary are still there. A later analysis will not write tags back.')
       : (language === 'zh' ? '标签已保存。书签和摘要没有改动。以后的分析不会盖掉这些标签。' : 'Tags saved. The bookmark and summary were not changed. A later analysis does not replace these tags.');
-    toastNode.textContent = [lead, recount].filter(Boolean).join(' ');
+    toastNode.textContent = [lead, recount, inbox].filter(Boolean).join(' ');
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'noteInboxRecount') {
+    const removedNow = args?.removed === true;
+    const changedElsewhere = args?.elsewhere === true;
+    const inbox = inboxNoteTagRecountCopy();
+    const lead = changedElsewhere
+      ? (language === 'zh' ? '笔记已按这一页保存。另一页刚才打开的内容和现在留下的不一样。按意思找不含这篇笔记。' : 'The note was saved from this page. What the other page had open is not what stayed. Search by meaning does not include this note.')
+      : removedNow
+      ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.')
+      : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.');
+    toastNode.textContent = [lead, inbox].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'healthPermissionDenied') {
@@ -2110,12 +2123,13 @@ async function saveUserTags(bookmark, value, button) {
     const removedNow = !(Array.isArray(metadata[bookmark.id]?.tags) && metadata[bookmark.id].tags.some(tag => String(tag).trim()));
     const searchQuery = $('#search-input')?.value.trim() || '';
     const recount = view === 'library' && searchQuery ? tagSearchRecountCopy(searchQuery) : '';
+    const inbox = inboxNoteTagRecountCopy();
     const lead = changedElsewhere
       ? (language === 'zh' ? '标签已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这些标签。' : 'Tags were saved from this page. What the other page had open is not what stayed. A later analysis does not replace these tags.')
       : removedNow
       ? (language === 'zh' ? '标签已去掉。书签和摘要还在。以后的分析不会再写回标签。' : 'Tags removed. The bookmark and summary are still there. A later analysis will not write tags back.')
       : (language === 'zh' ? '标签已保存。书签和摘要没有改动。以后的分析不会盖掉这些标签。' : 'Tags saved. The bookmark and summary were not changed. A later analysis does not replace these tags.');
-    toast([lead, recount].filter(Boolean).join(' '), searchQuery && view === 'library' ? { key: 'tagSearchRecount', args: { removed: removedNow, elsewhere: changedElsewhere } } : {});
+    toast([lead, recount, inbox].filter(Boolean).join(' '), { key: 'tagSearchRecount', args: { removed: removedNow, elsewhere: changedElsewhere } });
     render();
   } catch (error) {
     button.disabled = false;
@@ -2151,9 +2165,13 @@ async function saveUserNote(bookmark, value, button) {
     });
     const changedElsewhere = openedNote !== storedNote && openedNote !== value;
     const removedNow = !noteText(metadata[bookmark.id]).trim();
-    toast(changedElsewhere
+    const inbox = inboxNoteTagRecountCopy();
+    const lead = changedElsewhere
       ? (language === 'zh' ? '笔记已按这一页保存。另一页刚才打开的内容和现在留下的不一样。按意思找不含这篇笔记。' : 'The note was saved from this page. What the other page had open is not what stayed. Search by meaning does not include this note.')
-      : removedNow ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.') : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.'));
+      : removedNow
+      ? (language === 'zh' ? '笔记已去掉。书签还在。按意思找本来也不含这篇笔记。' : 'Note removed. The bookmark is still there. Search by meaning did not include this note.')
+      : (language === 'zh' ? '笔记已保存。没有改动书签。按意思找不含这篇笔记，已有向量不用为此重建。' : 'Note saved. The bookmark was not changed. Search by meaning does not include this note, so the saved vector does not need a rebuild for it.');
+    toast([lead, inbox].filter(Boolean).join(' '), { key: 'noteInboxRecount', args: { removed: removedNow, elsewhere: changedElsewhere } });
     render();
   } catch (error) {
     button.disabled = false;
@@ -3333,9 +3351,10 @@ function renderInbox() {
   const pauseCount = analysisPauseInboxNote();
   const acceptedCount = [acceptedSuggestionCopy(items), ignoredSuggestionCopy(items)].filter(Boolean).join(' ');
   const importedCount = importInboxCopy(importInboxFacts());
+  const metaCount = inboxNoteTagCountCopy(items);
   if (count) count.textContent = [items.length
     ? `${scopeCount}${t('inboxListed', { count: language === 'zh' ? items.length : englishCount(items.length, 'item'), listed: inboxListed })}`
-    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), pauseCount, acceptedCount, importedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
+    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), metaCount, pauseCount, acceptedCount, importedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
   if (!hasBookmarkPermission) {
     const banner = deniedPageLine();
     if (count) count.textContent = [deniedReviewLine(), importedCount, banner].filter(Boolean).join(' ');
@@ -4242,6 +4261,62 @@ function duplicateRemovalStatusNode() {
 function duplicateScopeCounts() {
   const groups = findDuplicateGroups(scopedBookmarks);
   return { bookmarks: scopedBookmarks.length, groups: groups.exact.length + groups.possible.length };
+}
+
+function entryHasNote(entry) {
+  return Boolean(noteText(entry).trim());
+}
+function entryHasTags(entry) {
+  return Array.isArray(entry?.tags) && entry.tags.some(tag => typeof tag === 'string' && tag.trim());
+}
+function inboxItemsNow() {
+  const looking = $('#scope-select')?.value || 'all';
+  const inboxScope = looking === 'all' ? allBookmarks : scopedBookmarks;
+  const previousScope = scopedBookmarks;
+  scopedBookmarks = inboxScope;
+  let recommended;
+  try { recommended = new Set(suggestions().map(item => item.bookmark.id)); }
+  finally { scopedBookmarks = previousScope; }
+  const template = currentInboxTemplate();
+  const form = $('#inbox-filter-new');
+  const filters = form ? inboxFiltersFromForm(template) : template.filters;
+  return filterInboxItems(inboxScope, { template: { ...template, filters, scope: 'all' }, newIds: newBookmarkSet, suggestionIds: recommended, checks, ancestorsOf: ancestorIdsOf });
+}
+function inboxNoteTagFacts(items = inboxItemsNow()) {
+  const list = Array.isArray(items) ? items : [];
+  let notes = 0;
+  let tags = 0;
+  let both = 0;
+  for (const item of list) {
+    const entry = metadata[item.id];
+    const hasNote = entryHasNote(entry);
+    const hasTags = entryHasTags(entry);
+    if (hasNote) notes += 1;
+    if (hasTags) tags += 1;
+    if (hasNote && hasTags) both += 1;
+  }
+  const looking = $('#scope-select')?.value || 'all';
+  return { total: list.length, notes, tags, both, scope: analysisScopeTitle(looking) };
+}
+function inboxNoteTagCountCopy(items) {
+  const facts = inboxNoteTagFacts(items);
+  const zh = language === 'zh';
+  if (!facts.total && !facts.notes && !facts.tags) {
+    return zh
+      ? '其中有笔记 0 条，有标签 0 条。笔记和标签不单独增加待处理。'
+      : '0 with a note and 0 with tags among them. A note or tags do not add an item to review on their own.';
+  }
+  return zh
+    ? `其中有笔记 ${facts.notes} 条，有标签 ${facts.tags} 条${facts.both ? `，笔记和标签都有的 ${facts.both} 条` : ''}。按当前范围和筛选来数，不按笔记或标签个数另算一条。`
+    : `${englishCount(facts.notes, 'item')} with a note and ${englishCount(facts.tags, 'item')} with tags among them${facts.both ? `, ${englishCount(facts.both, 'item')} with both` : ''}. The count follows this scope and these filters, not one extra item per note or tag.`;
+}
+function inboxNoteTagRecountCopy() {
+  const facts = inboxNoteTagFacts();
+  const zh = language === 'zh';
+  const scope = zh ? `「${facts.scope}」` : `“${facts.scope}”`;
+  return zh
+    ? `待处理按现在的范围重数，仍是 ${facts.total} 条。其中有笔记 ${facts.notes} 条，有标签 ${facts.tags} 条。范围是${scope}。加上或去掉笔记、标签不会让一条进出待处理。`
+    : `Review recounts this scope and is still ${englishCount(facts.total, 'item')}. ${englishCount(facts.notes, 'item')} ${facts.notes === 1 ? 'has' : 'have'} a note and ${englishCount(facts.tags, 'item')} ${facts.tags === 1 ? 'has' : 'have'} tags. The scope is ${scope}. Adding or removing a note or tags does not add or drop an item from review.`;
 }
 function inboxNewDuplicateFacts() {
   const looking = $('#scope-select')?.value || 'all';

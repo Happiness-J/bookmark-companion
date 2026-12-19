@@ -13980,3 +13980,131 @@ test('a protected folder suggestion stays listed and accepting it does not move'
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('review recounts notes and tags without adding an item, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 1, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; window.testData.newBookmarksSince = 1; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('3 items to review'));
+    const before = await page.locator('#inbox-count').innerText();
+    assert.match(before, /in “All bookmarks”/);
+    assert.match(before, /0 items with a note and 0 items with tags among them/);
+    assert.match(before, /not one extra item per note or tag/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    const open = page.locator('#library-list .bookmark-row').filter({ hasText: 'Open page' });
+    await open.getByRole('button', { name: 'Add note', exact: true }).evaluate(node => node.click());
+    await open.locator('[data-note-editor] textarea').fill('a shelf line');
+    await open.getByRole('button', { name: 'Save note' }).evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Review recounts this scope and is still 3 items'));
+    const noted = await page.locator('#toast').innerText();
+    assert.match(noted, /Note saved/);
+    assert.match(noted, /1 item has a note and 0 items have tags/);
+    assert.match(noted, /The scope is “All bookmarks”/);
+    assert.match(noted, /does not add or drop an item from review/);
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    const count = await page.locator('#inbox-count').innerText();
+    assert.match(count, /3 items to review · 3 listed/);
+    assert.match(count, /1 item with a note and 0 items with tags among them/);
+    assert.match(await page.locator('#inbox-list .bookmark-row').filter({ hasText: 'Open page' }).innerText(), /Note: a shelf line/);
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    await open.getByRole('button', { name: 'Add tags', exact: true }).evaluate(node => node.click());
+    await open.locator('[data-tag-editor] input').fill('cedar, maple');
+    await open.getByRole('button', { name: 'Save tags' }).evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 item has a note and 1 item has tags'));
+    assert.match(await page.locator('#toast').innerText(), /Tags saved/);
+    assert.match(await page.locator('#toast').innerText(), /still 3 items/);
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    assert.match(await page.locator('#inbox-count').innerText(), /1 item with a note and 1 item with tags among them, 1 item with both/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    const held = page.locator('#library-list .bookmark-row').filter({ hasText: 'Held page' });
+    await held.getByRole('button', { name: 'Add tags', exact: true }).evaluate(node => node.click());
+    await held.locator('[data-tag-editor] input').fill('cedar');
+    await held.getByRole('button', { name: 'Save tags' }).evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 item has a note and 2 items have tags'));
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    assert.match(await page.locator('#inbox-count').innerText(), /1 item with a note and 2 items with tags among them, 1 item with both/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('1 item to review'));
+    const drawer = await page.locator('#inbox-count').innerText();
+    assert.match(drawer, /in “Bookmarks bar \/ Drawer”/);
+    assert.match(drawer, /0 items with a note and 0 items with tags/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 1);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('2 items with tags'));
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('待处理按现在的范围重数，仍是 3 条'));
+    const chineseToast = await page.locator('#toast').innerText();
+    assert.match(chineseToast, /标签已保存/);
+    assert.match(chineseToast, /其中有笔记 1 条，有标签 2 条/);
+    assert.match(chineseToast, /范围是「全部书签」/);
+    const chinese = await page.locator('#inbox-count').innerText();
+    assert.match(chinese, /「全部书签」里 3 条待处理 · 已列出 3/);
+    assert.match(chinese, /其中有笔记 1 条，有标签 2 条/);
+    assert.match(chinese, /笔记和标签都有的 1 条/);
+    assert.match(chinese, /不按笔记或标签个数另算一条/);
+    assert.match(await page.locator('#inbox-list .bookmark-row').filter({ hasText: 'Open page' }).innerText(), /笔记: a shelf line/);
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    const openZh = page.locator('#library-list .bookmark-row').filter({ hasText: 'Open page' });
+    await openZh.getByRole('button', { name: '编辑笔记' }).evaluate(node => node.click());
+    await openZh.locator('[data-note-editor] textarea').fill('');
+    await openZh.getByRole('button', { name: '保存笔记' }).evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('其中有笔记 0 条，有标签 2 条'));
+    const cleared = await page.locator('#toast').innerText();
+    assert.match(cleared, /笔记已去掉/);
+    assert.match(cleared, /待处理按现在的范围重数，仍是 3 条/);
+    assert.match(cleared, /范围是「全部书签」/);
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    assert.match(await page.locator('#inbox-count').innerText(), /其中有笔记 0 条，有标签 2 条/);
+    assert.doesNotMatch(await page.locator('#inbox-count').innerText(), /笔记和标签都有的/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.open.note), undefined);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.open.tags), ['cedar', 'maple']);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('0 items have a note and 2 items have tags'));
+    assert.match(await page.locator('#inbox-count').innerText(), /0 items with a note and 2 items with tags/);
+    assert.match(await page.locator('#inbox-count').innerText(), /3 items to review/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
