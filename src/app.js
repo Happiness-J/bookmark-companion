@@ -557,6 +557,7 @@ async function translate() {
   const checkButton = $('#check-links');
   if (checkButton && !controller) checkButton.textContent = t('checkLinks', { scope: libraryScopeName() });
   rewriteExportDuplicateStatus();
+  rewriteClearKeptStatus();
   paintSearchToggle();
   paintRunAiLabel();
   // Rewriting option labels clears a select that is not on its first option.
@@ -857,6 +858,7 @@ async function updateScope({reset = true} = {}) {
       : t('exportBookmarksScoped', { scope: libraryScopeName() });
   }
   rewriteExportDuplicateStatus();
+  rewriteClearKeptStatus();
   // A finish line belongs to the run that produced it. Leaving it up after
   // the folder changes makes "looked at 5" sit next to an empty folder.
   const progress = $('#check-progress');
@@ -1097,7 +1099,13 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   await showUpdateNotice();
   const peerDetailNow = peerDetail($('#semantic-status'));
   const peerBusy = $('#semantic-status')?.dataset.peer === '1' && !peerDetailNow.clear && !peerDetailNow.indexGone;
-  if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
+  if (!peerDetailNow.clear && $('#semantic-status')?.dataset.detail) {
+    try {
+      const own = JSON.parse($('#semantic-status').dataset.detail);
+      if (own?.kind === 'cleared') rewriteClearStatus();
+      else rememberSemanticStatus({ external: true }).catch(()=>{});
+    } catch { rememberSemanticStatus({ external: true }).catch(()=>{}); }
+  } else if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
   else rewritePeerWork();
   if ($('#protection-status')?.dataset.state === 'peer') showProtectionPeerStatus();
   if (pendingPeerIndex && !peerBusy) {
@@ -6525,10 +6533,40 @@ $('#clear-index').addEventListener('click',async()=>{
   catch { toast(language === 'zh' ? '索引没有删掉。当前这个模型的本地索引还在，笔记和记录也还在。书签没有改动。' : 'The index was not deleted. This model’s local index is still there, and so are notes and activity. Bookmarks were not changed.'); }
   finally { localIndexClear = false; store?.close(); }
 });
-function clearDataKeptLine() {
+function clearKeptSettingsLine() {
+  const sort = $('#library-sort')?.value === 'title' ? 'title' : 'recent';
+  const sortName = sort === 'title' ? t('librarySortTitle') : t('librarySortRecent');
+  const recent = $('#new-only')?.checked === true;
+  const engines = selectedSearchEngineIds();
+  const engineName = engines.length
+    ? engines.map(id => ({ google: 'Google', bing: 'Bing', ddg: 'DuckDuckGo', baidu: 'Baidu' }[id])).join(', ')
+    : (language === 'zh' ? '没有搜索引擎' : 'no search engines');
+  const languageName = language === 'zh' ? '中文' : 'English';
+  const recentName = language === 'zh'
+    ? (recent ? '授权后新添加开着' : '授权后新添加关着')
+    : (recent ? 'added since access is on' : 'added since access is off');
+  const profileCount = Array.isArray(profiles) ? profiles.length : 0;
   return language === 'zh'
-    ? '不会清掉：Chrome 书签、保护规则、已保存的服务配置（不含密钥）、授权起点、语言、排序、搜索设置。密钥本来就不会被保存。'
-    : 'Leaves Chrome bookmarks, protection rules, saved provider profiles (never the key), the access baseline, language, sort and search settings. The key is never stored.';
+    ? `留下的设置仍是：语言${languageName}，排序${sortName}，${recentName}，搜索引擎 ${engineName}。已保存的服务配置 ${profileCount} 个，不含密钥。`
+    : `Settings that stay: language ${languageName}, sort ${sortName}, ${recentName}, search engines ${engineName}. Saved provider profiles: ${profileCount === 1 ? '1 profile' : profileCount + ' profiles'}, never the key.`;
+}
+function clearDataKeptLine() {
+  const settings = clearKeptSettingsLine();
+  return language === 'zh'
+    ? `不会清掉：Chrome 书签、保护规则、已保存的服务配置（不含密钥）、授权起点。${settings}密钥本来就不会被保存。`
+    : `Leaves Chrome bookmarks, protection rules, saved provider profiles (never the key) and the access baseline. ${settings} The key is never stored.`;
+}
+function showClearKeptStatus() {
+  const node = $('#clear-kept-status');
+  if (!node) return;
+  node.hidden = false;
+  node.dataset.kept = '1';
+  node.textContent = clearKeptSettingsLine();
+}
+function rewriteClearKeptStatus() {
+  const node = $('#clear-kept-status');
+  if (!node || node.dataset.kept !== '1') return;
+  node.textContent = clearKeptSettingsLine();
 }
 function clearDataBody(counts) {
   return `${clearDataCountLine(counts)}\n${clearDataKeptLine()}`;
@@ -6568,6 +6606,7 @@ $('#clear-data').addEventListener('click',async()=>{
   if (!navigator.locks?.request) return toast(t('grantError'));
   let failedAfterIndex = false;
   localDataClear = true;
+  let clearedThisPage = false;
   try {
     await navigator.locks.request('bookmark-companion-analysis',{ifAvailable:true},async analysisLock=>{
       if (!analysisLock) throw new Error('busy');
@@ -6591,6 +6630,8 @@ $('#clear-data').addEventListener('click',async()=>{
     const accessStill = await chrome.permissions.contains({ permissions: ['bookmarks'] });
     const clearedLine = clearedIndexLine(accessStill);
     showSemanticStatus(clearedLine, { kind: 'cleared', accessStill });
+    clearedThisPage = true;
+    showClearKeptStatus();
     const statusNode = $('#semantic-status');
     if (statusNode) statusNode.dataset.hold = '1';
     toast(clearedLine);
@@ -6607,7 +6648,10 @@ $('#clear-data').addEventListener('click',async()=>{
       : (language === 'zh'
         ? '没有清除。笔记、记录和按意思找的索引都还在。书签没有改动。'
         : 'Nothing was cleared. Notes, activity and the search-by-meaning index are still here. Bookmarks were not changed.'));
-  } finally { localDataClear = false; }
+  } finally {
+    localDataClear = false;
+    if (clearedThisPage) rewriteClearStatus();
+  }
 });
 function focusAfterSelection(button) {
   const row = document.querySelector('#organize-list .bookmark-row');
@@ -6847,6 +6891,7 @@ $('#search-input').addEventListener('keydown',event=>{
 });
 $('#new-only').addEventListener('change', () => {
   displayLimit = 50;
+  rewriteClearKeptStatus();
   const checked = $('#new-only').checked;
   chrome.storage.local.set({ newOnly: checked }).catch(error => {
     $('#new-only').checked = !checked;
@@ -6857,6 +6902,7 @@ $('#new-only').addEventListener('change', () => {
 });
 $('#library-sort').addEventListener('change', () => {
   displayLimit = 50;
+  rewriteClearKeptStatus();
   const next = $('#library-sort').value === 'title' ? 'title' : 'recent';
   chrome.storage.local.set({ librarySort: next }).catch(error => {
     $('#library-sort').value = next === 'title' ? 'recent' : 'title';
@@ -6885,6 +6931,7 @@ for (const id of ['google','bing','ddg','baidu']) {
       renderPermissionStatus();
     });
     renderPermissionStatus();
+    rewriteClearKeptStatus();
     const status = $('#semantic-status');
     if (status && !semanticActive && status.dataset.peer !== '1') {
       status.dataset.engineNote = '1';

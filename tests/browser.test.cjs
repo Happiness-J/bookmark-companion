@@ -778,7 +778,10 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(clearEnglish, /1 saved review view/);
     assert.match(clearEnglish, /1 custom local preset/);
     assert.match(clearEnglish, /Leaves Chrome bookmarks/);
-    assert.match(clearEnglish, /sort and search settings/);
+    assert.match(clearEnglish, /Settings that stay: language English, sort By title/);
+    assert.match(clearEnglish, /added since access is off/);
+    assert.match(clearEnglish, /search engines DuckDuckGo/);
+    assert.match(clearEnglish, /1 profile/);
     assert.match(clearEnglish, /Delete this extension data\?/);
     assert.equal(clearEnglish.includes('清除这些插件数据'), false);
     await page.evaluate(() => document.querySelector('#language-toggle').click());
@@ -817,6 +820,31 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(await page.locator('#semantic-status').textContent(), /needs a new index/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('本地向量索引也清掉了'));
+    await page.locator('[data-view="settings"]').click();
+    const keptAfter = await page.locator('#clear-kept-status').innerText();
+    assert.match(keptAfter, /留下的设置仍是：语言中文，排序按标题/);
+    assert.match(keptAfter, /授权后新添加关着/);
+    assert.match(keptAfter, /搜索引擎 DuckDuckGo/);
+    assert.match(keptAfter, /已保存的服务配置 1 个/);
+    await page.locator('#library-sort').selectOption('recent', { force: true });
+    await page.locator('#new-only').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#engine-ddg').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#engine-baidu').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.waitForFunction(() => (document.querySelector('#clear-kept-status')?.textContent || '').includes('排序最近添加'));
+    const keptChanged = await page.locator('#clear-kept-status').innerText();
+    assert.match(keptChanged, /授权后新添加开着/);
+    assert.match(keptChanged, /搜索引擎 Baidu/);
+    assert.equal(keptChanged.includes('DuckDuckGo'), false);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#clear-kept-status')?.textContent || '').includes('Settings that stay'));
+    const keptEnglish = await page.locator('#clear-kept-status').innerText();
+    assert.match(keptEnglish, /language English/);
+    assert.match(keptEnglish, /sort Recently added/);
+    assert.match(keptEnglish, /added since access is on/);
+    assert.match(keptEnglish, /search engines Baidu/);
+    assert.match(keptEnglish, /1 profile/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#clear-kept-status')?.textContent || '').includes('语言中文'));
     const indexLeft = await page.evaluate(async () => {
       const db = await new Promise((resolve, reject) => {
         const request = indexedDB.open('bookmark-companion-semantic-index');
@@ -5074,6 +5102,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     assert.match(clearBody, /0 search-by-meaning vectors/);
     assert.match(clearBody, /the access baseline/);
     assert.match(clearBody, /Leaves Chrome bookmarks/);
+    assert.match(clearBody, /Settings that stay/);
     await page.clickConfirm(true);
     await page.waitForFunction(() => window.testData.metadata && Object.keys(window.testData.metadata).length === 0);
     assert.deepEqual(await page.evaluate(() => window.testData.metadata), {});
@@ -10724,6 +10753,7 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     assert.match(dialog, /2 notes/);
     assert.match(dialog, /2 summaries/);
     assert.match(dialog, /Leaves Chrome bookmarks, protection rules/);
+    assert.match(dialog, /Settings that stay/);
     await page.evaluate(() => document.querySelector('#language-toggle').click());
     await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('保护规则'));
     const zhDialog = await page.locator('#action-confirm').innerText();
