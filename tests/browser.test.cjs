@@ -13141,3 +13141,101 @@ test('a large paused analysis names each batch of 20 beside the review page, and
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('search results mark duplicate groups, and removing one recounts the search beside the scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'extra', title: 'Extra page', url: 'https://pair.example/kept?utm_source=ad', parentId: 'shelf', index: 1, dateAdded: 30 },
+        { id: 'near', title: 'Near page', url: 'https://pair.example/near', parentId: 'shelf', index: 2, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other page', url: 'https://pair.example/near', parentId: 'drawer', index: 0, dateAdded: 10 },
+        { id: 'solo', title: 'Solo page', url: 'https://pair.example/solo', parentId: 'drawer', index: 1, dateAdded: 8 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('pair.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 duplicate groups in these results'));
+    const count = await page.locator('#library-count').innerText();
+    assert.match(count, /Showing 5 of 5/);
+    assert.match(count, /The duplicate page recounts the current folder, not this search/);
+    const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    const extra = page.locator('#library-list .bookmark-row').filter({ hasText: 'Extra page' });
+    const near = page.locator('#library-list .bookmark-row').filter({ hasText: 'Near page' });
+    const solo = page.locator('#library-list .bookmark-row').filter({ hasText: 'Solo page' });
+    assert.match(await kept.innerText(), /Duplicate group: a possible duplicate/);
+    assert.match(await extra.innerText(), /Duplicate group: a possible duplicate/);
+    assert.match(await near.innerText(), /Duplicate group: an exact duplicate/);
+    assert.doesNotMatch(await solo.innerText(), /Duplicate group/);
+    assert.match(await kept.innerText(), /The search text stays/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    await extra.getByRole('button', { name: 'Remove bookmark' }).click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /The search and the filters stay/);
+    assert.match(confirm, /this row leaves the results/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Search results now show 4 results'));
+    const progress = await page.locator('#check-progress').innerText();
+    assert.match(progress, /This scope now has 4/);
+    assert.match(progress, /Duplicate groups: 1/);
+    assert.match(progress, /with 1 duplicate group/);
+    assert.match(progress, /The duplicate page recounts the current folder: 1 group, not this search/);
+    assert.match(progress, /The search text stays/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    assert.match(await page.locator('#library-count').innerText(), /1 duplicate group in these results/);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Extra page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('搜索结果现在 4 条'));
+    const zh = await page.locator('#check-progress').innerText();
+    assert.match(zh, /当前范围现在 4 条/);
+    assert.match(zh, /重复组现在 1 组/);
+    assert.match(zh, /其中重复 1 组/);
+    assert.match(zh, /重复页按当前范围重数，现在 1 组，不是这个搜索条数/);
+    assert.match(zh, /搜索词还在/);
+    const zhCount = await page.locator('#library-count').innerText();
+    assert.match(zhCount, /搜索结果里有 1 组重复/);
+    assert.match(zhCount, /重复页按当前范围重数，不是这个搜索条数/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Near page' }).innerText(), /重复组：完全重复/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Other page' }).innerText(), /重复组：完全重复/);
+    assert.doesNotMatch(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' }).innerText(), /重复组/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.textContent || '').includes('1 组'));
+    const duplicates = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicates, /完全重复/);
+    assert.doesNotMatch(duplicates, /可能重复/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

@@ -640,16 +640,29 @@ async function translate() {
   if ($('#permission-status')?.childElementCount) renderPermissionStatus().catch(() => {});
 }
 
+function searchRemovalLine(query) {
+  if (!query) return '';
+  const searchRecount = searchRemovalRecount(query);
+  return language === 'zh'
+    ? `搜索词还在。搜索结果现在 ${searchRecount.shown} 条，其中重复 ${searchRecount.groups} 组。重复页按当前范围重数，现在 ${searchRecount.scopeGroups} 组，不是这个搜索条数。`
+    : `The search text stays. Search results now show ${englishCount(searchRecount.shown, 'result')}, with ${englishCount(searchRecount.groups, 'duplicate group')}. The duplicate page recounts the current folder: ${englishCount(searchRecount.scopeGroups, 'group')}, not this search.`;
+}
+function removedBookmarkProgress(searchQuery) {
+  const left = scopedBookmarks;
+  const summary = summarizeHealthResults(left, checks);
+  const groups = findDuplicateGroups(left);
+  const groupCount = groups.exact.length + groups.possible.length;
+  const suggestionCount = suggestions().length;
+  const searchLine = searchQuery ? searchRemovalLine(searchQuery) : '';
+  return language === 'zh'
+    ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left.length} 条。已保存的检查结果 ${summary.total} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面。${searchLine}`
+    : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left.length}. Saved checks: ${summary.total}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included. ${searchLine}`;
+}
 function rewriteHealthHold(text) {
   const zh = language === 'zh';
   if (/这一条已删除|This one is removed/.test(text)) {
-    const left = scopedBookmarks.length;
-    const summary = summarizeHealthResults(scopedBookmarks, checks);
-    const groups = findDuplicateGroups(scopedBookmarks);
-    const groupCount = groups.exact.length + groups.possible.length;
-    return zh
-      ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left} 条。已保存的检查结果 ${summary.total} 条。重复组现在 ${groupCount} 组。`
-      : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left}. Saved checks: ${summary.total}. Duplicate groups: ${groupCount}.`;
+    const searchQuery = $('#check-progress')?.dataset.searchRecount === '1' ? ($('#search-input')?.value.trim() || '') : '';
+    return removedBookmarkProgress(searchQuery);
   }
   if (/已恢复这一条|Restored this one/.test(text)) {
     const summary = summarizeHealthResults(scopedBookmarks, checks);
@@ -2172,7 +2185,13 @@ function renderLibrary() {
       ? ` · 其中打不开 ${failedInSearch} 条。失效筛选按当前范围重数，不是这个搜索条数。`
       : ` · ${englishCount(failedInSearch, 'result')} did not open. The broken filter recounts the current folder, not this search.`)
     : '';
-  const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${protectedCount}${failedCount}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
+  const duplicateInSearch = query ? searchDuplicateFacts(list) : null;
+  const duplicateCount = duplicateInSearch
+    ? (language === 'zh'
+      ? ` · 搜索结果里有 ${duplicateInSearch.groups} 组重复。重复页按当前范围重数，不是这个搜索条数。`
+      : ` · ${englishCount(duplicateInSearch.groups, 'duplicate group')} in these results. The duplicate page recounts the current folder, not this search.`)
+    : '';
+  const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${protectedCount}${failedCount}${duplicateCount}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
   const listed = Math.min(list.length, displayLimit);
   const counted = !query || searchAll
     ? countTotal
@@ -2291,6 +2310,8 @@ function renderLibrary() {
           ? `链接结果：打不开。失效筛选按当前范围重数，搜索词还在。`
           : 'Link result: did not open. The broken filter recounts the current folder. The search text stays.'));
       }
+      const duplicateCopy = searchDuplicateRowCopy(bookmark, duplicateInSearch);
+      if (duplicateCopy) main.append(el('div', 'bookmark-why search-duplicate-result', duplicateCopy));
     }
     if (query) libraryRows.push(row);
     if (!bookmark.managed) {
@@ -5769,6 +5790,57 @@ async function retryHealthCheck(bookmark, button) {
     button.disabled = false;
   } finally { healthRetryActive = false; }
 }
+
+function searchDuplicateFacts(bookmarks) {
+  const groups = findDuplicateGroups(bookmarks);
+  const membership = new Map();
+  const remember = (group, type) => {
+    for (const item of group) {
+      const current = membership.get(item.id) || { exact: false, possible: false };
+      current[type] = true;
+      membership.set(item.id, current);
+    }
+  };
+  groups.exact.forEach(group => remember(group, 'exact'));
+  groups.possible.forEach(group => remember(group, 'possible'));
+  return {
+    groups: groups.exact.length + groups.possible.length,
+    exact: groups.exact.length,
+    possible: groups.possible.length,
+    membership,
+  };
+}
+function searchDuplicateRowCopy(bookmark, facts) {
+  const mark = facts?.membership?.get(bookmark.id);
+  if (!mark) return '';
+  const zh = language === 'zh';
+  const kind = mark.exact && mark.possible
+    ? (zh ? '完全重复，也是可能重复' : 'an exact duplicate and a possible duplicate')
+    : mark.exact
+      ? (zh ? '完全重复' : 'an exact duplicate')
+      : (zh ? '可能重复' : 'a possible duplicate');
+  return zh
+    ? `重复组：${kind}。重复页按当前范围重数，不是这个搜索条数。搜索词还在。`
+    : `Duplicate group: ${kind}. The duplicate page recounts the current folder, not this search. The search text stays.`;
+}
+function searchRemovalRecount(query) {
+  const listed = libraryListedPool();
+  const searchAll = Boolean(query && !searchScopeOverride);
+  const pool = searchAll ? allBookmarks : scopedBookmarks;
+  const filtered = $('#new-only')?.checked ? pool.filter(bookmark => newBookmarkSet.has(bookmark.id)) : pool;
+  const results = query
+    ? mergeRankedResults(searchBookmarks(query, filtered, metadata, filtered.length), fuzzySearchBookmarks(query, filtered, metadata, filtered.length))
+    : filtered;
+  const facts = searchDuplicateFacts(results);
+  const scope = findDuplicateGroups(scopedBookmarks);
+  return {
+    shown: results.length,
+    groups: facts.groups,
+    scopeGroups: scope.exact.length + scope.possible.length,
+    scopeBookmarks: scopedBookmarks.length,
+  };
+}
+
 function librarySearchRemoval(bookmark) {
   const query = $('#search-input')?.value.trim() || '';
   if (!query || view !== 'library') return false;
@@ -5882,15 +5954,10 @@ async function removeCheckedBookmark(bookmark, button) {
       folderIndex = buildFolderIndex(allBookmarks, allFolders);
       if (view === 'organize' || view === 'inbox') render();
       if (node && !controller) {
-        const left = scopedBookmarks;
-        const summary = summarizeHealthResults(left, checks);
-        const groups = findDuplicateGroups(left);
-        const groupCount = groups.exact.length + groups.possible.length;
-        const suggestionCount = suggestions().length;
         node.dataset.healthHold = '1';
-        node.textContent = language === 'zh'
-          ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left.length} 条。已保存的检查结果 ${summary.total} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面。`
-          : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left.length}. Saved checks: ${summary.total}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included.`;
+        const searchQuery = fromSearch ? ($('#search-input')?.value.trim() || '') : '';
+        node.dataset.searchRecount = searchQuery ? '1' : '';
+        node.textContent = removedBookmarkProgress(searchQuery);
       }
       if (fromSearch) showView('library');
       await noteIndexAfterChange('remove', removed ? 1 : 0, fromSearch ? '#library-list' : '#health-list');

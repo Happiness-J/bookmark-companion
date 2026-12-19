@@ -352,6 +352,15 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /笔记和标签回到了这一条上/);
   assert.match(app, /Removing it again asks again/);
   assert.match(app, /再删一次会再问一次/);
+  assert.match(app, /Duplicate group:/);
+  assert.match(app, /an exact duplicate and a possible duplicate/);
+  assert.match(app, /重复组：/);
+  assert.match(app, /完全重复，也是可能重复/);
+  assert.match(app, /The duplicate page recounts the current folder, not this search/);
+  assert.match(app, /重复页按当前范围重数，不是这个搜索条数/);
+  assert.match(app, /Search results now show/);
+  assert.match(app, /搜索结果现在/);
+  assert.match(app, /searchDuplicateRowCopy/);
   assert.match(app, /A later analysis does not replace this summary/);
   assert.match(app, /以后的分析不会盖掉这篇摘要/);
   assert.match(app, /A later analysis does not replace these tags/);
