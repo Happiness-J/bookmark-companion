@@ -721,8 +721,8 @@ function searchRemovalLine(query) {
   if (!query) return '';
   const searchRecount = searchRemovalRecount(query);
   return language === 'zh'
-    ? `搜索词还在。搜索结果现在 ${searchRecount.shown} 条，其中重复 ${searchRecount.groups} 组。重复页按当前范围重数，现在 ${searchRecount.scopeGroups} 组，不是这个搜索条数。`
-    : `The search text stays. Search results now show ${englishCount(searchRecount.shown, 'result')}, with ${englishCount(searchRecount.groups, 'duplicate group')}. The duplicate page recounts the current folder: ${englishCount(searchRecount.scopeGroups, 'group')}, not this search.`;
+    ? `搜索词还在。搜索结果现在 ${searchRecount.shown} 条，其中失效 ${searchRecount.failed} 条，标了再查 ${searchRecount.marked} 条，其中重复 ${searchRecount.groups} 组。失效筛选按当前范围重数，现在 ${searchRecount.scopeFailed} 条失效，其中 ${searchRecount.scopeMarked} 条标了再查。重复页按当前范围重数，现在 ${searchRecount.scopeGroups} 组，不是这个搜索条数。`
+    : `The search text stays. Search results now show ${englishCount(searchRecount.shown, 'result')}, with ${englishCount(searchRecount.failed, 'broken mark')}, ${searchRecount.marked} marked to look at again, with ${englishCount(searchRecount.groups, 'duplicate group')}. The broken filter recounts the current folder: ${englishCount(searchRecount.scopeFailed, 'broken mark')}, ${searchRecount.scopeMarked} marked to look at again. The duplicate page recounts the current folder: ${englishCount(searchRecount.scopeGroups, 'group')}, not this search.`;
 }
 function removedBookmarkProgress(searchQuery) {
   const left = scopedBookmarks;
@@ -732,8 +732,8 @@ function removedBookmarkProgress(searchQuery) {
   const suggestionCount = suggestions().length;
   const searchLine = searchQuery ? searchRemovalLine(searchQuery) : '';
   return language === 'zh'
-    ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left.length} 条。已保存的检查结果 ${summary.total} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面。${searchLine}`
-    : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left.length}. Saved checks: ${summary.total}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included. ${searchLine}`;
+    ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left.length} 条。已保存的检查结果 ${summary.total} 条，其中失效 ${summary.failed} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面，失效标记也不再算它。${searchLine}`
+    : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left.length}. Saved checks: ${summary.total}, including ${englishCount(summary.failed, 'broken mark')}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included, and its broken mark is not counted. ${searchLine}`;
 }
 function rewriteHealthHold(text) {
   const zh = language === 'zh';
@@ -2419,13 +2419,11 @@ function renderLibrary() {
   const protectedCount = protectedInFilter
     ? ` · ${t('libraryProtectedCount', { count: language === 'zh' ? protectedInFilter : englishCount(protectedInFilter, 'bookmark') })}`
     : '';
-  const failedInSearch = query
-    ? list.filter(bookmark => readableHealthCheck(checks[bookmark.id]) && healthFilterKey(checks[bookmark.id]) === 'failed').length
-    : 0;
-  const failedCount = failedInSearch
+  const failedFacts = query ? searchFailedFacts(list) : null;
+  const failedCount = failedFacts && failedFacts.failed
     ? (language === 'zh'
-      ? ` · 其中打不开 ${failedInSearch} 条。失效筛选按当前范围重数，不是这个搜索条数。`
-      : ` · ${englishCount(failedInSearch, 'result')} did not open. The broken filter recounts the current folder, not this search.`)
+      ? ` · 其中打不开 ${failedFacts.failed} 条，标了再查 ${failedFacts.marked} 条。失效筛选按当前范围重数，不是这个搜索条数。当前范围现在 ${failedFacts.scopeFailed} 条失效，其中 ${failedFacts.scopeMarked} 条标了再查。`
+      : ` · ${englishCount(failedFacts.failed, 'result')} did not open, ${failedFacts.marked} marked to look at again. The broken filter recounts the current folder, not this search. This folder now has ${englishCount(failedFacts.scopeFailed, 'broken mark')}, ${failedFacts.scopeMarked} marked to look at again.`)
     : '';
   const duplicateInSearch = query ? searchDuplicateFacts(list) : null;
   const duplicateCount = duplicateInSearch
@@ -2546,12 +2544,8 @@ function renderLibrary() {
           : []),
       ];
       if (why.length) main.append(el('div', 'bookmark-why', why.join(language === 'zh' ? ' · ' : ' · ')));
-      const failedCopy = linkResultCopy(bookmark);
-      if (failedCopy && healthFilterKey(checks[bookmark.id]) === 'failed') {
-        main.append(el('div', 'bookmark-why search-failed-result', language === 'zh'
-          ? `链接结果：打不开。失效筛选按当前范围重数，搜索词还在。`
-          : 'Link result: did not open. The broken filter recounts the current folder. The search text stays.'));
-      }
+      const failedCopy = searchFailedRowCopy(bookmark);
+      if (failedCopy) main.append(el('div', 'bookmark-why search-failed-result', failedCopy));
       const duplicateCopy = searchDuplicateRowCopy(bookmark, duplicateInSearch);
       if (duplicateCopy) main.append(el('div', 'bookmark-why search-duplicate-result', duplicateCopy));
     }
@@ -6349,6 +6343,29 @@ async function retryHealthCheck(bookmark, button) {
   } finally { healthRetryActive = false; }
 }
 
+function failedMark(bookmark) {
+  const check = checks[bookmark.id];
+  if (!readableHealthCheck(check) || healthFilterKey(check) !== 'failed') return null;
+  return { broken: true, marked: isMarkedForRecheck(check) };
+}
+function searchFailedFacts(bookmarks) {
+  const rows = (bookmarks || []).map(failedMark).filter(Boolean);
+  const scope = scopedBookmarks.map(failedMark).filter(Boolean);
+  return {
+    failed: rows.length,
+    marked: rows.filter(row => row.marked).length,
+    scopeFailed: scope.length,
+    scopeMarked: scope.filter(row => row.marked).length,
+  };
+}
+function searchFailedRowCopy(bookmark) {
+  const mark = failedMark(bookmark);
+  if (!mark) return '';
+  const facts = searchFailedFacts(scopedBookmarks);
+  return language === 'zh'
+    ? `链接结果：打不开${mark.marked ? '，已标再查' : '，没有标再查'}。失效筛选按当前范围重数，现在 ${facts.scopeFailed} 条失效，其中 ${facts.scopeMarked} 条标了再查，不是这个搜索条数。搜索词还在。`
+    : `Link result: did not open${mark.marked ? ', marked to look at again' : ', not marked to look at again'}. The broken filter recounts the current folder: ${englishCount(facts.scopeFailed, 'broken mark')}, ${facts.scopeMarked} marked to look at again, not this search. The search text stays.`;
+}
 function searchDuplicateFacts(bookmarks) {
   const groups = findDuplicateGroups(bookmarks);
   const membership = new Map();
@@ -6390,10 +6407,15 @@ function searchRemovalRecount(query) {
     ? mergeRankedResults(searchBookmarks(query, filtered, metadata, filtered.length), fuzzySearchBookmarks(query, filtered, metadata, filtered.length))
     : filtered;
   const facts = searchDuplicateFacts(results);
+  const failed = searchFailedFacts(results);
   const scope = findDuplicateGroups(scopedBookmarks);
   return {
     shown: results.length,
     groups: facts.groups,
+    failed: failed.failed,
+    marked: failed.marked,
+    scopeFailed: failed.scopeFailed,
+    scopeMarked: failed.scopeMarked,
     scopeGroups: scope.exact.length + scope.possible.length,
     scopeBookmarks: scopedBookmarks.length,
   };
