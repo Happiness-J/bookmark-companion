@@ -11113,7 +11113,7 @@ test('new bookmarks enter analysis, accepting a suggestion recounts review, and 
     const pausedCount = await page.locator('#inbox-count').textContent();
     assert.match(pausedCount, /2 items to review/);
     assert.match(pausedCount, /not how many batches are not started/);
-    assert.doesNotMatch(pausedCount, /Not started/);
+    assert.doesNotMatch(pausedCount, /Not started [1-9]/);
     assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
     assert.match(await page.locator('#inbox-list').innerText(), /Older page/);
     await page.locator('[data-view="settings"]').click();
@@ -12995,6 +12995,126 @@ test('accepting or ignoring one suggestion says where the note and tags go, then
     assert.deepEqual(stored.tags, ['guide']);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a large paused analysis names each batch of 20 beside the review page, and resume recounts both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const shelf = [];
+    for (let i = 1; i <= 45; i += 1) {
+      shelf.push({ id: `p${i}`, title: `Pile ${i}`, url: `https://batch.example/pile/${i}`, parentId: 'shelf', index: i - 1, dateAdded: 1000 + i });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    const bookmarks = shelf.map(item => ({ id: item.id, title: item.title, url: item.url, path: 'Shelf', parentId: 'shelf' }));
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(saved => {
+      window.testData.analysisJob = saved;
+      window.testData.metadata = Object.fromEntries(Array.from({ length: 45 }, (_, index) => [`p${index + 1}`, { suggestedFolderId: 'drawer' }]));
+    }, {
+      version: 1,
+      jobId: '22222222-2222-4222-8222-222222222222',
+      scopeId: 'shelf',
+      modelId: JSON.stringify(['https://ai.example/v1', 'batch-model']),
+      includePageContent: false,
+      bookmarks,
+      definitionHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      pending: [2],
+      processing: [],
+      complete: [0],
+      failed: [{ batchIndex: 1, code: 'cancelled' }],
+      current: null,
+    });
+
+    const page = await context.newPage();
+    installPageDialog(page);
+    const dialogs = [];
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('at most 20 each'));
+    const progress = await page.locator('#analysis-progress').innerText();
+    assert.match(progress, /45 bookmarks in 3 batches, at most 20 each/);
+    assert.match(progress, /Done 1/);
+    assert.match(progress, /Not started 1/);
+    assert.match(progress, /Not finished 1/);
+    assert.match(progress, /Review inbox lists 45 items now, and this page lists 45, not the 20 in one batch/);
+    assert.doesNotMatch(progress, /Pile 1|https:\/\/batch\.example/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('this page lists 45'));
+    const paused = await page.locator('#inbox-count').innerText();
+    assert.match(paused, /45 items to review/);
+    assert.match(paused, /not how many batches are not started/);
+    assert.match(paused, /45 bookmarks in 3 batches, at most 20 each/);
+    assert.match(paused, /this page lists 45, not the 20 in one batch/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 45);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('batch-model');
+    await page.locator('#ai-key').fill('fake-key');
+    dialogs.length = 0;
+    await page.locator('#resume-analysis').click();
+    const opened = await page.locator('#action-confirm').waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false);
+    const resume = opened ? await page.locator('#action-confirm').innerText() : (dialogs.at(-1) || '');
+    if (!/this page lists 45/.test(resume)) throw new Error('RESUME:' + resume);
+    assert.match(resume, /45 bookmarks · 3 batches/);
+    assert.match(resume, /at most 20 each/);
+    assert.match(resume, /Not started 1 batch/);
+    assert.match(resume, /Not finished 1 batch/);
+    assert.doesNotMatch(resume, /Pile 21|https:\/\/batch\.example/);
+    await page.locator('#action-confirm [data-confirm-language]').click();
+    await page.waitForTimeout(500);
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('这一页列出 45 条'));
+    const zhDialog = await page.locator('#action-confirm').innerText();
+    assert.match(zhDialog, /45 条书签 · 3 批/);
+    assert.match(zhDialog, /每批最多 20 条/);
+    assert.match(zhDialog, /还没分析 1 批/);
+    assert.match(zhDialog, /没完成 1 批/);
+    assert.match(zhDialog, /待处理现在是 45 条，这一页列出 45 条，不是这一批的 20 条/);
+    await page.locator('#action-confirm [data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('this page lists 45'));
+    await page.clickConfirm(false);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('每批最多 20 条'));
+    const zhInbox = await page.locator('#inbox-count').innerText();
+    assert.match(zhInbox, /45 条待处理/);
+    assert.match(zhInbox, /不是还没分析的批次数/);
+    assert.match(zhInbox, /分成 3 批，每批最多 20 条/);
+    assert.match(zhInbox, /这一页列出 45 条，不是这一批的 20 条/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
