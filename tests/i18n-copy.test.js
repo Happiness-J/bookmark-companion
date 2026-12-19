@@ -340,6 +340,11 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /duplicateRemovalFollowUp/);
   assert.match(app, /duplicateRemovalNote/);
   assert.match(app, /duplicateHealthCopy/);
+  assert.match(app, /healthDuplicateKeepCopy/);
+  assert.match(app, /rewriteHealthConfirm/);
+  assert.match(app, /Kept broken duplicates stay in this scope|kept broken duplicate/);
+  assert.match(app, /留下的失效重复项还在这个范围里/);
+
   assert.match(app, /失效不是打不开的证明/);
   assert.match(app, /A broken mark is not proof the page is gone/);
   assert.match(app, /链接结果跟着离开这个范围/);

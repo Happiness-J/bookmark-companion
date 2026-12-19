@@ -8191,6 +8191,8 @@ test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: 
     await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('Nothing is deleted'));
     assert.equal(await health.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Shift+Tab');
+    assert.equal(await health.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Shift+Tab');
     assert.equal(await health.getByRole('button', { name: 'Continue the check' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Escape');
     await health.waitFor({ state: 'detached' });
@@ -13687,5 +13689,114 @@ test('a tag search recounts after the tags change, in both languages', { skip: (
   } finally {
     if (browser) await browser.close();
     server.close();
+  }
+});
+
+test('kept broken duplicates stay in the check scope and the confirm recounts their marks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext();
+    const failed = (marked) => ({ status: 'not-found', kind: 'not-found', httpStatus: 404, checkedAt: 1, checked: [{ status: 'not-found', httpStatus: 404, checkedAt: 1 }], consecutiveFailures: 1, reviewFlaggedAt: marked ? 1 : null });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'gone', title:'Gone page', url:'https://pair.example/item', parentId:'shelf' },
+        { id:'gone-two', title:'Gone page two', url:'https://pair.example/item', parentId:'shelf' },
+        { id:'open', title:'Open page', url:'https://pair.example/open', parentId:'shelf' },
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'aside', title:'Aside page', url:'https://pair.example/aside', parentId:'drawer' },
+      ]},
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(checks => { window.testData.checks = checks; }, {
+      gone: failed(true),
+      'gone-two': failed(false),
+      open: { status: 'online', kind: 'online', httpStatus: 200, checkedAt: 1, checked: [{ status: 'online', httpStatus: 200, checkedAt: 1 }], consecutiveFailures: 0, reviewFlaggedAt: null },
+      aside: failed(true),
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const duplicates = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicates, /显示 1 \/ 1 组/);
+    assert.match(duplicates, /1 组已有链接结果，其中 1 组含失效，一共 2 条失效/);
+    assert.match(duplicates, /其中 1 条标了再查/);
+    assert.match(duplicates, /已保存的检查结果 3 条，其中失效 2 条/);
+    assert.match(duplicates, /打不开/);
+    assert.match(duplicates, /不是打不开的证明/);
+    await page.locator('[data-view="health"]').click();
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('Shelf'));
+    const health = await page.locator('#health-list').innerText();
+    assert.match(health, /这些结果属于「Shelf」/);
+    assert.match(health, /已保存的检查一共 3 条/);
+    assert.match(health, /已标记待复查/);
+    assert.match(health, /Gone page/);
+    assert.match(health, /Gone page two/);
+    assert.equal(health.includes('Aside page'), false);
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    const copy = await dialog.innerText();
+    assert.match(copy, /检查「Shelf」的链接/);
+    assert.match(copy, /这次会查看 3 条书签/);
+    assert.match(copy, /留下的失效重复项还在这个范围里，一共 2 条，其中 1 条标了再查/);
+    assert.match(copy, /不按重复组缩小，也不会清掉这些标记/);
+    assert.equal(copy.includes('https://pair.example'), false);
+    const languageButton = dialog.locator('[data-confirm-language]');
+    await languageButton.click();
+    await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('kept broken duplicates'));
+    const english = await dialog.innerText();
+    assert.match(english, /Check links in “Shelf”/);
+    assert.match(english, /This pass will look at 3 bookmarks/);
+    assert.match(english, /2 kept broken duplicates stay in this scope/);
+    assert.match(english, /1 of them is marked to look at again/);
+    assert.match(english, /does not narrow to duplicate groups/);
+    assert.match(english, /does not clear those marks/);
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await languageButton.click();
+    await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('留下的失效重复项还在这个范围里'));
+    await dialog.getByRole('button', { name: '暂时不用' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.equal(await page.evaluate(() => window.testData.checks.gone.reviewFlaggedAt), 1);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
+    const drawer = await dialog.innerText();
+    assert.match(drawer, /检查「Drawer」的链接/);
+    assert.match(drawer, /这次会查看 1 条书签/);
+    assert.match(drawer, /这个范围现在没有重复组/);
+    assert.match(drawer, /留下的失效重复项是 0 条，标了再查的是 0 条/);
+    await dialog.getByRole('button', { name: '暂时不用' }).click();
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
   }
 });

@@ -624,6 +624,7 @@ async function translate() {
     } catch { /* keep the line already shown */ }
   }
   document.querySelectorAll('.confirm-dialog').forEach(dialog => {
+    if (rewriteHealthConfirm(dialog)) return;
     if (rewriteHealthDeleteConfirm(dialog)) return;
     if (dialog.dataset.confirmLive) { rewriteLiveConfirm(dialog); return; }
     dialog.querySelectorAll('[data-i18n]').forEach(node => {
@@ -2977,15 +2978,18 @@ function duplicateHealthFacts() {
   ];
   const readable = bookmark => readableHealthCheck(checks[bookmark.id]);
   const broken = bookmark => readable(bookmark) && healthFilterKey(checks[bookmark.id]) === 'failed';
+  const marked = bookmark => broken(bookmark) && isMarkedForRecheck(checks[bookmark.id]);
   const withResult = ordered.filter(item => item.group.some(readable));
   const brokenGroups = ordered.filter(item => item.group.some(broken));
   const brokenCount = brokenGroups.reduce((sum, item) => sum + item.group.filter(broken).length, 0);
+  const markedCount = ordered.reduce((sum, item) => sum + item.group.filter(marked).length, 0);
   const summary = summarizeHealthResults(scopedBookmarks, checks);
   return {
     groups: ordered.length,
     withResult: withResult.length,
     brokenGroups: brokenGroups.length,
     broken: brokenCount,
+    marked: markedCount,
     saved: summary.total,
     failed: summary.failed,
   };
@@ -2998,9 +3002,12 @@ function duplicateHealthCopy(facts) {
       ? `这个范围现在没有重复组。已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效标记只留在还在的书签上。`
       : `This scope has no duplicate groups now. Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark stays only on a bookmark that is still here.`;
   }
+  const markLine = zh
+    ? `其中 ${counts.marked} 条标了再查。`
+    : `${englishCount(counts.marked, 'of them')} ${counts.marked === 1 ? 'is' : 'are'} marked to look at again.`;
   return zh
-    ? `这个范围的重复组 ${counts.groups} 组里，${counts.withResult} 组已有链接结果，其中 ${counts.brokenGroups} 组含失效，一共 ${counts.broken} 条失效。已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效不是打不开的证明，也不会单独删掉这一组。`
-    : `Of ${englishCount(counts.groups, 'duplicate group')} in this scope, ${counts.withResult} already ${counts.withResult === 1 ? 'has' : 'have'} a link result. ${counts.brokenGroups} of them ${counts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${counts.broken} in all. Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark is not proof the page is gone, and it does not remove the group by itself.`;
+    ? `这个范围的重复组 ${counts.groups} 组里，${counts.withResult} 组已有链接结果，其中 ${counts.brokenGroups} 组含失效，一共 ${counts.broken} 条失效。${markLine}已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效不是打不开的证明，也不会单独删掉这一组。`
+    : `Of ${englishCount(counts.groups, 'duplicate group')} in this scope, ${counts.withResult} already ${counts.withResult === 1 ? 'has' : 'have'} a link result. ${counts.brokenGroups} of them ${counts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${counts.broken} in all. ${markLine} Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark is not proof the page is gone, and it does not remove the group by itself.`;
 }
 function duplicateHealthRemovalCopy(detail) {
   const facts = detail?.healthFacts || duplicateHealthFacts();
@@ -5804,6 +5811,7 @@ function healthConfirmCopy() {
       ? `书签库里还有搜索。搜索结果现在 ${searchHits} 条。这次仍检查「${libraryScopeName()}」，不按搜索结果缩小。搜索词还留着。`
       : `A library search is still showing ${englishCount(searchHits, 'result')}. This pass still checks “${libraryScopeName()}”. It does not narrow to those results. The search text stays.`)
     : '';
+  const duplicateNote = healthDuplicateKeepCopy();
   return `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
 
 ${limitNote}` : ''}${importNote ? `
@@ -5812,7 +5820,20 @@ ${importNote}` : ''}${searchNote ? `
 
 ${searchNote}` : ''}
 
+${duplicateNote}
+
 ${inboxNote}`;
+}
+function healthDuplicateKeepCopy(facts = duplicateHealthFacts()) {
+  const zh = language === 'zh';
+  if (!facts.groups) {
+    return zh
+      ? `这个范围现在没有重复组。留下的失效重复项是 0 条，标了再查的是 0 条。这次仍检查当前范围，不按重复组缩小。`
+      : 'This scope has no duplicate groups now. Kept broken duplicates: 0. Marked to look at again: 0. This pass still checks the current scope. It does not narrow to duplicate groups.';
+  }
+  return zh
+    ? `留下的失效重复项还在这个范围里，一共 ${facts.broken} 条，其中 ${facts.marked} 条标了再查。这次仍检查当前范围，不按重复组缩小，也不会清掉这些标记。`
+    : `${englishCount(facts.broken, 'kept broken duplicate')} ${facts.broken === 1 ? 'stays' : 'stay'} in this scope. ${englishCount(facts.marked, 'of them')} ${facts.marked === 1 ? 'is' : 'are'} marked to look at again. This pass still checks the current scope. It does not narrow to duplicate groups, and it does not clear those marks.`;
 }
 function confirmHealthCheck() {
   const existing = $('#health-confirm');
@@ -5827,15 +5848,21 @@ function confirmHealthCheck() {
   healthTitle.id = 'health-confirm-title';
   healthTitle.dataset.i18n = 'healthTitle';
   card.append(healthTitle);
-  card.append(el('p', '', healthConfirmCopy()));
+  const healthBody = el('p', '', healthConfirmCopy());
+  healthBody.dataset.healthConfirm = '1';
+  card.append(healthBody);
   const actions = el('div', 'button-row', '');
+  const languageButton = el('button', 'button subtle', t('confirmLanguage'));
+  languageButton.type = 'button';
+  languageButton.dataset.confirmLanguage = '1';
+  languageButton.dataset.i18n = 'confirmLanguage';
   const cancel = el('button', 'button subtle', t('notNow'));
   cancel.dataset.i18n = 'notNow';
   const proceed = el('button', 'button primary', t('confirmHealthProceed'));
   proceed.dataset.i18n = 'confirmHealthProceed';
   cancel.type = 'button';
   proceed.type = 'button';
-  actions.append(cancel, proceed);
+  actions.append(languageButton, cancel, proceed);
   card.append(actions);
   dialog.append(card);
   document.body.append(dialog);
@@ -5855,11 +5882,25 @@ function confirmHealthCheck() {
       const back = dialog.returnFocus || returnFocus;
       if (back && back.isConnected && back !== document.body) back.focus();
     };
+    languageButton.addEventListener('click', () => { switchLanguage(); queueMicrotask(() => rewriteHealthConfirm(dialog)); });
     cancel.addEventListener('click', () => finish(false));
     proceed.addEventListener('click', () => finish(true));
     dialog.addEventListener('click', event => { if (event.target === dialog) finish(false); });
     dialog.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); finish(false); } });
   });
+}
+function rewriteHealthConfirm(dialog) {
+  if (!dialog?.isConnected) return false;
+  const body = dialog.querySelector('[data-health-confirm]');
+  if (!body) return false;
+  dialog.querySelectorAll('[data-i18n]').forEach(node => {
+    if (node.tagName === 'H2') return;
+    node.textContent = t(node.dataset.i18n);
+  });
+  const title = dialog.querySelector('h2');
+  if (title?.dataset.i18n) title.textContent = t(title.dataset.i18n);
+  body.textContent = healthConfirmCopy();
+  return true;
 }
 async function checkLinks() {
   if (controller) return toast(t('healthAlreadyRunning'));
