@@ -902,4 +902,10 @@ test('a refused provider permission names the analysis scope in both languages',
   assert.match(app, /Ask again with the same analysis button/);
   assert.match(app, /书签没有移动或删除/);
   assert.match(app, /No bookmark was moved or deleted/);
+  assert.match(app, /function batchSuggestionCopy/);
+  assert.match(app, /batch-suggestion-recount/);
+  assert.match(app, /放回去的 \$\{returned\} 条又回到建议里/);
+  assert.match(app, /put back \$\{returned === 1 \? 'is' : 'are'\} suggested again/);
+  assert.match(app, /这个范围少了 \$\{stayedAway\} 条建议/);
+  assert.match(app, /has \$\{fewer\}/);
 });

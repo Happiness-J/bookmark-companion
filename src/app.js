@@ -390,7 +390,7 @@ function syncBookmarkDenial() {
   if (toastNode.dataset.toastKey === 'batchUndoDone' && args) {
     const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
     const lead = t('batchUndoDone', { moved: phrase(args.moved), done: phrase(args.done), left: phrase(args.left), protected: phrase(args.protected) });
-    toastNode.textContent = [lead, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts)].filter(Boolean).join(' ');
+    toastNode.textContent = [lead, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts)].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'batchCancelLeft' && args && Number.isInteger(args.left)) {
@@ -2954,6 +2954,10 @@ function showBatchResult() {
   const duplicateLine = el('p', 'small batch-duplicate-move', batchDuplicateMoveCopy(batchMoveResult.duplicateFacts));
   duplicateLine.dataset.batchDuplicate = '1';
   node.append(duplicateLine);
+  if (batchMoveResult.placements) batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements);
+  const suggestionLine = el('p', 'small batch-suggestion-recount', batchSuggestionCopy(batchMoveResult.suggestionFacts));
+  suggestionLine.dataset.batchSuggestion = '1';
+  node.append(suggestionLine);
   const storedLeft = batchMoveResult.leftSelected;
   const leftover = Number.isInteger(storedLeft)
     ? storedLeft
@@ -3058,6 +3062,47 @@ function batchDuplicateFacts(moves) {
   const before = duplicateGroupCountFor(beforeBooks);
   const after = duplicateGroupCountFor(afterBooks);
   return { moved: applied.length, before, after, entered, left, split, scope: libraryScopeName() };
+}
+function batchSuggestionFacts(moves) {
+  const looking = $('#scope-select')?.value || 'all';
+  const applied = (moves || []).filter(move => move?.bookmarkId && move.fromId && move.toId && move.fromId !== move.toId);
+  const now = suggestions();
+  const listed = new Set(now.map(item => item.bookmark.id));
+  const blocked = now.filter(item => item.blocked === 'protected').length;
+  const undone = batchMoveResult?.undone === true;
+  const returned = applied.filter(move => scopeHolds(looking, undone ? move.fromId : move.toId) && listed.has(move.bookmarkId)).length;
+  const stayedAway = applied.filter(move => {
+    const home = undone ? move.toId : move.fromId;
+    const away = undone ? move.fromId : move.toId;
+    return scopeHolds(looking, home) && !scopeHolds(looking, away);
+  }).length;
+  return { suggestions: now.length, blocked, returned, stayedAway, undone };
+}
+function batchSuggestionCopy(facts) {
+  const counts = facts || { suggestions: suggestions().length, blocked: 0, returned: 0, stayedAway: 0, undone: false };
+  const total = Number(counts.suggestions) || 0;
+  const blocked = Number(counts.blocked) || 0;
+  const returned = Number(counts.returned) || 0;
+  const stayedAway = Number(counts.stayedAway) || 0;
+  const undone = counts.undone === true;
+  if (language === 'zh') {
+    const blockedLine = blocked
+      ? `其中 ${blocked} 条建议的目录不能移动或删除，接受不会移进去。`
+      : '其中没有建议目录不能移动或删除的。';
+    if (undone) {
+      return `按当前范围重数，目录建议现在 ${total} 条。放回去的 ${returned} 条又回到建议里。${blockedLine}这次撤销没有再移动。`;
+    }
+    return `按当前范围重数，目录建议现在 ${total} 条。这一批移走后，这个范围少了 ${stayedAway} 条建议。${blockedLine}`;
+  }
+  const totalLine = englishCount(total, 'folder suggestion');
+  const blockedLine = blocked
+    ? `${englishCount(blocked, 'suggestion')} ${blocked === 1 ? 'has' : 'have'} a folder that cannot be moved or removed, so accepting does not move ${blocked === 1 ? 'it' : 'them'} there.`
+    : 'None of them has a folder that cannot be moved or removed.';
+  if (undone) {
+    return `Recounted for this scope: ${totalLine} now. ${englishCount(returned, 'bookmark')} put back ${returned === 1 ? 'is' : 'are'} suggested again. ${blockedLine} This undo did not move anything else.`;
+  }
+  const fewer = stayedAway === 1 ? '1 fewer suggestion' : `${stayedAway} fewer suggestions`;
+  return `Recounted for this scope: ${totalLine} now. After this batch, this scope has ${fewer}. ${blockedLine}`;
 }
 function batchDuplicateMoveCopy(facts) {
   const counts = facts || { moved: 0, before: duplicateScopeCounts().groups, after: duplicateScopeCounts().groups, entered: 0, left: 0, split: 0 };
@@ -5095,8 +5140,11 @@ async function undoBatchMoves(button) {
     const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
     const undoCounts = { moved: batchMoveResult.applied, done, left, protected: protectedLeft };
     await refresh();
-    if (batchMoveResult) batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements || []);
-    const undoLine = done ? [t('batchUndoDone', { moved: phrase(undoCounts.moved), done: phrase(undoCounts.done), left: phrase(undoCounts.left), protected: phrase(undoCounts.protected) }), batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts)].filter(Boolean).join(' ') : t('batchUndoNone');
+    if (batchMoveResult) {
+      batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements || []);
+      batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements || []);
+    }
+    const undoLine = done ? [t('batchUndoDone', { moved: phrase(undoCounts.moved), done: phrase(undoCounts.done), left: phrase(undoCounts.left), protected: phrase(undoCounts.protected) }), batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts)].filter(Boolean).join(' ') : t('batchUndoNone');
     toast(undoLine, done ? { key: 'batchUndoDone', args: undoCounts } : undefined);
     if (view === 'organize') showBatchResult();
   } finally { operationActive = false; }
@@ -5220,11 +5268,14 @@ async function applySelectedSuggestions() {
     }
     rememberBatchResult(result, moves, batchSelection.size);
     await refresh();
-    if (batchMoveResult) batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements || []);
+    if (batchMoveResult) {
+      batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements || []);
+      batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements || []);
+    }
     const movedLine = result.uncertain
       ? t('batchMoveResult', { moved: result.applied, skipped: result.skipped, stopped: stoppedCount })
       : t('batchMoveDone', { moved: result.applied, skipped: result.skipped });
-    toast([movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts)].filter(Boolean).join(' '));
+    toast([movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts)].filter(Boolean).join(' '));
     showBatchResult();
     await noteIndexAfterChange('move', result.applied, '#organize-result');
     });

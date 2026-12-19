@@ -14558,3 +14558,114 @@ test('an import names each saved rule it lands in, then a folder change recounts
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('undoing accepted suggestions recounts the folder suggestions in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: '书签栏', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0 },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'home-kept', title: 'Home kept', url: 'https://pair.example/kept', parentId: 'drawer', index: 0 },
+        { id: 'home-fresh', title: 'Home fresh', url: 'https://pair.example/fresh', parentId: 'drawer', index: 1 },
+        { id: 'home-held', title: 'Home held', url: 'https://pair.example/held', parentId: 'drawer', index: 2 },
+        { id: 'pad-a', title: 'Pad one', url: 'https://pair.example/pad-a', parentId: 'drawer', index: 3 },
+        { id: 'pad-b', title: 'Pad two', url: 'https://pair.example/pad-b', parentId: 'drawer', index: 4 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.testData.protectionRules = { locked: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.metadata = { held: { suggestedFolderId: 'locked', summary: 'Synthetic result', tags: ['sample'] } };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('3 条建议'));
+    const before = await page.locator('#organize-list').innerText();
+    assert.match(before, /Kept page/);
+    assert.match(before, /Fresh page/);
+    assert.match(before, /不能移动或删除/);
+    await page.locator('#select-shown-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /移动这 2 条/);
+    assert.match(ask, /建议的目录不能移动或删除/);
+    assert.equal(ask.includes('Locked'), false);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('目录建议现在 1 条'));
+    const moved = await page.locator('#organize-result').innerText();
+    assert.match(moved, /已移动 2 条/);
+    assert.match(moved, /跳过 1 条/);
+    assert.match(moved, /这个范围少了 2 条建议/);
+    assert.match(moved, /其中 1 条建议的目录不能移动或删除/);
+    assert.match(await page.locator('#organize-count').innerText(), /1 条建议/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.filter(item => item.id === 'kept' || item.id === 'fresh').length), 2);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'held')), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('1 folder suggestion now'));
+    const englishMoved = await page.locator('#organize-result .batch-suggestion-recount').innerText();
+    assert.match(englishMoved, /Recounted for this scope/);
+    assert.match(englishMoved, /2 fewer suggestions/);
+    assert.match(englishMoved, /1 suggestion has a folder that cannot be moved or removed/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    await page.locator('#organize-result').getByRole('button', { name: '撤销这一批' }).click();
+    const undoAsk = await page.locator('#action-confirm').innerText();
+    assert.match(undoAsk, /撤销这一批 2 条/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('放回去的 2 条又回到建议里'));
+    const undone = await page.locator('#organize-result').innerText();
+    assert.match(undone, /放回了 2 条/);
+    assert.match(undone, /目录建议现在 3 条/);
+    assert.match(undone, /这次撤销没有再移动/);
+    assert.match(await page.locator('#organize-count').innerText(), /3 条建议/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.filter(item => ['kept', 'fresh', 'held'].includes(item.id)).length), 3);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('suggested again'));
+    const englishUndo = await page.locator('#organize-result .batch-suggestion-recount').innerText();
+    assert.match(englishUndo, /3 folder suggestions now/);
+    assert.match(englishUndo, /2 bookmarks put back are suggested again/);
+    assert.match(englishUndo, /This undo did not move anything else/);
+    assert.match(await page.locator('#toast').innerText(), /suggested again/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('0 suggestions'));
+    const drawer = await page.locator('#organize-result .batch-suggestion-recount').innerText();
+    assert.match(drawer, /0 folder suggestions now/);
+    assert.match(drawer, /0 bookmarks put back are suggested again/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
