@@ -191,7 +191,9 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.aiOriginDenied.includes('same button'), true);
   assert.equal(strings.zh.aiOriginDenied.includes('没有发送'), true);
   assert.equal(strings.zh.aiOriginDenied.includes('同一个按钮'), true);
-  assert.equal(app.includes("toast(t('welcomeDeclined'), { key: 'welcomeDeclined' })"), true);
+  assert.match(app, /function deniedContinueCopy/);
+  assert.match(app, /key: 'welcomeContinue'/);
+  assert.equal(app.includes("toast(t('welcomeDeclined'), { key: 'welcomeDeclined' })"), false);
   assert.equal(app.includes('function bookmarkAccessRequired()'), true);
   assert.equal(app.includes('if (bookmarkAccessRequired()) return;'), true);
   assert.match(app, /library-semantic[\s\S]{0,500}permissionBlockedLibrary/);

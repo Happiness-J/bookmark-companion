@@ -204,14 +204,14 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(await page.locator('#summary').textContent(), '');
     assert.match(await page.locator('#library-list').textContent(), /cannot read titles/);
     await page.locator('#decline-bookmarks').click();
-    assert.match(await page.locator('#toast').textContent(), /Nothing was changed/);
-    assert.match(await page.locator('#toast').textContent(), /Allow bookmark access/);
+    assert.match(await page.locator('#toast').textContent(), /You can continue on this page/);
+    assert.match(await page.locator('#toast').textContent(), /same button on the welcome card/);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     assert.equal(await page.locator('#grant-bookmarks').isVisible(), true);
     assert.match(await page.locator('#library-list').textContent(), /cannot read titles/);
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     const deniedNote = await page.locator('#bookmark-permission-note').textContent();
     assert.match(deniedNote, /stays empty/);
     assert.match(deniedNote, /Allow bookmark access/);
@@ -6218,12 +6218,12 @@ test('an update keeps old notes, rules, profiles and the index, and says so once
     assert.match(welcome, /revoke bookmark access/);
     assert.equal(await freshPage.locator('#toast').isVisible(), false);
     await freshPage.locator('#decline-bookmarks').click();
-    assert.match(await freshPage.locator('#toast').innerText(), /Nothing was changed/);
-    assert.match(await freshPage.locator('#toast').innerText(), /Allow bookmark access/);
+    assert.match(await freshPage.locator('#toast').innerText(), /You can continue on this page/);
+    assert.match(await freshPage.locator('#toast').innerText(), /same button on the welcome card/);
     assert.equal(await freshPage.locator('#onboarding').isVisible(), true);
     await freshPage.evaluate(() => { window.permissionDecision = false; });
     await freshPage.locator('#grant-bookmarks').click();
-    await freshPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await freshPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     assert.match(await freshPage.locator('#bookmark-permission-note').innerText(), /Allow bookmark access/);
     await freshPage.locator('[data-view="settings"]').click();
     assert.match(await freshPage.locator('#permission-status').innerText(), /not allowed/);
@@ -8559,15 +8559,15 @@ test('denied access keeps the page, the settings, and the earlier start', { skip
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#toast')?.textContent || '').includes('未获得权限'));
-    assert.match(await page.locator('#toast').textContent(), /语言、排序和授权后新添加/);
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#toast')?.textContent || '').includes('这一页可以继续'));
+    assert.match(await page.locator('#toast').textContent(), /语言和排序仍能改/);
     await page.locator('#library-sort').selectOption('title');
     await page.locator('#new-only').check();
-    for (const [view, sample] of [['organize','仍是关的'],['duplicates','仍是关的'],['health','仍是关的'],['settings','读不到标题和网址']]) {
+    for (const [view, sample] of [['organize','这一页可以继续'],['duplicates','这一页可以继续'],['health','这一页可以继续'],['settings','插件数据仍可以导出']]) {
       await page.locator(`[data-view="${view}"]`).click();
-      const text = view === 'settings' ? await page.locator('#permission-status').textContent() : await page.locator(`#${view === 'organize' ? 'organize-count' : view + '-list'}`).textContent();
+      const text = view === 'settings' ? await page.locator('#toast').textContent() : await page.locator(`#${view === 'organize' ? 'organize-count' : view + '-list'}`).textContent();
       assert.match(text, new RegExp(sample));
     }
     await page.evaluate(() => { window.permissionDecision = true; });
@@ -10584,11 +10584,12 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     assert.match(welcome, /does not come back on the next open/);
     await page.locator('#decline-bookmarks').click();
     const declined = await page.locator('#toast').innerText();
-    assert.match(declined, /cannot count them until you allow access/);
+    assert.match(declined, /You can continue on this page/);
+    assert.match(declined, /no added count yet/);
     assert.match(declined, /welcome card stays/);
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     await page.evaluate(() => {
       const folder = window.testTree[0].children[0].children[0];
@@ -11336,14 +11337,15 @@ test('denied access hides review and analysis, then allow restores the new count
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved or deleted'));
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     const deniedToast = await page.locator('#toast').textContent();
-    assert.match(deniedToast, /Review inbox and analysis cannot count new bookmarks/);
+    assert.match(deniedToast, /leave search empty/);
+    assert.match(deniedToast, /cannot list titles, addresses or folders/);
     assert.equal(await page.evaluate(() => window.testData.newBookmarksSince), baseline);
     await page.locator('[data-view="inbox"]').click();
     const deniedInbox = await page.locator('#inbox-count').textContent();
     assert.match(deniedInbox, /1 saved suggestion/);
-    assert.match(deniedInbox, /cannot list items or count the new bookmarks|new-bookmark count stays/);
+    assert.match(deniedInbox, /review inbox stays unlisted, and new bookmarks are not counted yet/);
     assert.match(deniedInbox, /Analysis does not start/);
     assert.match(deniedInbox, /recount new bookmarks from the earlier start/);
     assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Fresh page|Older page|Home page/);
@@ -11365,7 +11367,7 @@ test('denied access hides review and analysis, then allow restores the new count
     await page.locator('[data-view="inbox"]').click();
     const zhInbox = await page.locator('#inbox-count').textContent();
     assert.match(zhInbox, /还留着 1 条建议/);
-    assert.match(zhInbox, /数不出其中的新书签|要等再次允许/);
+    assert.match(zhInbox, /待处理先不列，新书签先不数/);
     assert.match(zhInbox, /分析不会开始/);
     assert.match(zhInbox, /上次记下的起点重数新书签/);
     assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Fresh page|Older page|Home page/);
@@ -11976,13 +11978,14 @@ test('welcome card counts saved folder rules until access is allowed', { skip: (
     assert.deepEqual(await page.evaluate(() => window.testData.protectionRules), before);
     await page.locator('#decline-bookmarks').click();
     const declined = await page.locator('#toast').innerText();
-    assert.match(declined, /this card still counts them/);
+    assert.match(declined, /This card still counts them/);
+    assert.match(declined, /extension data can still be exported/);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Saving a rule stays off'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     const refused = await page.locator('#toast').innerText();
-    assert.match(refused, /this card still counts them/);
+    assert.match(refused, /This card still counts them/);
     assert.match(await page.locator('#welcome-rules').innerText(), /2 folder rules/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('已保存的目录规则 2 条'));
@@ -12732,7 +12735,7 @@ test('an import enters review inbox, a repeat import does not count it again, an
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved or deleted'));
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Permission was not granted'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     await page.locator('[data-view="inbox"]').click();
     const denied = await page.locator('#inbox-count').textContent();
     assert.match(denied, /cannot list items or count the new bookmarks/);
@@ -14662,6 +14665,81 @@ test('undoing accepted suggestions recounts the folder suggestions in both langu
     const drawer = await page.locator('#organize-result .batch-suggestion-recount').innerText();
     assert.match(drawer, /0 folder suggestions now/);
     assert.match(drawer, /0 bookmarks put back are suggested again/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('onboarding permission denial keeps a continue path for the current page', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => { window.permissionDecision = false; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      window.testData = Object.assign(window.testData || {}, { protectionRules: { shelf: { protect: true } } });
+    });
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').waitFor();
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
+    const library = await page.locator('#toast').innerText();
+    assert.match(library, /leave search empty/);
+    assert.match(library, /same button on the welcome card/);
+    assert.match(await page.locator('#library-count').innerText(), /You can continue on this page/);
+    assert.match(await page.locator('#library-list').innerText(), /cannot read titles/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('folder suggestions stay unlisted'));
+    assert.match(await page.locator('#organize-count').innerText(), /Nothing was moved/);
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('extension data can still be exported'));
+    const settings = await page.locator('#toast').innerText();
+    assert.match(settings, /1 folder rule/);
+    assert.match(settings, /This card still counts them/);
+    assert.match(await page.locator('#permission-status').innerText(), /1 folder rule/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这一页可以继续'));
+    const chinese = await page.locator('#toast').innerText();
+    assert.match(chinese, /插件数据仍可以导出/);
+    assert.match(chinese, /已保存的目录规则 1 条/);
+    assert.match(chinese, /同一个按钮/);
+    assert.match(await page.locator('#permission-status').innerText(), /1 条/);
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('搜索先留空'));
+    assert.match(await page.locator('#library-count').innerText(), /列不出标题、网址或目录/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('leave search empty'));
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
