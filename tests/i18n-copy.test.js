@@ -339,6 +339,13 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.zh.duplicateRestoredMeta, /笔记和标签回到了这条上/);
   assert.match(app, /duplicateRemovalFollowUp/);
   assert.match(app, /duplicateRemovalNote/);
+  assert.match(app, /duplicateHealthCopy/);
+  assert.match(app, /失效不是打不开的证明/);
+  assert.match(app, /A broken mark is not proof the page is gone/);
+  assert.match(app, /链接结果跟着离开这个范围/);
+  assert.match(app, /left this scope with it/);
+  assert.match(app, /原来的链接结果跟着这一条回来了/);
+  assert.match(app, /The earlier link result came back with this one/);
   assert.match(app, /Duplicate groups were counted again/);
   assert.match(app, /重复组重算后是/);
   assert.match(app, /The note and tags are back on this one/);

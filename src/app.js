@@ -401,7 +401,14 @@ function syncBookmarkDenial() {
       try { detail = JSON.parse(status.dataset.detail); } catch { detail = args; }
     }
     const line = detail?.kind === 'undo' ? duplicateUndoStatus(detail) : duplicateRemovalStatus(detail);
-    if (line && toastNode.dataset.toastKey === 'duplicateUndoStatus') return;
+    if (line && toastNode.dataset.toastKey === 'duplicateUndoStatus') {
+      const restoredNote = detail.note === true;
+      const restoredTags = detail.tags === true;
+      const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
+      const lead = detail.search ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));
+      toastNode.textContent = detail.search ? lead : `${lead} ${line}`.trim();
+      return;
+    }
     if (line) toastNode.textContent = line;
     return;
   }
@@ -2579,6 +2586,28 @@ function renderOrganize() {
   if (empties) { empties.replaceChildren(); renderEmptyFolders(empties); }
 }
 
+function duplicateLinkResultCopy(bookmark) {
+  const check = checks[bookmark.id];
+  if (!readableHealthCheck(check)) return null;
+  const key = healthFilterKey(check);
+  const plain = healthPlain(check);
+  const zh = language === 'zh';
+  if (key === 'failed') {
+    return {
+      tag: zh ? '打不开' : 'Did not open',
+      note: zh
+        ? `链接检查：${plain.label}。这只是这一条上的失效标记，不是打不开的证明，也不会单独删掉这一组。留下或删掉其余的，仍要先确认。`
+        : `Link check: ${plain.label}. This is only a broken mark on this bookmark. It is not proof the page is gone, and it does not remove the group by itself. Keeping one and removing the others still asks first.`,
+    };
+  }
+  const label = plain?.label || (zh ? '有结果' : 'Has a result');
+  return {
+    tag: label,
+    note: zh
+      ? `链接检查：${label}。这不是失效。结果留在这一条上，删掉其余的仍要先确认。`
+      : `Link check: ${label}. That is not a broken mark. The result stays on this bookmark. Removing the others still asks first.`,
+  };
+}
 function linkResultCopy(bookmark) {
   const check = checks[bookmark.id];
   if (!readableHealthCheck(check)) return null;
@@ -2685,6 +2714,72 @@ function duplicateGroupKey(group, type) {
   }).filter(Boolean).sort();
   return `${type}:${urls.join('|')}`;
 }
+function duplicateHealthFacts() {
+  const groups = findDuplicateGroups(scopedBookmarks);
+  const ordered = [
+    ...groups.exact.map(group => ({ type: 'exact', group })),
+    ...groups.possible.map(group => ({ type: 'possible', group })),
+  ];
+  const readable = bookmark => readableHealthCheck(checks[bookmark.id]);
+  const broken = bookmark => readable(bookmark) && healthFilterKey(checks[bookmark.id]) === 'failed';
+  const withResult = ordered.filter(item => item.group.some(readable));
+  const brokenGroups = ordered.filter(item => item.group.some(broken));
+  const brokenCount = brokenGroups.reduce((sum, item) => sum + item.group.filter(broken).length, 0);
+  const summary = summarizeHealthResults(scopedBookmarks, checks);
+  return {
+    groups: ordered.length,
+    withResult: withResult.length,
+    brokenGroups: brokenGroups.length,
+    broken: brokenCount,
+    saved: summary.total,
+    failed: summary.failed,
+  };
+}
+function duplicateHealthCopy(facts) {
+  const counts = facts || duplicateHealthFacts();
+  const zh = language === 'zh';
+  if (!counts.groups) {
+    return zh
+      ? `这个范围现在没有重复组。已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效标记只留在还在的书签上。`
+      : `This scope has no duplicate groups now. Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark stays only on a bookmark that is still here.`;
+  }
+  return zh
+    ? `这个范围的重复组 ${counts.groups} 组里，${counts.withResult} 组已有链接结果，其中 ${counts.brokenGroups} 组含失效，一共 ${counts.broken} 条失效。已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效不是打不开的证明，也不会单独删掉这一组。`
+    : `Of ${englishCount(counts.groups, 'duplicate group')} in this scope, ${counts.withResult} already ${counts.withResult === 1 ? 'has' : 'have'} a link result. ${counts.brokenGroups} of them ${counts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${counts.broken} in all. Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark is not proof the page is gone, and it does not remove the group by itself.`;
+}
+function duplicateHealthRemovalCopy(detail) {
+  const facts = detail?.healthFacts || duplicateHealthFacts();
+  const removedResults = Number.isInteger(detail?.removedResults) ? detail.removedResults : 0;
+  const keptResult = detail?.keptResult === true;
+  const zh = language === 'zh';
+  const keptLine = keptResult
+    ? (zh ? '留下的那条，链接结果还在。' : 'The link result on the one you kept stays.')
+    : (zh ? '留下的那条还没有链接结果。' : 'The one you kept has no link result yet.');
+  const recount = facts.groups
+    ? (zh
+      ? `当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，一共 ${facts.broken} 条失效。`
+      : `Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in all.`)
+    : (zh
+      ? '这个范围现在没有重复组。'
+      : 'This scope has no duplicate groups now.');
+  const saved = zh
+    ? `已保存的检查结果 ${facts.saved} 条，其中失效 ${facts.failed} 条。这次检查没有删除书签。`
+    : `Saved checks: ${facts.saved}, including ${englishCount(facts.failed, 'link that did not open', 'links that did not open')}. This check did not delete a bookmark.`;
+  return zh
+    ? `删掉的 ${removedResults} 条，链接结果跟着离开这个范围。${keptLine}${recount}${saved}`
+    : `The link result on ${englishCount(removedResults, 'removed bookmark')} left this scope with it. ${keptLine} ${recount} ${saved}`;
+}
+function duplicateHealthUndoCopy(detail) {
+  const facts = detail?.healthFacts || duplicateHealthFacts();
+  const followed = detail?.checkFollowed === true;
+  const zh = language === 'zh';
+  const follow = followed
+    ? (zh ? '原来的链接结果跟着这一条回来了，这次没有再打开地址。' : 'The earlier link result came back with this one. No address was opened again.')
+    : (zh ? '这一条还没有链接结果回来，这次没有再打开地址。' : 'No link result came back with this one. No address was opened again.');
+  return zh
+    ? `${follow}当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，一共 ${facts.broken} 条失效。已保存的检查结果 ${facts.saved} 条，其中失效 ${facts.failed} 条。`
+    : `${follow} Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in all. Saved checks: ${facts.saved}, including ${englishCount(facts.failed, 'link that did not open', 'links that did not open')}.`;
+}
 function duplicateGroupPlan(group, type) {
   const key = duplicateGroupKey(group, type);
   const removable = group.filter(item => !hasRule(item, 'protect'));
@@ -2724,6 +2819,9 @@ function renderDuplicates() {
   const cross = el('div', 'small duplicate-inbox-cross', inboxNewDuplicateCopy(inboxNewDuplicateFacts()));
   cross.dataset.i18n = 'duplicateInboxCross';
   container.append(cross);
+  const healthCross = el('div', 'small duplicate-health-cross', duplicateHealthCopy());
+  healthCross.dataset.i18n = 'duplicateHealthCross';
+  container.append(healthCross);
   if (importNotice) {
     const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, (importNotice.addedIds || []).filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
     importLine.id = 'duplicate-import-notice';
@@ -2766,6 +2864,11 @@ function renderDuplicates() {
       radio.addEventListener('change', () => { if (radio.checked) duplicateKeep.set(plan.key, bookmark.id); });
       choice.append(radio, document.createTextNode(t('duplicateKeep')));
       main.append(choice);
+      const linkCopy = duplicateLinkResultCopy(bookmark);
+      if (linkCopy) {
+        main.append(el('span', 'tag link-result', linkCopy.tag));
+        main.append(el('div', 'bookmark-description link-result-note', linkCopy.note));
+      }
       card.append(row);
     }
     const actions = el('div','button-row duplicate-actions');
@@ -3867,7 +3970,7 @@ function duplicateUndoStatus(detail) {
   const lead = zh
     ? `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
     : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`;
-  return [lead, meta, again].filter(Boolean).join(' ');
+  return [lead, meta, duplicateHealthUndoCopy(detail), again].filter(Boolean).join(' ');
 }
 function duplicateRemovalStatus(detail) {
   if (!detail || typeof detail !== 'object') return '';
@@ -3883,13 +3986,15 @@ function duplicateRemovalStatus(detail) {
   const again = zh
     ? '撤销后会按这个范围再数一次。再删仍要先确认。'
     : 'Undo counts this scope again. Removing them again asks first.';
-  return [lead, ...lines, again].filter(Boolean).join(' ');
+  return [lead, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
 }
 function showDuplicateRemovalStatus(detail) {
   const node = duplicateRemovalStatusNode();
   if (!node) return;
   node.dataset.detail = JSON.stringify(detail);
   node.textContent = duplicateRemovalStatus(detail);
+  if (detail?.search) node.dataset.searchOnly = '1';
+  else delete node.dataset.searchOnly;
   const list = $('#duplicates-list');
   if (list && node.parentElement !== list) list.prepend(node);
 }
@@ -3899,9 +4004,15 @@ function rewriteDuplicateRemovalStatus() {
   let detail = null;
   try { detail = JSON.parse(node.dataset.detail); } catch { detail = null; }
   if (!detail) return;
+  if (node.dataset.searchOnly === '1') {
+    node.textContent = t('healthSearchRestored');
+    const toastNode = $('#toast');
+    if (toastNode && toastNode.dataset.toastKey === 'duplicateUndoStatus') toastNode.textContent = t('healthSearchRestored');
+    return;
+  }
   if (detail.kind === 'undo' || detail.kind === 'remove') {
     const counts = duplicateScopeCounts();
-    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()) };
+    detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
     node.dataset.detail = JSON.stringify(detail);
   }
   node.textContent = duplicateRemovalStatus(detail);
@@ -3910,11 +4021,11 @@ function duplicateRemovalNote(detail) {
   if (!detail || !Number.isInteger(detail.count)) return '';
   const count = detail.count;
   const lead = language === 'zh'
-    ? `已删掉 ${count} 条重复。链接检查里对应的结果也去掉了。留下的那条，结果还在。这次检查没有删除书签。`
-    : `Removed ${count} duplicate${count === 1 ? '' : 's'}. Their link-check results are gone too. A result on the one you kept stays. This check did not delete a bookmark.`;
+    ? `已删掉 ${count} 条重复。`
+    : `Removed ${count} duplicate${count === 1 ? '' : 's'}.`;
   const groups = Array.isArray(detail.groups) ? detail.groups : [];
   const lines = groups.flatMap(item => duplicateRemovalLinesFromCounts(item.kept, item.removed));
-  return [lead, ...lines].filter(Boolean).join(' ');
+  return [lead, duplicateHealthRemovalCopy(detail), ...lines].filter(Boolean).join(' ');
 }
 
 function duplicateExtraNote(bookmark) {
@@ -3994,6 +4105,8 @@ async function removeDuplicateGroups(plans, button) {
   let removed = 0;
   let finishedGroups = 0;
   const removalFollowUp = duplicateRemovalFollowUp(prepared);
+  const removedResults = prepared.reduce((sum, item) => sum + item.extras.filter(bookmark => readableHealthCheck(checks[bookmark.id])).length, 0);
+  const keptResult = prepared.some(item => item.keep && readableHealthCheck(checks[item.keep.id]));
   try {
     await lockMutation(async () => {
       for (const item of prepared) {
@@ -4020,10 +4133,12 @@ async function removeDuplicateGroups(plans, button) {
         const entries = item.extras.map(bookmark => {
           const current = liveBookmarks.get(bookmark.id) || bookmark;
           const removedMeta = metadata[current.id];
+          const savedCheck = readableHealthCheck(checks[current.id]) ? checks[current.id] : null;
           return {
             id: crypto.randomUUID(), action: 'remove', bookmarkId: current.id, title: current.title, url: current.url,
             fromId: current.parentId, fromIndex: current.index, fromPath: current.path, at: Date.now(), undone: false, state: 'pending',
-            removedMeta: removedMeta && typeof removedMeta === 'object' ? removedMeta : null
+            removedMeta: removedMeta && typeof removedMeta === 'object' ? removedMeta : null,
+            linkCheck: savedCheck
           };
         });
         history = [...entries, ...kept];
@@ -4044,16 +4159,16 @@ async function removeDuplicateGroups(plans, button) {
         duplicateSelected.delete(item.key);
         recentActivityId = entries[0]?.id || recentActivityId;
       }
+      await refresh();
       const node = $('#check-progress');
-      const removalDetail = { count: removed, groups: removalFollowUp.groups };
+      const removalDetail = { count: removed, groups: removalFollowUp.groups, removedResults, keptResult, healthFacts: duplicateHealthFacts() };
       if (node && !controller) {
         node.dataset.healthHold = '1';
         rememberDuplicateRemovalNote(removalDetail);
         node.textContent = duplicateRemovalNote(removalDetail);
       }
-      await refresh();
       const counts = duplicateScopeCounts();
-      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()) };
+      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, removedResults, keptResult, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
       showDuplicateRemovalStatus(duplicateDetail);
       toast([t('duplicateRemovedToast', { count: removed }), duplicateRemovalStatus(duplicateDetail)].filter(Boolean).join(' '), { key: 'duplicateRemovalStatus', args: duplicateDetail });
       await noteIndexAfterChange('remove', removed, '#duplicates-list');
@@ -4139,11 +4254,11 @@ async function undoRemoval(entry, button) {
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
       await refresh();
       const counts = duplicateScopeCounts();
-      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()) };
+      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
       showDuplicateRemovalStatus(undoDetail);
       const undoLine = duplicateUndoStatus(undoDetail);
       const undoLead = backToSearch ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));
-      toast(`${undoLead} ${undoLine}`, { key: 'duplicateUndoStatus', args: { ...undoDetail, search: backToSearch } });
+      toast(backToSearch ? undoLead : `${undoLead} ${undoLine}`, { key: 'duplicateUndoStatus', args: { ...undoDetail, search: backToSearch } });
       folderIndex = buildFolderIndex(allBookmarks, allFolders);
       if (view === 'organize' || view === 'inbox') render();
       if (backToSearch) showView('library');

@@ -12740,3 +12740,147 @@ test('an open settings confirm rewrites the count and buttons in both languages'
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('duplicate groups mark a broken link, drop that result after removal, and restore it', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'书签栏', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'keep', title:'Kept page', url:'https://pair.example/item#one', parentId:'shelf', index:0 },
+        { id:'gone', title:'Gone page', url:'https://pair.example/item#two', parentId:'shelf', index:1 },
+        { id:'solo', title:'Solo page', url:'https://pair.example/solo', parentId:'shelf', index:2 }
+      ]}
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.includes('pair.example/item')) return new Response('', { status: 404 });
+        if (href.includes('pair.example/solo')) return new Response('', { status: 200 });
+        return new Response('', { status: 404 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').getByRole('button', { name:'继续检查' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('检查结束'));
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const before = await page.locator('#duplicates-list').innerText();
+    assert.match(before, /1 组已有链接结果，其中 1 组含失效，一共 2 条失效/);
+    assert.match(before, /已保存的检查结果 3 条，其中失效 2 条/);
+    assert.match(before, /失效不是打不开的证明/);
+    const group = page.locator('.duplicate-group').filter({ hasText: 'Kept page' });
+    assert.match(await group.innerText(), /打不开/);
+    assert.match(await group.innerText(), /不是打不开的证明/);
+    assert.match(await group.innerText(), /也不会单独删掉这一组/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const englishBefore = await page.locator('.duplicate-health-cross').innerText();
+    assert.match(englishBefore, /1 duplicate group/);
+    assert.match(englishBefore, /1 already has a link result/);
+    assert.match(englishBefore, /includes a link that did not open, 2 in all/);
+    assert.match(englishBefore, /Saved checks: 3, including 2 links that did not open/);
+    assert.match(englishBefore, /not proof the page is gone/);
+    assert.match(await page.locator('.duplicate-group').innerText(), /Did not open/);
+    assert.match(await page.locator('.duplicate-group').innerText(), /not proof the page is gone/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await group.getByRole('radio', { name: '留下' }).nth(0).check();
+    await group.getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'暂时不用' }).click();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Gone page/);
+    await group.getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('已删掉 1 条重复'));
+    const progress = await page.locator('#check-progress').innerText();
+    assert.match(progress, /删掉的 1 条，链接结果跟着离开这个范围/);
+    assert.match(progress, /留下的那条，链接结果还在/);
+    assert.match(progress, /这个范围现在没有重复组/);
+    assert.match(progress, /已保存的检查结果 2 条，其中失效 1 条/);
+    assert.match(progress, /已保存的检查结果 2 条，其中失效 1 条/);
+    assert.match(progress, /这次检查没有删除书签/);
+    const status = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(status, /已删除 1 条/);
+    assert.match(status, /重复组重算后是 0 组/);
+    assert.match(status, /链接结果跟着离开这个范围/);
+    assert.match(status, /这个范围现在没有重复组/);
+    assert.match(status, /其中失效 1 条/);
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name:'全部结果' }).click();
+    const health = await page.locator('#health-list').innerText();
+    assert.match(health, /Kept page/);
+    assert.match(health, /Solo page/);
+    assert.doesNotMatch(health, /Gone page/);
+    assert.match(health, /已列出 2 \/ 这个筛选 2 条/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const englishProgress = await page.locator('#check-progress').innerText();
+    assert.match(englishProgress, /Removed 1 duplicate/);
+    assert.match(englishProgress, /The link result on 1 removed bookmark left this scope/);
+    assert.match(englishProgress, /The link result on the one you kept stays/);
+    assert.match(englishProgress, /no duplicate groups now/);
+    assert.match(englishProgress, /1 link that did not open/);
+    assert.match(englishProgress, /Saved checks: 2, including 1 link that did not open/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('.bookmark-row.just-confirmed').getByRole('button', { name:'恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('原来的链接结果跟着这一条回来了'));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /已撤销这次删除/);
+    assert.match(toast, /重复组重算后是 1 组/);
+    assert.match(toast, /1 组含失效，一共 2 条失效/);
+    assert.match(toast, /这次没有再打开地址/);
+    const carried = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const back = shelf.children.find(item => item.title === 'Gone page');
+      return { id: back?.id || '', check: back ? window.testData.checks[back.id]?.kind || window.testData.checks[back.id]?.status || '' : '' };
+    });
+    assert.equal(carried.check, 'not-found');
+    await page.locator('[data-view="duplicates"]').click();
+    assert.match(await page.locator('.duplicate-health-cross').innerText(), /一共 2 条失效/);
+    assert.match(await page.locator('.duplicate-group').innerText(), /Gone page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const englishToast = await page.locator('#toast').innerText();
+    assert.match(englishToast, /Undid this removal/);
+    assert.match(englishToast, /The earlier link result came back with this one/);
+    assert.match(englishToast, /2 in all/);
+    assert.match(englishToast, /No address was opened again/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
