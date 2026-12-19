@@ -728,7 +728,7 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /englishCount\(items\.length, 'result'\)/);
   assert.match(app, /'skipped','healthFilterSkipped'/);
   assert.match(app, /t\('inboxListed'/);
-  assert.match(app, /englishCount\(Math\.ceil\(job\.bookmarks\.length\/20\), 'batch'\)/);
+  assert.match(app, /phrase\(facts\.batches, 'batch', 'batches'\)/);
   assert.match(app, /const count = language === 'zh' \? `\$\{total\} 条` : englishCount\(total, 'bookmark'\)/);
   assert.equal(app.includes("'batches (charges depend on usage)'"), false);
   assert.match(app, /Send \$\{englishCount\(selected\.length, 'bookmark'\)\} in this scope/);

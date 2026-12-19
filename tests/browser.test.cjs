@@ -24,6 +24,67 @@ function loadPlaywright() {
 const playwright = loadPlaywright();
 const chromePath = findChromeBinary();
 
+
+function installPageDialog(page) {
+  if (page.__pageDialog) return;
+  page.__pageDialog = true;
+  const queued = [];
+  let busy = false;
+  const pump = async () => {
+    if (busy || !queued.length || !page.__dialogArmed) return;
+    const dialog = page.locator('#action-confirm');
+    if (!(await dialog.count().catch(() => 0))) return;
+    busy = true;
+    const item = queued[0].once ? queued.shift() : queued[0];
+    let accepted = true;
+    const message = await dialog.innerText().catch(() => '');
+    const fake = {
+      message: () => message,
+      accept: () => { accepted = true; },
+      dismiss: () => { accepted = false; },
+    };
+    try {
+      const result = item.fn(fake);
+      if (result && typeof result.then === 'function') await result;
+      if (await dialog.count().catch(() => 0)) {
+        await dialog.getByRole('button', { name: accepted ? /^(Continue|继续)$/ : /^(Not now|暂时不用)$/ }).click();
+      }
+    } catch {
+      queued.unshift(item);
+    } finally { busy = false; }
+  };
+  const timer = setInterval(() => { pump().catch(() => {}); }, 50);
+  page.on('close', () => clearInterval(timer));
+  const realOn = page.on.bind(page);
+  const realOnce = page.once.bind(page);
+  const realOff = page.off.bind(page);
+  page.on = (event, handler) => {
+    if (event !== 'dialog') return realOn(event, handler);
+    queued.push({ fn: handler, once: false });
+    page.__dialogArmed = true;
+    return page;
+  };
+  page.once = (event, handler) => {
+    if (event !== 'dialog') return realOnce(event, handler);
+    queued.push({ fn: handler, once: true });
+    page.__dialogArmed = true;
+    return page;
+  };
+  page.off = (event, handler) => {
+    if (event !== 'dialog') return realOff(event, handler);
+    const index = queued.findIndex(item => item.fn === handler);
+    if (index >= 0) queued.splice(index, 1);
+    if (!queued.length) page.__dialogArmed = false;
+    return page;
+  };
+  const realRemove = page.removeAllListeners.bind(page);
+  page.removeAllListeners = event => {
+    if (!event || event === 'dialog') { queued.splice(0, queued.length); page.__dialogArmed = false; }
+    if (!event) return page;
+    return event === 'dialog' ? page : realRemove(event);
+  };
+}
+
 test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
@@ -117,6 +178,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').waitFor();
@@ -707,7 +769,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(clearEnglish.includes('清除这些插件数据'), false);
     await page.evaluate(() => document.querySelector('#language-toggle').click());
     await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('笔记 0 条'));
-    await page.locator('#action-confirm .button.subtle').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
     assert.equal(await page.evaluate(() => window.testData.metadata.a.summary), 'Stored note');
     await page.locator('#clear-data').click();
     await page.locator('#action-confirm').waitFor();
@@ -859,6 +921,7 @@ test('sidebar version comes from the extension manifest', { skip: (!playwright |
       if (setup) await context.addInitScript(setup);
       await context.addInitScript(chromeMock, emptyTree);
       const page = await context.newPage();
+    installPageDialog(page);
       const errors = [];
       page.on('pageerror', error => errors.push(String(error)));
       await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -906,6 +969,7 @@ test('empty bookmark tree renders an empty library without errors or network', {
     const emptyTree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[]}]}];
     await context.addInitScript(chromeMock, emptyTree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').waitFor();
@@ -950,6 +1014,7 @@ test('duplicates explain why they match and activity says if undo is possible', 
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -1077,6 +1142,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror',error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').waitFor();
@@ -1171,6 +1237,7 @@ test('empty folder suggestions list empty folders only and do not change bookmar
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -1257,6 +1324,7 @@ test('review inbox templates filter the list and do not change bookmarks', { ski
       }
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -1339,6 +1407,7 @@ test('local model presets fill the form and do not request or change bookmarks',
       }
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -1409,6 +1478,7 @@ test('changing the address or a preset says the old index stays and engines are 
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     page.on('pageerror', error => errors.push(String(error)));
     const dialogs = [];
     page.on('dialog', dialog => { dialogs.push(dialog.message()); });
@@ -1521,6 +1591,7 @@ test('export journey keeps special characters, duplicate addresses and says impo
     await context.addInitScript(chromeMock, tree);
     await context.addInitScript(() => { window.testGrantDefault = true; window.testDownloads = []; });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -1694,6 +1765,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
       }
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -1875,6 +1947,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     const logs = []; page.on('console', message => { if (message.type() === 'error') logs.push(message.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -1996,6 +2069,7 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({ state: 'visible' });
@@ -2018,6 +2092,8 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
     await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Tab');
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
     assert.equal(await page.evaluate(() => document.getElementById('action-confirm').contains(document.activeElement)), true);
     await page.keyboard.press('Escape');
@@ -2028,7 +2104,7 @@ test('long titles stay readable in the in-page move confirm and Escape cancels',
     await dialog.waitFor();
     await page.evaluate(() => document.querySelector('#language-toggle').click());
     await page.waitForFunction(() => document.querySelector('#action-confirm h2')?.textContent === '确认移动此书签？');
-    assert.deepEqual(await dialog.locator('button').evaluateAll(nodes => nodes.map(node => node.textContent)), ['暂时不用', '继续']);
+    assert.deepEqual(await dialog.locator('button').evaluateAll(nodes => nodes.map(node => node.textContent)), ['EN', '暂时不用', '继续']);
     assert.equal(await dialog.locator('dt').first().textContent(), '标题');
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
@@ -2071,6 +2147,7 @@ test('a missing destination says nothing moved and skips the confirm', { skip: (
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({ state: 'visible' });
@@ -2139,6 +2216,7 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({ state: 'visible' });
@@ -2214,6 +2292,7 @@ test('analysis scope names the first 20 and a failed reply says bookmarks stay',
       {id:'4',title:'Scope folder',parentId:'1',children}
     ]}]}]);
     const page = await context.newPage();
+    installPageDialog(page);
     const dialogs = [];
     page.on('dialog', dialog => { dialogs.push(dialog.message()); if (dialogs.length === 1) return dialog.dismiss(); return dialog.accept(); });
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -2249,7 +2328,7 @@ test('analysis scope names the first 20 and a failed reply says bookmarks stay',
     await page.locator('#run-ai').click();
     await page.waitForTimeout(300);
     const single = dialogs.at(-1) || '';
-    assert.match(single, /Only this one bookmark/);
+    assert.match(single, /Send 1 bookmark in this scope/);
     assert.match(single, /\n1 bookmark\n/);
     assert.doesNotMatch(single, /1 bookmarks/);
     assert.doesNotMatch(single, /条书签/);
@@ -2292,6 +2371,7 @@ test('link check keeps finished rows when stopped and asks before removing one',
     ];
     await context.addInitScript(chromeMock, [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children}]}]);
     const page = await context.newPage();
+    installPageDialog(page);
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.evaluate(() => {
       window.permissionDecision = true;
@@ -2364,7 +2444,6 @@ test('link check keeps finished rows when stopped and asks before removing one',
     assert.match(failedOnly, /Missing page/);
     assert.doesNotMatch(failedOnly, /Reachable page/);
     assert.match(failedOnly, /Listed 1 of 1 result in this filter/);
-    page.once('dialog', dialog => dialog.dismiss());
     await page.getByRole('button', { name:'Remove bookmark' }).click();
     await page.locator('#action-confirm').waitFor();
     assert.match(await page.locator('#action-confirm').innerText(), /Remove this bookmark/);
@@ -2445,6 +2524,7 @@ test('large duplicate lists say what is hidden and undo the newest removal first
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -2554,6 +2634,7 @@ test('duplicate near-matches name the difference and a moved bookmark stops the 
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -2676,6 +2757,7 @@ test('duplicate groups keep their own choice and process together', { skip: (!pl
       });
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -2783,6 +2865,7 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -2859,6 +2942,7 @@ test('an import says what was added, what already existed, and that it cannot be
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -3026,6 +3110,7 @@ test('another page language and sort show up without a manual refresh', { skip: 
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -3081,6 +3166,7 @@ test('a large link check shows finished progress, keeps each result, and explain
     }
     await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children }] }]);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -3215,6 +3301,7 @@ test('a written note is edited, searched, kept across a move, and restored with 
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -3313,6 +3400,7 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const dialogs = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -3481,6 +3569,7 @@ test('a note and a summary are named apart, and the index count is the rows save
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type()==='error') errors.push(message.text()); });
@@ -3630,7 +3719,9 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
       window.chrome.storage.local._local = local;
     });
     const pageA = await context.newPage();
+    installPageDialog(pageA);
     const pageB = await context.newPage();
+    installPageDialog(pageB);
     const errors = [];
     for (const page of [pageA, pageB]) page.on('pageerror', error => errors.push(error.message));
     const url = `http://127.0.0.1:${server.address().port}/index.html`;
@@ -3828,7 +3919,6 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     assert.match(await pageB.locator('#semantic-status').textContent(), /不会接着建立/);
     assert.equal((await pageB.locator('#semantic-status').textContent()).includes('实际保存'), false);
     await pageA.locator('[data-view="settings"]').click();
-    pageA.once('dialog', dialog => dialog.dismiss());
     await pageA.locator('#clear-data').click();
     await pageA.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
     try {
@@ -3908,6 +3998,7 @@ test('damaged storage degrades in place and a large library counts what is liste
       window.testData.emptyFolderActions = ['not-a-map'];
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -4125,6 +4216,7 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -4357,6 +4449,7 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
       const context = await browser.newContext({ locale });
       await context.addInitScript(chromeMock, structuredClone(tree));
       const page = await context.newPage();
+    installPageDialog(page);
       const errors = [];
       page.on('pageerror', error => errors.push(String(error)));
       await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -4586,6 +4679,7 @@ test('scope counts, the first 20, and review templates stay in step', { skip: (!
       window.testData.checks = { old: { status: 'not-found', kind: 'not-found' } };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const dialogs = [];
     await page.exposeFunction('recordDialog', message => { dialogs.push(message); });
     page.on('dialog', dialog => {
@@ -4762,6 +4856,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -4987,6 +5082,7 @@ test('access baseline counts only bookmarks added after it', { skip: (!playwrigh
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -5054,10 +5150,10 @@ test('access baseline counts only bookmarks added after it', { skip: (!playwrigh
     await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
     await page.locator('#ai-model').fill('local-mock');
     await page.locator('#ai-key').fill('local-mock-key');
-    let confirm = '';
-    page.once('dialog', async dialog => { confirm = dialog.message(); await dialog.dismiss(); });
     await page.locator('#run-ai').click();
+    const confirm = await page.locator('#action-confirm').innerText();
     assert.match(confirm, /Send 4 bookmarks/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
     assert.match(confirm, /Renamed page/);
     assert.match(confirm, /Imported page/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
@@ -5127,6 +5223,7 @@ test('link check labels outcomes and restores only the removed result', { skip: 
     ];
     await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children }] }]);
     const page = await context.newPage();
+    installPageDialog(page);
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.evaluate(() => {
       window.permissionDecision = true;
@@ -5321,6 +5418,7 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
     ]}] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -5459,6 +5557,7 @@ test('provider errors say the same next step for analysis and search by meaning'
       { id:'b1', title:'Sample one', url:'https://example.test/one', parentId:'1' }
     ]}]}]);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('dialog', dialog => dialog.accept());
@@ -5613,6 +5712,7 @@ test('a failed analysis keeps finished work and a failed index keeps its progres
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Shelf', parentId:'0', children }, { id:'2', title:'Drawer', parentId:'0', children: [] }] }]);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('dialog', dialog => dialog.accept());
@@ -5797,6 +5897,7 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
       window.testData.history = history;
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const started = Date.now();
@@ -5870,9 +5971,9 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     await page.locator('#ai-model').fill('mock-model');
     await page.locator('#ai-key').fill('test-key');
     await page.locator('#embedding-model').fill('mock-embed');
-    const indexDialog = new Promise(resolve => page.once('dialog', dialog => { const message = dialog.message(); dialog.dismiss(); resolve(message); }));
     await page.locator('#build-index').click();
-    const indexAsk = await indexDialog;
+    const indexAsk = await page.locator('#action-confirm').innerText();
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
     assert.match(indexAsk, /1027 条书签/);
     assert.match(indexAsk, /分批发送/);
     assert.match(indexAsk, /每批最多 32 条/);
@@ -5881,9 +5982,9 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     const status = await page.locator('#semantic-status').textContent();
     assert.match(status, /你取消了/);
     assert.match(status, /没有发送书签/);
-    const analysisDialog = new Promise(resolve => page.once('dialog', dialog => { const message = dialog.message(); dialog.dismiss(); resolve(message); }));
     await page.locator('#run-ai').click();
-    const analysisAsk = await analysisDialog;
+    const analysisAsk = await page.locator('#action-confirm').innerText();
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
     assert.match(analysisAsk, /前 20 条|这 20 条|20 条书签/);
     assert.equal(analysisAsk.includes('test-key'), false);
     assert.ok(Date.now() - started < 60000);
@@ -5967,6 +6068,7 @@ test('an update keeps old notes, rules, profiles and the index, and says so once
     await context.addInitScript(chromeMock, tree);
     await context.addInitScript(() => { Object.assign(window.testData, window.__legacy); });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -6040,6 +6142,7 @@ test('an update keeps old notes, rules, profiles and the index, and says so once
     const fresh = await browser.newContext({ locale: 'en-US' });
     await fresh.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bar', parentId:'0', children:[] }] }]);
     const freshPage = await fresh.newPage();
+    installPageDialog(freshPage);
     await freshPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await freshPage.locator('#onboarding').waitFor({ state: 'visible' });
     const welcome = await freshPage.locator('#onboarding').innerText();
@@ -6144,6 +6247,7 @@ test('a stale suggestion names a deleted bookmark or a missing folder, and a pau
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('dialog', dialog => dialog.accept());
@@ -6299,6 +6403,7 @@ test('review inbox follows the folder you are looking at, and activity names wha
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, structuredClone(tree));
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -6473,10 +6578,10 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const dialogs = [];
-    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({ state: 'visible' });
@@ -6562,6 +6667,9 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
       };
     });
     await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor({ timeout: 10000 });
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click({ timeout: 10000 });
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('took too long'), null, { timeout: 45000 });
     const timedOut = await page.locator('#analysis-failures').innerText();
     assert.match(timedOut, /took too long/);
     assert.match(timedOut, /Retry failures/);
@@ -6569,6 +6677,9 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
     assert.equal(timedOut.includes('You stopped this batch'), false);
     assert.equal(timedOut.includes('could not be reached'), false);
     await page.locator('#retry-analysis').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('Start this analysis'));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
     const running = await page.locator('#analysis-failures').innerText();
     assert.match(running, /Pause stops this batch/);
@@ -6580,6 +6691,8 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
     assert.match(stopped, /Use “Resume”/);
     assert.equal(stopped.includes('Retry failures'), false);
     await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('Start this analysis'));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Done 1'));
     assert.equal(await page.evaluate(() => window.analysisCalls), 3);
     await page.evaluate(() => {
@@ -6605,6 +6718,180 @@ test('analysis failures stay distinct and a mixed batch names each skip', { skip
     const zh = await page.locator('#analysis-failures').innerText();
     assert.match(zh, /上次关掉时还在分析/);
     assert.match(zh, /继续任务/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('review inbox follows the folder you are looking at, and activity names what can be undone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const loose = [];
+    for (let i = 1; i <= 101; i++) loose.push({ id: `n${i}`, title: `Review ${i}`, url: `https://inbox.example/item/${i}`, parentId: '3', index: i - 1 });
+    loose.push({ id: 'fine', title: 'Fine page', url: 'https://inbox.example/fine', parentId: '3', index: 101 });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: '2', title: 'Home', parentId: '1', children: [
+        { id: 'kept', title: 'Kept', url: 'https://inbox.example/item/1', parentId: '2', index: 0 },
+        { id: 'kept2', title: 'Kept two', url: 'https://inbox.example/kept', parentId: '2', index: 1 },
+        { id: 'home-review', title: 'Home review', url: 'https://home.example/only', parentId: '2', index: 2 },
+      ] },
+      { id: '3', title: 'Loose', parentId: '1', children: loose },
+      { id: '4', title: 'Shelf', parentId: '1', children: [
+        { id: 's1', title: 'Shelf one', url: 'https://home.example/shelf-one', parentId: '4', index: 0 },
+        { id: 's2', title: 'Shelf two', url: 'https://home.example/shelf-two', parentId: '4', index: 1 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const checks = { 'home-review': { status: 'not-found', httpStatus: 404, checkedAt: 1 } };
+    for (let i = 1; i <= 101; i++) checks[`n${i}`] = { status: 'not-found', httpStatus: 404, checkedAt: 1 };
+    checks.fine = { status: 'online', httpStatus: 200, checkedAt: 1 };
+    await page.evaluate(stored => { window.testData.checks = stored; }, checks);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Review 1', { exact: true }).waitFor();
+    assert.match(await page.locator('#inbox-count').textContent(), /in “All bookmarks”/);
+    assert.match(await page.locator('#inbox-count').textContent(), /items to review · 100 listed/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 100);
+    assert.equal(await page.locator('#inbox-list').getByText('Fine page', { exact: true }).count(), 0);
+    const suggestion = page.locator('#inbox-list .bookmark-row', { hasText: 'Home review' });
+    await suggestion.waitFor();
+    const suggestionText = await suggestion.innerText();
+    if (!suggestionText.includes('Move here')) throw new Error(suggestionText.slice(0, 500));
+    await suggestion.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped'));
+    const skipped = await suggestion.innerText();
+    assert.match(skipped, /Did not open/);
+    assert.match(skipped, /no move button/);
+    assert.equal(skipped.includes('Move here'), false);
+    assert.equal(skipped.includes('Not now'), false);
+    const beforeCount = await page.locator('#inbox-count').textContent();
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    const afterSkip = await page.locator('#inbox-list .bookmark-row', { hasText: 'Home review' }).innerText();
+    assert.match(afterSkip, /no move button/);
+    assert.equal(afterSkip.includes('Move here'), false);
+    assert.match(await page.locator('#inbox-count').textContent(), /in “All bookmarks”/);
+    assert.equal((await page.locator('#inbox-count').textContent()).replace(/\s+/g, ' '), beforeCount.replace(/\s+/g, ' '));
+    await page.locator('#scope-select').selectOption('3');
+    await page.waitForTimeout(500);
+    const afterScope = await page.evaluate(() => ({
+      value: document.querySelector('#scope-select')?.value,
+      count: document.querySelector('#inbox-count')?.textContent,
+      rows: [...document.querySelectorAll('#inbox-list .bookmark-title')].slice(0, 5).map(node => node.textContent),
+    }));
+    if (!(afterScope.count || '').includes('Loose')) throw new Error(JSON.stringify(afterScope));
+    assert.equal(await page.locator('#inbox-list').getByText('Home review', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#inbox-list').getByText('Review 1', { exact: true }).count(), 1);
+    assert.equal(await page.locator('#inbox-list').getByText('Home review', { exact: true }).count(), 0);
+    await page.locator('#inbox-filter-new').uncheck();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.waitForTimeout(300);
+    const cleared = await page.evaluate(() => ({
+      count: document.querySelector('#inbox-count')?.textContent,
+      list: document.querySelector('#inbox-list')?.textContent?.slice(0, 240),
+      note: document.querySelector('#inbox-template-note')?.textContent,
+    }));
+    if (!(cleared.count || '').includes('0 to review')) throw new Error(JSON.stringify(cleared));
+    if (!(cleared.list || '').includes('Nothing in the folder you are looking at')) throw new Error(JSON.stringify(cleared));
+    await page.locator('#inbox-filter-links').check();
+    await page.waitForTimeout(400);
+    const restored = await page.evaluate(() => ({
+      count: document.querySelector('#inbox-count')?.textContent,
+      links: document.querySelector('#inbox-filter-links')?.checked,
+      rows: document.querySelectorAll('#inbox-list .bookmark-row').length,
+      note: document.querySelector('#inbox-template-note')?.textContent,
+    }));
+    if ((restored.rows || 0) < 1 || (restored.count || '').includes('0 to review')) throw new Error(JSON.stringify(restored));
+    assert.equal(await page.locator('#inbox-list').getByText('Fine page', { exact: true }).count(), 0);
+    await page.locator('#scope-select').selectOption('2');
+    await page.waitForTimeout(600);
+    const homeScope = await page.evaluate(() => ({
+      value: document.querySelector('#scope-select')?.value,
+      count: document.querySelector('#inbox-count')?.textContent,
+      titles: [...document.querySelectorAll('#inbox-list .bookmark-title')].slice(0, 8).map(node => node.textContent),
+    }));
+    if (!(homeScope.count || '').includes('Home') || (homeScope.titles || []).includes('Review 1')) throw new Error(JSON.stringify(homeScope));
+
+    assert.equal(await page.locator('#inbox-list').getByText('Review 1', { exact: true }).count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('「全部书签」里') && (document.querySelector('#inbox-count')?.textContent || '').includes('条待处理 · 已列出 100'));
+    const pending = [];
+    for (let i = 0; i < 500; i++) pending.push({ id: `p${i}`, action: 'move', bookmarkId: 'kept', title: 'Kept', url: 'https://inbox.example/item/1', fromId: '2', fromIndex: 0, fromPath: 'Home', toId: '4', toPath: 'Shelf', at: i + 1, undone: false, state: 'pending' });
+    const applied = { id: 'done', action: 'remove', bookmarkId: 'kept2', title: 'Kept two', url: 'https://inbox.example/kept', fromId: '2', fromIndex: 1, fromPath: 'Home', at: 900, undone: false, state: 'applied' };
+    await page.evaluate(({ pending, applied }) => { window.testData.history = [...pending, applied]; }, { pending, applied });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    await page.waitForTimeout(400);
+    const activity = await page.locator('#activity-list').innerText();
+    if (!activity.includes('移动结果还要对一下')) throw new Error(activity.slice(0, 500));
+    assert.match(activity, /移动结果还要对一下/);
+    assert.match(activity, /先不撤销/);
+    assert.equal(await page.locator('#activity-list').getByRole('button', { name: '撤销' }).count(), 0);
+    assert.equal(await page.locator('#activity-list').getByRole('button', { name: '恢复' }).count(), 0);
+    assert.match(activity, /还有 401 条更早的记录/);
+    assert.match(activity, /500 条结果还没对完/);
+    assert.match(activity, /最多留下 500 条/);
+    assert.match(activity, /还没对完的不会出现撤销/);
+    await page.evaluate(() => { window.testData.history = window.testData.history.map((item, index) => index < 499 ? { ...item, state: 'applied' } : item); });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '撤销' }).first().waitFor();
+    await page.locator('#activity-list').getByRole('button', { name: '撤销' }).first().click();
+    const confirm = page.locator('#action-confirm');
+    if (await confirm.count()) await confirm.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => /无法撤销|没有撤销|不能撤销|没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
+    const undoToast = await page.locator('#toast').textContent();
+    assert.match(undoToast, /无法撤销：书签已经不在这一行写的位置/);
+    assert.match(undoToast, /没有移动/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'kept')), true);
+    await page.evaluate(() => { window.testData.history = [{ id: 'gone', action: 'remove', bookmarkId: 'missing', title: 'Gone', url: 'https://inbox.example/gone', fromId: '2', fromIndex: 0, fromPath: 'Home', at: 3, undone: false, state: 'applied' }, { id: 'back', action: 'remove', bookmarkId: 'kept2', title: 'Kept two', url: 'https://inbox.example/other', fromId: '9', fromIndex: 0, fromPath: 'Missing', at: 2, undone: false, state: 'applied' }, { unreadable: true }]; });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="activity"]').click();
+    const mismatch = await page.locator('#activity-list').innerText();
+    assert.match(mismatch, /一条记录读不全/);
+    assert.match(mismatch, /这里不能撤销/);
+    assert.match(mismatch, /书签没有改动/);
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: '恢复', exact: true }).click();
+    await page.waitForFunction(() => /无法撤销：书签已经不在这一行写的位置/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /没有移动/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="activity"]').click();
+    const englishLog = await page.locator('#activity-list').innerText();
+    assert.match(englishLog, /One record could not be read/);
+    assert.match(englishLog, /cannot be undone here/);
+    assert.match(englishLog, /Bookmarks were not changed/);
+    assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForFunction(() => /Cannot undo: the bookmark is not where this row says/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /Nothing was moved/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
@@ -6649,6 +6936,7 @@ test('move and empty-folder paths name the folder and refuse a stale choice', { 
     ]}]}];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -6812,6 +7100,7 @@ test('a failed link removal redraws duplicate groups and a duplicate removal dro
     ]}] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -6974,6 +7263,7 @@ test('a batch move keeps the leftover selection, follows link results, and undoe
     ]}] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -7089,6 +7379,7 @@ test('a protected skip keeps its link result and undo restores the moved one', {
     ]}] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -7189,6 +7480,7 @@ test('library search names a note and search by meaning leaves that note out of 
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('dialog', dialog => dialog.accept());
@@ -7303,6 +7595,7 @@ test('revoking access keeps language and sort, and clearing data does not turn a
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -7438,7 +7731,9 @@ test('one page clearing data updates the other page, and both clears do not doub
       };
     });
     const pageA = await context.newPage();
+    installPageDialog(pageA);
     const pageB = await context.newPage();
+    installPageDialog(pageB);
     const errors = [];
     for (const page of [pageA, pageB]) page.on('pageerror', error => errors.push(error.message));
     const url = `http://127.0.0.1:${server.address().port}/index.html`;
@@ -7568,6 +7863,7 @@ test('html export and import keep special titles, count a repeated address, and 
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -7679,6 +7975,7 @@ test('protection stays out of suggestions, analysis counts, and a skipped batch'
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const dialogs = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
@@ -7802,6 +8099,7 @@ test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: 
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -7818,6 +8116,8 @@ test('confirm dialogs keep keyboard focus, Escape, and both languages', { skip: 
     assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
     const before = await dialog.innerText();
@@ -7922,6 +8222,7 @@ test('a large batch names the limit, lists the total, and undoes without redrawi
     const context = await browser.newContext({ locale: 'zh-CN' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const started = Date.now();
@@ -8051,6 +8352,7 @@ test('an import enters link check and a confirmed removal can be restored', { sk
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -8185,6 +8487,7 @@ test('denied access keeps the page, the settings, and the earlier start', { skip
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors=[]; page.on('pageerror', error=>errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.evaluate(() => { window.permissionDecision = false; });
@@ -8261,6 +8564,7 @@ test('mixed accept and skip names a missing or protected folder, then undo keeps
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('dialog', dialog => dialog.accept());
@@ -8405,6 +8709,7 @@ test('a protected duplicate stays listed, a mixed batch names it, and undo keeps
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -8533,6 +8838,7 @@ test('search results refresh after a move or removal, and undo keeps the search'
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -8609,6 +8915,7 @@ test('changed view settings stay in both exports and survive clearing extension 
     await context.addInitScript(chromeMock, tree);
     await context.addInitScript(() => { window.testDownloads = []; });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -8720,6 +9027,7 @@ test('a link that did not open stays beside its folder suggestion, then both ret
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -8845,6 +9153,7 @@ test('a noted bookmark stays in review, follows a move, and leaves with cleared 
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const requests = [];
@@ -8959,6 +9268,7 @@ test('an imported empty folder is listed, deleted, and restored at the same dept
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -9049,6 +9359,7 @@ test('clearing data leaves the index empty, and a rebuild counts what is left to
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('dialog', dialog => dialog.accept());
@@ -9166,6 +9477,7 @@ test('keyboard select, invert and the batch confirm stay in one focus loop', { s
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -9200,14 +9512,20 @@ test('keyboard select, invert and the batch confirm stay in one focus loop', { s
     await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Tab');
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
     assert.equal(await page.evaluate(() => document.getElementById('action-confirm').contains(document.activeElement)), true);
     await page.evaluate(() => document.querySelector('#language-toggle').focus());
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
     await page.keyboard.press('Tab');
-    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
     await page.evaluate(() => document.querySelector('#language-toggle').click());
     await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('移动'));
     assert.match(await status.textContent(), /已选 1 \/ 这个筛选共 1 条建议/);
@@ -9307,7 +9625,9 @@ test('an import updates the other page, waits out its confirm, and rewrites in b
       window.storageListeners = listeners;
     });
     const pageA = await context.newPage();
+    installPageDialog(pageA);
     const pageB = await context.newPage();
+    installPageDialog(pageB);
     const errors = [];
     for (const page of [pageA, pageB]) page.on('pageerror', error => errors.push(error.message));
     const url = `http://127.0.0.1:${server.address().port}/index.html`;
@@ -9341,7 +9661,7 @@ test('an import updates the other page, waits out its confirm, and rewrites in b
     const other = await pageB.locator('#import-notice').innerText();
     assert.match(other, /2 added/);
     assert.match(other, /The library now has 3/);
-    assert.match(other, /marked New in Review/);
+    assert.match(other, /Review does not mark them New/);
     assert.match(await pageB.locator('#library-count').innerText(), /3 bookmarks/);
     assert.match(await pageB.locator('#library-list').innerText(), /Brought page/);
     assert.match(await pageB.locator('#library-list').innerText(), /Side page/);
@@ -9403,6 +9723,7 @@ test('a partial note stays beside the import count, and a full store does not ro
       window.testData.checks = { kept: { status: 'online', httpStatus: 200, checkedAt: 'not-a-time' } };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => {
@@ -9570,6 +9891,7 @@ test('an address-bar search opens in the library and follows the reminder settin
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const port = server.address().port;
@@ -9660,6 +9982,7 @@ test('an import into a protected same-named folder keeps the old rule and does n
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -9801,6 +10124,7 @@ test('link check names the new bookmarks it opens, and a moved result follows ba
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -9916,6 +10240,7 @@ test('duplicate removal says where notes and tags go, then undo brings them back
       });
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -10044,6 +10369,7 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -10164,6 +10490,7 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -10226,6 +10553,7 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     await fresh.addInitScript(() => { window.testGrantDefault = true; });
     await fresh.addInitScript(chromeMock, tree);
     const againPage = await fresh.newPage();
+    installPageDialog(againPage);
     againPage.on('pageerror', error => errors.push(String(error)));
     await againPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await againPage.locator('#workspace').waitFor({ state: 'visible' });
@@ -10306,6 +10634,7 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
       window.testData.language = 'en';
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -10314,6 +10643,7 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     await page.goto(`http://127.0.0.1:${port}/index.html`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
     const other = await context.newPage();
+    installPageDialog(other);
     other.on('pageerror', error => errors.push(String(error)));
     await other.goto(`http://127.0.0.1:${port}/index.html`);
     await other.locator('#workspace').waitFor({ state: 'visible' });
@@ -10344,7 +10674,7 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     assert.match(zhDialog, /摘要 2 条/);
     assert.match(zhDialog, /不会清掉：Chrome 书签、保护规则/);
     assert.equal(zhDialog.includes('Leaves Chrome bookmarks'), false);
-    await page.locator('#action-confirm .button.subtle').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
     const keptNote = await page.evaluate(() => window.testData.metadata.held.note);
     assert.equal(keptNote, 'keep this note');
     await page.locator('#clear-data').click();
@@ -10475,6 +10805,7 @@ test('search results mark a protected bookmark, count it, and leave it when the 
       window.testData.language = 'en';
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -10570,6 +10901,7 @@ test('export leaves duplicate groups, lists repeated addresses, and import count
       window.testData.metadata = { one: { note: 'Keep this note', tags: ['guide'] } };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -10697,6 +11029,7 @@ test('new bookmarks enter analysis, accepting a suggestion recounts review, and 
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const dialogs = [];
     page.on('dialog', dialog => {
       const message = dialog.message();
@@ -10861,6 +11194,7 @@ test('denied access hides review and analysis, then allow restores the new count
       window.testData.emptyFolderActions = { 'bookmark:fresh': { action: 'skipped', at: 1 } };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('dialog', dialog => dialog.accept());
@@ -10984,6 +11318,7 @@ test('batch accept and skip leave protected bookmarks and recount both languages
       window.testData.language = 'en';
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -11117,6 +11452,7 @@ test('undoing a duplicate removal recounts the group and says where notes and ta
       window.testData.language = 'en';
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -11251,6 +11587,7 @@ test('a library search stays out of the link check, and the broken filter recoun
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -11348,6 +11685,7 @@ test('changed settings stay out of export and survive an html import', { skip: (
       ];
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -11488,6 +11826,7 @@ test('welcome card counts saved folder rules until access is allowed', { skip: (
     });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -11588,6 +11927,7 @@ test('a new bookmark in a duplicate group is counted in review inbox and both re
     await context.addInitScript(() => { window.testData = { newBookmarksSince: 1000 }; window.testGrantDefault = true; });
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -11689,6 +12029,7 @@ test('analysis names broken links in the same scope, and pause or resume recount
       };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const dialogs = [];
     page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
     const errors = [];
@@ -11746,6 +12087,7 @@ test('analysis names broken links in the same scope, and pause or resume recount
       };
     });
     const pausedPage = await pausedContext.newPage();
+    installPageDialog(pausedPage);
     const resumeDialogs = [];
     pausedPage.on('dialog', dialog => { resumeDialogs.push(dialog.message()); return dialog.dismiss(); });
     pausedPage.on('pageerror', error => errors.push(String(error)));
@@ -11836,6 +12178,7 @@ test('undoing a batch recounts the moved rows and the protected ones that stayed
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -11949,6 +12292,7 @@ test('export names where notes and tags stay, and an import does not protect the
       window.testData.protectionRules = { shelf: { protect: true } };
     });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     const requests = [];
     page.on('pageerror', error => errors.push(String(error)));
@@ -12096,6 +12440,7 @@ test('undoing a batch leaves the protected skip and recounts only the moved rows
     ] }] }];
     await context.addInitScript(chromeMock, tree);
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const requests = [];
@@ -12187,6 +12532,7 @@ test('an import enters review inbox, a repeat import does not count it again, an
     await context.addInitScript(chromeMock, structuredClone(tree));
     await context.addInitScript(() => { window.testData.newBookmarksSince = Date.now() - 1000; });
     const page = await context.newPage();
+    installPageDialog(page);
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -12284,6 +12630,109 @@ test('an import enters review inbox, a repeat import does not count it again, an
     assert.match(restored, /3 条待处理/);
     assert.match(restored, /待处理把这次的 1 条标成新书签/);
     assert.match(restored, /当前范围「全部书签」里有 1 条/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an open settings confirm rewrites the count and buttons in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = { open: { summary: 'Already written' } };
+      window.testData.protectionRules = { held: { noCloud: true } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('test-model');
+    await page.locator('#ai-key').fill('fake-key');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#start-analysis').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const english = await dialog.innerText();
+    assert.match(english, /Start this analysis/);
+    assert.match(english, /1 bookmark/);
+    assert.equal(english.includes('not to be sent to AI'), false);
+    assert.equal(english.includes('2 bookmarks'), false);
+    const buttons = await dialog.locator('button').allTextContents();
+    assert.deepEqual(buttons, ['中文', 'Not now', 'Continue']);
+    await dialog.locator('[data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('开始这次分析'));
+    const chinese = await dialog.innerText();
+    assert.match(chinese, /1 条/);
+    assert.equal(chinese.includes('不发送给 AI'), false);
+    assert.equal(chinese.includes('2 条书签'), false);
+    assert.deepEqual(await dialog.locator('button').allTextContents(), ['EN', '暂时不用', '继续']);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('另外 1 条设了不发送给 AI'));
+    const widenedZh = await dialog.innerText();
+    assert.match(widenedZh, /1 条书签/);
+    assert.match(widenedZh, /另外 1 条已经有摘要，这次不发送/);
+    assert.equal(widenedZh.includes('2 条书签'), false);
+    await dialog.locator('[data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('Start this analysis'));
+    const widened = await dialog.innerText();
+    assert.match(widened, /1 bookmark/);
+    assert.match(widened, /1 more was set not to be sent to AI/);
+    assert.match(widened, /1 bookmark already has a summary/);
+    assert.equal(widened.includes('2 bookmarks'), false);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#clear-data').click();
+    await dialog.waitFor();
+    const clearEnglish = await dialog.innerText();
+    assert.match(clearEnglish, /Delete this extension data/);
+    assert.match(clearEnglish, /0 notes/);
+    assert.match(clearEnglish, /1 summary/);
+    assert.deepEqual(await dialog.locator('button').allTextContents(), ['中文', 'Not now', 'Continue']);
+    await dialog.locator('[data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('清除这些插件数据'));
+    const clearChinese = await dialog.innerText();
+    assert.match(clearChinese, /笔记 0 条/);
+    assert.match(clearChinese, /摘要 1 条/);
+    assert.deepEqual(await dialog.locator('button').allTextContents(), ['EN', '暂时不用', '继续']);
+    await dialog.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
     assert.deepEqual(errors, []);
   } finally {
