@@ -823,3 +823,22 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /待处理按现在的筛选重数/);
 
 });
+
+test('a refused site permission says the link check does not start, in both languages', () => {
+  assert.equal(strings.en.healthPermissionDenied.includes('does not start'), true);
+  assert.equal(strings.en.healthPermissionDenied.includes('{count}'), true);
+  assert.equal(strings.en.healthPermissionDenied.includes('No address is opened'), true);
+  assert.equal(strings.en.healthPermissionDenied.includes('nothing was deleted'), true);
+  assert.equal(strings.en.healthPermissionDenied.includes('same check button'), true);
+  assert.equal(strings.zh.healthPermissionDenied.includes('不启动'), true);
+  assert.equal(strings.zh.healthPermissionDenied.includes('{count}'), true);
+  assert.equal(strings.zh.healthPermissionDenied.includes('没有打开任何网址'), true);
+  assert.equal(strings.zh.healthPermissionDenied.includes('也没有删除'), true);
+  assert.equal(strings.zh.healthPermissionDenied.includes('同一个检查按钮'), true);
+  assert.equal(strings.en.permissionSitesOff.includes('does not start'), true);
+  assert.equal(strings.zh.permissionSitesOff.includes('不启动'), true);
+  assert.equal(strings.en.grantError.includes('Nothing started'), true);
+  assert.equal(strings.zh.grantError.includes('没有开始'), true);
+  assert.match(app, /rememberHealthNotStarted/);
+  assert.match(app, /healthNotStartedCopy/);
+});

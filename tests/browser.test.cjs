@@ -2012,13 +2012,32 @@ test('link check asks on the confirm click and stays put when site access is dec
       requests: window.permissionRequests,
       progress: document.querySelector('#check-progress').textContent,
       disabled: document.querySelector('#check-links').disabled,
-      fetches: window.testRequests.length
+      fetches: window.testRequests.length,
+      sites: document.querySelector('#permission-status')?.innerText || ''
     }));
     assert.equal(denied.requests.length, 1);
     assert.deepEqual(denied.requests[0].origins, ['http://*/*', 'https://*/*']);
-    assert.equal(denied.progress, '');
+    assert.match(denied.progress, /this check does not start/);
+    assert.match(denied.progress, /This scope has 1 bookmark/);
+    assert.match(denied.progress, /No address is opened/);
+    assert.match(denied.progress, /nothing was deleted/);
     assert.equal(denied.disabled, false);
     assert.equal(denied.fetches, 0);
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => (document.querySelector('#permission-status')?.innerText || '').includes('Websites: not allowed'));
+    const sites = await page.locator('#permission-status').innerText();
+    assert.match(sites, /Link check does not start until this is allowed/);
+    assert.match(sites, /This scope has 1 bookmark/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('不启动'));
+    const zhProgress = await page.locator('#check-progress').innerText();
+    assert.match(zhProgress, /当前范围有 1 条/);
+    assert.match(zhProgress, /没有打开任何网址/);
+    assert.match(await page.locator('#toast').innerText(), /当前范围有 1 条/);
+    assert.match(await page.locator('#permission-status').innerText(), /网站：未允许/);
+    assert.match(await page.locator('#permission-status').innerText(), /当前范围有 1 条/);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="health"]').click();
     await page.evaluate(() => {
       window.permissionDecision = true;
       window.permissionRequests = [];
@@ -2039,8 +2058,10 @@ test('link check asks on the confirm click and stays put when site access is dec
       fetches: window.testRequests.length
     }));
     assert.match(failed.toast, /Could not request permission/);
+    assert.match(failed.toast, /Nothing started/);
     assert.match(failed.toast, /user gesture/);
-    assert.equal(failed.progress, '');
+    assert.match(failed.progress, /this check does not start/);
+    assert.match(failed.progress, /This scope has 1 bookmark/);
     assert.equal(failed.disabled, false);
     assert.equal(failed.fetches, 0);
     assert.deepEqual(errors, []);
