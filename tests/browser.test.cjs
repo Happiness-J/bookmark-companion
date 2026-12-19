@@ -10553,8 +10553,10 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     await page.locator('#import-notice').waitFor();
     const blocked = await page.locator('#import-notice').innerText();
     assert.match(blocked, /1 added/);
-    assert.match(blocked, /welcome card stays/);
+    assert.match(blocked, /Step 1 of 2/);
     assert.match(blocked, /not listed yet/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /added 1 bookmark/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /still 1 bookmark/);
     assert.match(await page.locator('#library-list').innerText(), /Allow bookmark access/);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     await page.locator('#language-toggle').click();
@@ -10562,7 +10564,8 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     const zhWelcome = await page.locator('#onboarding').innerText();
     assert.match(zhWelcome, /只会追加/);
     assert.match(zhWelcome, /下次打开不会再出现/);
-    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('欢迎卡还在'));
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('还在第 1 步'));
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('新增 1 条'));
     const zhBlocked = await page.locator('#import-notice').innerText();
     assert.match(zhBlocked, /新增 1 条/);
     assert.match(zhBlocked, /还列不出这些书签/);
@@ -10582,7 +10585,9 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     const notice = await page.locator('#import-notice').innerText();
     assert.match(notice, /新增 1 条/);
     assert.match(notice, /现在一共 2 条/);
-    assert.match(notice, /欢迎卡已经收起/);
+    assert.match(notice, /第 2 步已经完成/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /第 2 步已经完成/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /新增 1 条/);
     assert.match(notice, /不在这张卡上/);
     assert.match(await page.locator('#library-list').innerText(), /Guide note two/);
     const fresh = await browser.newContext({ locale: 'zh-CN' });
@@ -10603,10 +10608,10 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     await againPage.locator('#import-notice').waitFor();
     const again = await againPage.locator('#import-notice').innerText();
     assert.match(again, /新增 1 条/);
-    assert.match(again, /欢迎卡已经收起/);
+    assert.match(again, /第 2 步已经完成/);
     assert.equal(await againPage.locator('#onboarding').isVisible(), false);
     await againPage.locator('#language-toggle').click();
-    await againPage.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('The welcome card is put away'));
+    await againPage.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('Step 2 of 2 is done'));
     const english = await againPage.locator('#import-notice').innerText();
     assert.match(english, /1 added/);
     assert.match(english, /The library now has 2/);
@@ -11871,7 +11876,8 @@ test('welcome card counts saved folder rules until access is allowed', { skip: (
     await page.locator('#onboarding').waitFor({ state: 'visible' });
     await page.locator('#welcome-rules').waitFor();
     const welcome = await page.locator('#welcome-rules').innerText();
-    assert.match(welcome, /The welcome card stays/);
+    assert.match(welcome, /Step 1 of 2/);
+    assert.match(welcome, /no added count yet/);
     assert.match(welcome, /Saved folder rules: 2 folder rules/);
     assert.match(welcome, /Folders stay unlisted/);
     assert.match(await page.locator('#onboarding').innerText(), /counts them without listing folders/);
@@ -11898,12 +11904,13 @@ test('welcome card counts saved folder rules until access is allowed', { skip: (
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('已保存的目录规则 2 条'));
     const zhWelcome = await page.locator('#welcome-rules').innerText();
-    assert.match(zhWelcome, /欢迎卡还在/);
+    assert.match(zhWelcome, /还在第 1 步/);
+    assert.match(zhWelcome, /还没有新增计数/);
     assert.match(zhWelcome, /列不出目录/);
     assert.match(await page.locator('#protection-welcome').innerText(), /不能保存规则/);
     assert.match(await page.locator('#protection-welcome').innerText(), /2 条/);
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('Saved folder rules: 2 folder rules'));
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('Step 1 of 2'));
     await page.evaluate(() => { window.permissionDecision = true; });
     await page.locator('#grant-bookmarks').click();
     await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
@@ -13349,6 +13356,104 @@ test('an import recounts a move, a delete, and undo in both languages', { skip: 
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Fresh page'));
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an import before bookmark access rewrites the welcome step and keeps the added count', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Guide note', url: 'https://guide.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => {
+      window.testData = {
+        protectionRules: { shelf: { protect: true, noCloud: false, noCheck: false, noSearch: false } },
+      };
+    });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    await page.locator('#welcome-rules').waitFor();
+    const before = await page.locator('#welcome-rules').innerText();
+    assert.match(before, /Step 1 of 2/);
+    assert.match(before, /no added count yet/);
+    assert.match(before, /1 folder rule/);
+    await page.evaluate(() => {
+      const folder = window.testTree[0].children[0].children[0];
+      folder.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://guide.example/fresh', parentId: 'shelf', index: 1, dateAdded: Date.now() });
+      folder.children.push({ id: 'side', title: 'Side page', url: 'https://guide.example/side', parentId: 'shelf', index: 2, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('added 2 bookmarks'));
+    const step = await page.locator('#welcome-rules').innerText();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(step, /Step 1 of 2/);
+    assert.match(step, /the library now has 3 bookmarks/);
+    assert.match(step, /still 1 folder rule/);
+    assert.match(step, /the added count is still 2 bookmarks/);
+    assert.match(notice, /Step 1 of 2/);
+    assert.match(notice, /2 added/);
+    assert.match(notice, /not listed yet/);
+    assert.match(notice, /allow access first, then read the count/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Fresh page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('还在第 1 步'));
+    const zhStep = await page.locator('#welcome-rules').innerText();
+    const zhNotice = await page.locator('#import-notice').innerText();
+    assert.match(zhStep, /新增 2 条/);
+    assert.match(zhStep, /现在一共 3 条/);
+    assert.match(zhStep, /目录规则 1 条/);
+    assert.match(zhStep, /新增计数也还是这 2 条/);
+    assert.match(zhNotice, /还在第 1 步/);
+    assert.match(zhNotice, /新增 2 条/);
+    assert.match(zhNotice, /先允许访问，再看计数/);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('#welcome-rules').waitFor();
+    const done = await page.locator('#welcome-rules').innerText();
+    assert.match(done, /第 2 步已经完成/);
+    assert.match(done, /新增 2 条/);
+    assert.match(done, /现在一共 3 条/);
+    assert.match(await page.locator('#import-notice').innerText(), /第 2 步已经完成/);
+    assert.match(await page.locator('#library-list').innerText(), /Fresh page/);
+    assert.match(await page.locator('#library-list').innerText(), /Side page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('Step 2 of 2 is done'));
+    const englishDone = await page.locator('#welcome-rules').innerText();
+    assert.match(englishDone, /added 2 bookmarks/);
+    assert.match(englishDone, /the library now has 3 bookmarks/);
+    assert.match(englishDone, /still 1 folder rule/);
+    assert.match(await page.locator('#import-notice').innerText(), /Step 2 of 2 is done/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

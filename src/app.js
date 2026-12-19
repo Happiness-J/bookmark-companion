@@ -561,6 +561,7 @@ async function translate() {
   }
   showWelcomeRules();
   showDeniedProtection();
+  deniedImportLine();
   const protectionStatus = $('#protection-status');
   if (protectionStatus?.dataset.state === 'draft') showProtectionDraftStatus();
   else if (protectionStatus?.dataset.state === 'peer') showProtectionPeerStatus();
@@ -1319,12 +1320,10 @@ function bookmarkImportCopy(change, marked) {
     : (scope.addedHere
       ? `This scope, “${scopeName}”, includes ${englishCount(scope.addedHere, 'bookmark')} added just now. ${scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}The ${englishCount(sameLibrary, 'address', 'addresses')} already in the library ${sameLibrary === 1 ? 'is' : 'are'} counted above. In this scope, ${englishCount(scope.sameHere, 'address', 'addresses')} already existed. ${scope.sameHere ? 'Those appear in duplicate groups. ' : 'None repeat an address already in this scope. '}${scope.groupCount ? `Duplicate groups here: ${scope.groupCount}. A near match is counted there even when the import line says the address is new. ` : 'Duplicate groups here: 0. '}Link check counts ${englishCount(scope.addedHere, 'bookmark')}. ${scope.withCheck ? `${scope.withCheck} already ${scope.withCheck === 1 ? 'has' : 'have'} a result and ${scope.withCheck === 1 ? 'is' : 'are'} not opened again. ` : ''}${scope.withoutCheck ? `${scope.withoutCheck} ${scope.withoutCheck === 1 ? 'has' : 'have'} no result yet and ${scope.withoutCheck === 1 ? 'is' : 'are'} not in the listed results. ` : ''}${placedLine} ${ruleLine}${rollbackLine ? ` ${rollbackLine}` : ""}`
       : `This scope, “${scopeName}”, has none of the bookmarks added just now. ${hasBookmarkPermission && scope.addedElsewhere ? `${englishCount(scope.addedElsewhere, 'bookmark')} ${scope.addedElsewhere === 1 ? 'is' : 'are'} in another folder. ` : ''}${hasBookmarkPermission ? 'Link check and duplicate groups here do not count them. ' : 'Bookmark access is still off, so they are not listed yet. '}${placedLine} ${ruleLine}${rollbackLine ? ` ${rollbackLine}` : ""}`);
-  const welcome = language === 'zh'
-    ? (hasBookmarkPermission ? '欢迎卡已经收起，下次打开不会再出现。' : '还没允许访问书签，欢迎卡还在。')
-    : (hasBookmarkPermission ? 'The welcome card is put away and does not come back on the next open.' : 'Bookmark access is still off, so the welcome card stays.');
+  const welcome = welcomeStepCopy();
   const guide = language === 'zh'
-    ? '导入入口在 Chrome 书签管理器，不在这张卡上。'
-    : 'The import stays in Chrome’s bookmark manager, not on this card.';
+    ? '导入入口在 Chrome 书签管理器，不在这张卡上。这一步仍是先允许访问，再看计数。'
+    : 'The import stays in Chrome’s bookmark manager, not on this card. This step is still allow access first, then read the count.';
   return language === 'zh'
     ? `导入结束。新增 ${change.added} 条，${still}${welcome}${guide}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，没有合并，也没有跳过。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${scope.emptyAdded ? `这次新增的空目录有 ${scope.emptyAdded} 个。` : '这次没有新增空目录。'}${scope.emptyBeside ? `其中 ${scope.emptyBeside} 个名字和旁边的空目录一样，整理建议里会分开列出。` : ''}${scope.emptyHere !== scope.emptyAdded ? `当前范围里能看到 ${scope.emptyHere} 个。` : ''}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
     : `Import finished. ${change.added} added. ${still} ${welcome} ${guide} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed. Nothing was merged or skipped.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${scope.emptyAdded ? `${englishCount(scope.emptyAdded, 'empty folder')} ${scope.emptyAdded === 1 ? 'was' : 'were'} added.` : 'No empty folder was added.'}${scope.emptyBeside ? ` ${englishCount(scope.emptyBeside, 'name')} ${scope.emptyBeside === 1 ? 'matches' : 'match'} an empty folder beside it, and Organize lists them apart.` : ''}${scope.emptyHere !== scope.emptyAdded ? ` This scope lists ${englishCount(scope.emptyHere, 'empty folder')}.` : ''} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
@@ -1686,31 +1685,62 @@ function rememberProtectionDraft() {
 function welcomeRuleCount() {
   return Object.keys(storedRules(protectionRules)).length;
 }
-function welcomeRuleCopy() {
-  const count = welcomeRuleCount();
-  const phrase = language === 'zh' ? `${count} 条` : englishCount(count, 'folder rule');
+function welcomeImportFacts() {
+  const change = importNotice?.change;
+  if (!change) return null;
+  return {
+    added: change.added || 0,
+    total: change.total || 0,
+    rules: welcomeRuleCount(),
+  };
+}
+function welcomeStepCopy() {
+  const facts = welcomeImportFacts();
+  const rules = welcomeRuleCount();
+  const rulePhrase = language === 'zh' ? `${rules} 条` : englishCount(rules, 'folder rule');
+  const addedPhrase = facts ? (language === 'zh' ? `${facts.added} 条` : englishCount(facts.added, 'bookmark')) : '';
+  const totalPhrase = facts ? (language === 'zh' ? `${facts.total} 条` : englishCount(facts.total, 'bookmark')) : '';
   if (!hasBookmarkPermission) {
+    if (!facts) {
+      return language === 'zh'
+        ? `还在第 1 步：先允许访问书签。还没有导入，所以这里还没有新增计数。已保存的目录规则 ${rulePhrase}。没允许之前列不出目录，也不能在这里改规则。`
+        : `Step 1 of 2: allow bookmark access first. Nothing has been imported, so there is no added count yet. Saved folder rules: ${rulePhrase}. Folders stay unlisted and rules cannot be changed here until you allow access.`;
+    }
     return language === 'zh'
-      ? `欢迎卡还在。已保存的目录规则 ${phrase}。没允许访问之前列不出目录，也不能在这里改规则。允许之后仍是这 ${phrase}。`
-      : `The welcome card stays. Saved folder rules: ${phrase}. Folders stay unlisted and rules cannot be changed here until bookmark access is allowed. After you allow it, the count is still ${phrase}.`;
+      ? `还在第 1 步：先允许访问书签。这次导入新增 ${addedPhrase}，现在一共 ${totalPhrase}，书签还列不出来。已保存的目录规则 ${rulePhrase}，和导入前一样。允许之后仍是这 ${rulePhrase}，新增计数也还是这 ${addedPhrase}。`
+      : `Step 1 of 2: allow bookmark access first. This import added ${addedPhrase}, and the library now has ${totalPhrase}, but the bookmarks are not listed yet. Saved folder rules are still ${rulePhrase}, the same as before this import. After you allow access, the rule count is still ${rulePhrase} and the added count is still ${addedPhrase}.`;
+  }
+  if (!facts) {
+    return language === 'zh'
+      ? `第 2 步已经完成：欢迎卡收起。还没有导入，所以没有新增计数。已保存的目录规则仍是 ${rulePhrase}，和允许之前一样。`
+      : `Step 2 of 2 is done: the welcome card is put away. Nothing has been imported, so there is no added count. Saved folder rules are still ${rulePhrase}, the same count as before access was allowed.`;
   }
   return language === 'zh'
-    ? `欢迎卡已经收起。已保存的目录规则仍是 ${phrase}，和允许之前一样。`
-    : `The welcome card is put away. Saved folder rules are still ${phrase}, the same count as before access was allowed.`;
+    ? `第 2 步已经完成：欢迎卡收起。这次导入新增 ${addedPhrase}，现在一共 ${totalPhrase}，和允许之前写下的一样。已保存的目录规则仍是 ${rulePhrase}。`
+    : `Step 2 of 2 is done: the welcome card is put away. This import added ${addedPhrase}, and the library now has ${totalPhrase}, the same counts written before access was allowed. Saved folder rules are still ${rulePhrase}.`;
+}
+function welcomeRuleCopy() {
+  return welcomeStepCopy();
 }
 function showWelcomeRules() {
   const card = $('#onboarding');
+  const workspace = $('#workspace');
   if (!card) return;
-  let line = card.querySelector('#welcome-rules');
-  if (card.hidden && !hasBookmarkPermission) return;
+  let line = document.querySelector('#welcome-rules');
+  const host = hasBookmarkPermission && workspace ? workspace : card;
+  if (card.hidden && !hasBookmarkPermission && !importNotice) return;
   if (!line) {
     line = el('p', 'small', welcomeRuleCopy());
     line.id = 'welcome-rules';
-    const note = card.querySelector('[data-i18n="welcomeNote"]');
-    if (note) note.after(line);
-    else card.append(line);
   } else line.textContent = welcomeRuleCopy();
-  line.hidden = Boolean(card.hidden);
+  if (line.parentElement !== host) {
+    if (host === card) {
+      const note = card.querySelector('[data-i18n="welcomeNote"]');
+      if (note) note.after(line);
+      else card.append(line);
+    } else host.prepend(line);
+  }
+  line.hidden = false;
 }
 function showDeniedProtection() {
   const card = $('#protection-card');
@@ -2171,6 +2201,7 @@ function libraryListedPool() {
 function deniedImportLine() {
   const node = $('#bookmark-permission-note');
   if (!node) return;
+  showWelcomeRules();
   let line = node.parentElement?.querySelector('#import-notice');
   if (!importNotice || hasBookmarkPermission) {
     if (!hasBookmarkPermission) line?.remove();
