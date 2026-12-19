@@ -586,6 +586,7 @@ async function translate() {
   if (checkButton && !controller) checkButton.textContent = t('checkLinks', { scope: libraryScopeName() });
   rewriteExportDuplicateStatus();
   rewriteClearKeptStatus();
+  rewriteOpenImportCopy();
   paintSearchToggle();
   paintRunAiLabel();
   // Rewriting option labels clears a select that is not on its first option.
@@ -887,6 +888,7 @@ async function updateScope({reset = true} = {}) {
   }
   rewriteExportDuplicateStatus();
   rewriteClearKeptStatus();
+  rewriteOpenImportCopy();
   if (batchMoveResult?.placements) batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements);
   // A finish line belongs to the run that produced it. Leaving it up after
   // the folder changes makes "looked at 5" sit next to an empty folder.
@@ -1374,7 +1376,8 @@ function importRollbackFacts(change) {
 }
 function importScopeFacts(change) {
   const addedIds = importedBookmarkIds();
-  const addedHere = scopedBookmarks.filter(item => addedIds.has(item.id));
+  const pool = importCountPool();
+  const addedHere = pool.filter(item => addedIds.has(item.id));
   const rollback = importRollbackFacts(change);
   const addedElsewhere = Math.max(0, rollback.still - addedHere.length);
   const sameHere = new Set();
@@ -1383,7 +1386,7 @@ function importScopeFacts(change) {
     const url = normalizeUrl(item.url);
     if (url && beforeUrls.has(url)) sameHere.add(url);
   }
-  const groups = findDuplicateGroups(scopedBookmarks);
+  const groups = findDuplicateGroups(pool);
   const groupCount = groups.exact.length + groups.possible.length;
   const withCheck = addedHere.filter(item => readableHealthCheck(checks[item.id])).length;
   const withoutCheck = addedHere.length - withCheck;
@@ -1398,15 +1401,70 @@ function importScopeFacts(change) {
   return { addedHere: addedHere.length, addedElsewhere, sameHere: sameHere.size, groupCount, withCheck, withoutCheck, emptyAdded: empties.empty, emptyBeside: empties.beside, emptyHere, rollback };
 }
 
+function importRuleHits(items) {
+  const hits = Object.fromEntries(RULES.map(rule => [rule, 0]));
+  for (const item of items) {
+    for (const rule of RULES) if (hasRule(item, rule)) hits[rule] += 1;
+  }
+  hits.any = items.filter(item => RULES.some(rule => hasRule(item, rule))).length;
+  return hits;
+}
+function importCountPool() {
+  const query = $('#search-input')?.value.trim();
+  return query && !searchScopeOverride ? allBookmarks : scopedBookmarks;
+}
+function importScopeLabel() {
+  const query = $('#search-input')?.value.trim();
+  if (query && !searchScopeOverride) return t('all');
+  return libraryScopeName();
+}
 function importProtectionFacts() {
   const addedIds = importedBookmarkIds();
   const addedFolderIds = new Set(importNotice?.addedFolderIds || []);
-  const protectedAdded = allBookmarks.filter(item => addedIds.has(item.id) && hasRule(item, 'protect')).length;
-  const protectedHere = scopedBookmarks.filter(item => addedIds.has(item.id) && hasRule(item, 'protect')).length;
+  const added = allBookmarks.filter(item => addedIds.has(item.id));
+  const pool = importCountPool();
+  const addedHere = pool.filter(item => addedIds.has(item.id));
+  const addedElsewhere = added.filter(item => !addedHere.some(here => here.id === item.id));
+  const here = importRuleHits(addedHere);
+  const elsewhere = importRuleHits(addedElsewhere);
+  const protectedAdded = here.protect + elsewhere.protect;
+  const protectedHere = here.protect;
   const liveIds = new Set([...allBookmarks, ...allFolders].map(item => item.id));
   const rules = Object.keys(storedRules(protectionRules)).filter(id => liveIds.has(id)).length;
   const sameName = (importNotice?.change?.sameFolderName) || 0;
-  return { protectedAdded, protectedHere, rules, addedFolders: addedFolderIds.size, sameName };
+  const addedFolders = [...addedFolderIds].map(id => allFolders.find(item => item.id === id)).filter(Boolean);
+  const newFolderRules = addedFolders.filter(folder => protectionRules[folder.id] && RULES.some(rule => protectionRules[folder.id][rule])).length;
+  return { protectedAdded, protectedHere, rules, addedFolders: addedFolderIds.size, newFolderRules, sameName, here, elsewhere };
+}
+function importRulePhrase(count, rule) {
+  const names = {
+    protect: ['不能移动或删除', 'cannot be moved or removed', 'cannot be moved or removed'],
+    noCloud: ['不发送给 AI', 'is not sent to AI', 'are not sent to AI'],
+    noCheck: ['不访问这个网站', 'is not opened for a check', 'are not opened for a check'],
+    noSearch: ['搜索页和地址栏不列出', 'stays off search pages and the address bar', 'stay off search pages and the address bar'],
+  };
+  const [zh, one, many] = names[rule];
+  if (language === 'zh') return `${count} 条${zh}`;
+  return `${englishCount(count, 'added bookmark')} ${count === 1 ? one : many}`;
+}
+function importRuleCountLine(hits, where) {
+  const parts = RULES.filter(rule => hits[rule]).map(rule => importRulePhrase(hits[rule], rule));
+  const joined = language === 'zh' ? parts.join('，') : parts.join(', ');
+  if (language === 'zh') {
+    if (!hits.any) return where === 'here'
+      ? '这个范围里没有新增书签落在已有规则的目录里。'
+      : '';
+    return where === 'here'
+      ? `这个范围里 ${hits.any} 条落在已有规则的目录里，跟着那个目录受保护：${joined}。`
+      : `另外 ${hits.any} 条在别的目录里跟着已有规则：${joined}。`;
+  }
+  if (!hits.any) return where === 'here'
+    ? 'In this scope, none of the added bookmarks land in a folder that already has a rule.'
+    : '';
+  const follow = hits.any === 1 ? 'it follows' : 'they follow';
+  return where === 'here'
+    ? `In this scope, ${englishCount(hits.any, 'added bookmark')} ${hits.any === 1 ? 'lands' : 'land'} in a folder that already has a rule, so ${follow} that folder: ${joined}.`
+    : `${englishCount(hits.any, 'added bookmark')} in another folder ${hits.any === 1 ? 'follows' : 'follow'} a rule too: ${joined}.`;
 }
 function bookmarkImportCopy(change, marked) {
   const currentTotal = hasBookmarkPermission ? allBookmarks.length : change.total;
@@ -1431,18 +1489,22 @@ function bookmarkImportCopy(change, marked) {
     ? `新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。新书签不会自动受保护。${currentViewSettingsLabel()}，和导入前一样。这次导入没有改它们。`
     : `A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them. A new bookmark is not protected on its own. ${currentViewSettingsLabel()}, the same as before this import. This import did not change them.`;
   const scope = importScopeFacts(change);
-  const scopeName = libraryScopeName();
+  const scopeName = importScopeLabel();
   const sameLibrary = change.sameAddress || 0;
   const placed = importProtectionFacts();
   const protectedHere = placed.protectedHere || 0;
-  const protectedElsewhere = Math.max(0, (placed.protectedAdded || 0) - protectedHere);
+  const hereLine = importRuleCountLine(placed.here, 'here');
+  const elsewhereLine = importRuleCountLine(placed.elsewhere, 'elsewhere');
+  const folderLine = language === 'zh'
+    ? (placed.newFolderRules
+      ? `新目录自己有规则的是 ${placed.newFolderRules} 个，其余新目录没有自己的规则。`
+      : '新目录自己没有规则。')
+    : (placed.newFolderRules
+      ? `${englishCount(placed.newFolderRules, 'new folder')} ${placed.newFolderRules === 1 ? 'has' : 'have'} a rule of ${placed.newFolderRules === 1 ? 'its' : 'their'} own. The other new folders do not.`
+      : 'A new folder has no rule of its own.');
   const placedLine = language === 'zh'
-    ? (protectedHere
-      ? `这个范围里 ${protectedHere} 条落在已有规则的目录里，跟着那个目录受保护。${protectedElsewhere ? `另外 ${protectedElsewhere} 条在别的目录里也跟着已有规则。` : ''}新目录自己没有规则。`
-      : `这个范围里没有新增书签落在已有规则的目录里。${protectedElsewhere ? `另外 ${protectedElsewhere} 条在别的目录里跟着已有规则。` : '这次新增的书签都没有落在已有规则的目录里。'}新目录自己也没有规则。`)
-    : (protectedHere
-      ? `In this scope, ${englishCount(protectedHere, 'added bookmark')} ${protectedHere === 1 ? 'lands' : 'land'} in a folder that already has a rule, so ${protectedHere === 1 ? 'it follows' : 'they follow'} that folder.${protectedElsewhere ? ` ${englishCount(protectedElsewhere, 'added bookmark')} in another folder ${protectedElsewhere === 1 ? 'follows' : 'follow'} a rule too.` : ''} A new folder has no rule of its own.`
-      : `In this scope, none of the added bookmarks land in a folder that already has a rule.${protectedElsewhere ? ` ${englishCount(protectedElsewhere, 'added bookmark')} in another folder ${protectedElsewhere === 1 ? 'follows' : 'follow'} a rule.` : ''} A new folder has no rule of its own.`);
+    ? `${hereLine}${elsewhereLine ? `${elsewhereLine}` : (placed.here.any ? '' : '这次新增的书签都没有落在已有规则的目录里。')}${folderLine}`
+    : `${hereLine}${elsewhereLine ? ` ${elsewhereLine}` : ''} ${folderLine}`;
   const ruleLine = language === 'zh'
     ? `目录规则还是 ${placed.rules} 条，和导入前一样。`
     : `Folder rules are still ${englishCount(placed.rules, 'folder rule')}, the same as before this import.`;
@@ -2010,10 +2072,33 @@ function protectionMarks(bookmark) {
   if (hasRule(bookmark, 'noSearch')) marks.push(language === 'zh' ? '搜索页和地址栏不列出' : 'Hidden on search pages and the address bar');
   return marks;
 }
+function importHitLine(item) {
+  if (!item || (!importedBookmarkIds().has(item.id) && !(importNotice?.addedFolderIds || []).includes(item.id))) return '';
+  const rules = effectiveRules(item, folderMap, protectionRules);
+  const hit = RULES.filter(rule => rules[rule]);
+  if (!hit.length) {
+    return language === 'zh'
+      ? '这次导入的这一条没有命中已有规则。'
+      : 'This imported row does not follow a saved rule.';
+  }
+  const labels = {
+    protect: language === 'zh' ? '不能移动或删除' : 'cannot be moved or removed',
+    noCloud: language === 'zh' ? '不发送给 AI' : 'not sent to AI',
+    noCheck: language === 'zh' ? '不访问这个网站' : 'this site is not contacted',
+    noSearch: language === 'zh' ? '搜索页和地址栏不列出' : 'hidden on search pages and the address bar',
+  };
+  const listed = hit.map(rule => labels[rule]).join(language === 'zh' ? '，' : ', ');
+  return language === 'zh'
+    ? `这次导入命中已有规则：${listed}。`
+    : `This imported row follows a saved rule: ${listed}.`;
+}
 function markProtection(main, bookmark) {
   const marks = protectionMarks(bookmark);
-  if (!marks.length || !main) return;
-  main.append(el('div', 'bookmark-why protected-marks', marks.join(language === 'zh' ? ' · ' : ' · ')));
+  const hit = importHitLine(bookmark);
+  if (!marks.length && !hit) return;
+  if (!main) return;
+  const text = [...marks, hit].filter(Boolean).join(language === 'zh' ? ' · ' : ' · ');
+  main.append(el('div', 'bookmark-why protected-marks', text));
 }
 function bookmarkRow(bookmark) {
   const row = el('div','bookmark-row'); const icon = el('div','bookmark-icon', String(bookmark.title || '').trim().charAt(0).toUpperCase() || '↗');

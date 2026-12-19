@@ -14434,3 +14434,127 @@ test('search results mark a broken link, and removing one recounts the marks in 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an import names each saved rule it lands in, then a folder change recounts both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 5 },
+      ] },
+      { id: 'hold', title: 'Hold', parentId: '1', children: [] },
+      { id: 'quiet', title: 'Quiet', parentId: '1', children: [] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.protectionRules = {
+        shelf: { protect: true },
+        hold: { noCloud: true },
+        quiet: { noCheck: true, noSearch: true },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const shelf = bar.children.find(item => item.id === 'shelf');
+      const hold = bar.children.find(item => item.id === 'hold');
+      const quiet = bar.children.find(item => item.id === 'quiet');
+      const drawer = bar.children.find(item => item.id === 'drawer');
+      shelf.children.push({ id: 'fresh-kept', title: 'Fresh kept', url: 'https://pair.example/fresh-kept', parentId: 'shelf', index: 1, dateAdded: Date.now() });
+      hold.children.push({ id: 'fresh-held', title: 'Fresh held', url: 'https://pair.example/fresh-held', parentId: 'hold', index: 0, dateAdded: Date.now() });
+      quiet.children.push({ id: 'fresh-quiet', title: 'Fresh quiet', url: 'https://pair.example/fresh-quiet', parentId: 'quiet', index: 0, dateAdded: Date.now() });
+      drawer.children.push({ id: 'fresh-open', title: 'Fresh open', url: 'https://pair.example/fresh-open', parentId: 'drawer', index: 0, dateAdded: Date.now() });
+      bar.children.push({ id: 'shelf-2', title: 'Shelf', parentId: '1', index: 4, children: [] });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /4 added/);
+    assert.match(notice, /3 added bookmarks land in a folder that already has a rule/);
+    assert.match(notice, /1 added bookmark cannot be moved or removed/);
+    assert.match(notice, /1 added bookmark is not sent to AI/);
+    assert.match(notice, /1 added bookmark is not opened for a check/);
+    assert.match(notice, /1 added bookmark stays off search pages and the address bar/);
+    assert.match(notice, /A new folder has no rule of its own/);
+    assert.match(notice, /Folder rules are still 3 folder rules/);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => !(document.querySelector('#search-input')?.value || '').trim());
+    await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh quiet' }).waitFor();
+    const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh kept' });
+    const held = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh held' });
+    const quiet = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh quiet' });
+    const open = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh open' });
+    assert.match(await kept.innerText(), /This imported row follows a saved rule: cannot be moved or removed/);
+    assert.match(await held.innerText(), /This imported row follows a saved rule: not sent to AI/);
+    assert.match(await quiet.innerText(), /This imported row follows a saved rule: this site is not contacted, hidden on search pages and the address bar/);
+    assert.match(await open.innerText(), /This imported row does not follow a saved rule/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('none of the added bookmarks land'));
+    const drawerNotice = await page.locator('#import-notice').innerText();
+    assert.match(drawerNotice, /In this scope, none of the added bookmarks land in a folder that already has a rule/);
+    assert.match(drawerNotice, /3 added bookmarks in another folder follow a rule too/);
+    assert.match(drawerNotice, /1 added bookmark cannot be moved or removed/);
+    assert.match(drawerNotice, /1 added bookmark is not sent to AI/);
+    assert.match(drawerNotice, /1 added bookmark is not opened for a check/);
+    assert.match(drawerNotice, /1 added bookmark stays off search pages and the address bar/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh open' }).innerText(), /This imported row does not follow a saved rule/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('这个范围里没有新增书签落在已有规则的目录里'));
+    const chinese = await page.locator('#import-notice').innerText();
+    assert.match(chinese, /另外 3 条在别的目录里跟着已有规则/);
+    assert.match(chinese, /1 条不能移动或删除/);
+    assert.match(chinese, /1 条不发送给 AI/);
+    assert.match(chinese, /1 条不访问这个网站/);
+    assert.match(chinese, /1 条搜索页和地址栏不列出/);
+    assert.match(chinese, /新目录自己没有规则/);
+    assert.match(chinese, /目录规则还是 3 条/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh open' }).innerText(), /这次导入的这一条没有命中已有规则/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('这个范围里 3 条落在已有规则的目录里'));
+    const whole = await page.locator('#import-notice').innerText();
+    assert.match(whole, /这个范围里 3 条落在已有规则的目录里，跟着那个目录受保护：1 条不能移动或删除，1 条不发送给 AI，1 条不访问这个网站，1 条搜索页和地址栏不列出/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh kept' }).innerText(), /这次导入命中已有规则：不能移动或删除/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh held' }).innerText(), /这次导入命中已有规则：不发送给 AI/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh quiet' }).innerText(), /这次导入命中已有规则：不访问这个网站，搜索页和地址栏不列出/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh open' }).innerText(), /这次导入的这一条没有命中已有规则/);
+    const rules = await page.evaluate(() => window.testData.protectionRules);
+    assert.equal(rules.shelf.protect, true);
+    assert.equal(rules.hold.noCloud, true);
+    assert.equal(rules.quiet.noCheck, true);
+    assert.equal(rules.quiet.noSearch, true);
+    assert.equal(rules['shelf-2'], undefined);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
