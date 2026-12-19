@@ -1306,9 +1306,26 @@ function singleAnalysisFailure(error) {
   return language === 'zh' ? `${what}${kept}${next}` : `${what} ${kept} ${next}`;
 }
 
-function acceptedSuggestionCopy(items) {
+function suggestionMetaLine(entry, { moved, ignored }) {
+  const hasNote = Boolean(noteText(entry).trim());
+  const hasTags = Array.isArray(entry?.tags) && entry.tags.some(tag => typeof tag === 'string' && tag.trim());
+  if (!hasNote && !hasTags) return '';
+  const zh = language === 'zh';
+  if (moved) {
+    if (hasNote && hasTags) return zh ? '笔记和标签跟着这条去了新目录，没有另存一份。' : 'The note and tags went with it to the new folder. Nothing was copied.';
+    if (hasNote) return zh ? '笔记跟着这条去了新目录，没有另存一份。' : 'The note went with it to the new folder. Nothing was copied.';
+    return zh ? '标签跟着这条去了新目录，没有另存一份。' : 'The tags went with it to the new folder. Nothing was copied.';
+  }
+  if (ignored) {
+    if (hasNote && hasTags) return zh ? '笔记和标签还在原地，没有跟着建议换目录。' : 'The note and tags stay where this bookmark is. They did not follow the suggestion.';
+    if (hasNote) return zh ? '笔记还在原地，没有跟着建议换目录。' : 'The note stays where this bookmark is. It did not follow the suggestion.';
+    return zh ? '标签还在原地，没有跟着建议换目录。' : 'The tags stay where this bookmark is. They did not follow the suggestion.';
+  }
+  return '';
+}
+function suggestionDecisionCopy(kind, items) {
   const note = acceptedSuggestionNote;
-  if (!note) return '';
+  if (!note || note.kind !== kind) return '';
   const listed = items
     ? items.some(item => item.id === note.id)
     : Boolean(document.querySelector(`#inbox-list [data-bookmark-id="${CSS.escape(note.id)}"]`));
@@ -1327,9 +1344,20 @@ function acceptedSuggestionCopy(items) {
     : (listed
       ? 'It stays because it is still new or its link still needs a look, and it no longer offers a move.'
       : (inScope ? 'It is still in this scope, but this view no longer counts it.' : 'It is no longer in that scope, so this view no longer counts it.'));
+  const meta = suggestionMetaLine(metadata[note.id], { moved: kind === 'accepted', ignored: kind === 'ignored' });
+  const lead = kind === 'ignored'
+    ? (language === 'zh' ? '刚忽略 1 条目录建议。' : 'Ignored 1 folder suggestion.')
+    : (language === 'zh' ? '刚接受 1 条目录建议。' : 'Accepted 1 folder suggestion.');
+  const recount = language === 'zh' ? '待处理按现在的筛选重数。' : 'Review recounts the current view.';
   return language === 'zh'
-    ? `刚接受 1 条目录建议。${viewLine}${stay}${scopeLine}`
-    : `Accepted 1 folder suggestion. ${viewLine} ${stay}${scopeLine ? ' ' + scopeLine : ''}`;
+    ? `${lead}${viewLine}${stay}${scopeLine}${meta}${recount}`
+    : `${lead} ${viewLine} ${stay}${scopeLine ? ' ' + scopeLine : ''}${meta ? ' ' + meta : ''} ${recount}`;
+}
+function acceptedSuggestionCopy(items) {
+  return suggestionDecisionCopy('accepted', items);
+}
+function ignoredSuggestionCopy(items) {
+  return suggestionDecisionCopy('ignored', items);
 }
 function analysisInboxFacts(candidates) {
   const looking = $('#scope-select')?.value || 'all';
@@ -2392,8 +2420,15 @@ function skipSuggestion(id) {
   chrome.storage.local.set({ emptyFolderActions: next }).then(()=>{
     emptyFolderActions = next;
     batchSelection.delete(id);
-    toast(t('suggestionSkipped'));
+    acceptedSuggestionNote = {
+      id,
+      kind: 'ignored',
+      templateId: activeReviewTemplateId,
+      scopeId: $('#scope-select')?.value || 'all',
+    };
+    const meta = suggestionMetaLine(metadata[id], { moved: false, ignored: true });
     render();
+    toast([t('suggestionSkipped'), meta, ignoredSuggestionCopy()].filter(Boolean).join(' '));
     const row = nextId ? document.querySelector(`#organize-list [data-bookmark-id="${CSS.escape(nextId)}"], #inbox-list [data-bookmark-id="${CSS.escape(nextId)}"]`) : null;
     const landed = row?.querySelector('.bookmark-actions > button') || document.querySelector('[data-view="organize"]');
     landed?.focus();
@@ -3037,7 +3072,7 @@ function renderInbox() {
   const scopeName = analysisScopeTitle(looking);
   const scopeCount = language === 'zh' ? `「${scopeName}」里 ` : `in “${scopeName}” · `;
   const pauseCount = analysisPauseInboxNote();
-  const acceptedCount = acceptedSuggestionCopy(items);
+  const acceptedCount = [acceptedSuggestionCopy(items), ignoredSuggestionCopy(items)].filter(Boolean).join(' ');
   const importedCount = importInboxCopy(importInboxFacts());
   if (count) count.textContent = [items.length
     ? `${scopeCount}${t('inboxListed', { count: language === 'zh' ? items.length : englishCount(items.length, 'item'), listed: inboxListed })}`
@@ -3768,6 +3803,7 @@ async function moveBookmark(bookmark, folderId, button) {
           : '';
     acceptedSuggestionNote = {
       id: bookmark.id,
+      kind: 'accepted',
       templateId: activeReviewTemplateId,
       scopeId: $('#scope-select')?.value || 'all',
     };

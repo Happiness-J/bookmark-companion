@@ -813,5 +813,13 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /review inbox does not list these additions or mark them New/);
   assert.match(app, /再次导入同一批不会把已经在这里的再标一次/);
   assert.match(app, /Importing the same bookmarks again does not mark one that is already here as New again/);
+  assert.match(app, /The note and tags went with it to the new folder/);
+  assert.match(app, /笔记和标签跟着这条去了新目录/);
+  assert.match(app, /The note and tags stay where this bookmark is/);
+  assert.match(app, /笔记和标签还在原地/);
+  assert.match(app, /Ignored 1 folder suggestion/);
+  assert.match(app, /刚忽略 1 条目录建议/);
+  assert.match(app, /Review recounts the current view/);
+  assert.match(app, /待处理按现在的筛选重数/);
 
 });
