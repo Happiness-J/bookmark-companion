@@ -15958,3 +15958,112 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+test('bookmark export names broken marks and a later import does not copy them, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'shelf', index: 0 },
+        { id: 'again', title: 'Again page', url: 'https://pair.example/again', parentId: 'shelf', index: 1 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const failed = (marked) => ({ status: 'not-found', kind: 'not-found', httpStatus: 404, checkedAt: 1, checked: [{ status: 'not-found', httpStatus: 404, checkedAt: 1 }], consecutiveFailures: 1, reviewFlaggedAt: marked ? 1 : null });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testDownloads = []; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(({ gone, again, open, aside }) => {
+      window.testData.checks = { gone, again, open, aside };
+    }, { gone: failed(true), again: failed(false), open: { status: 'online', kind: 'online', httpStatus: 200, checkedAt: 1, checked: [{ status: 'online', httpStatus: 200, checkedAt: 1 }], consecutiveFailures: 0, reviewFlaggedAt: null }, aside: failed(true) });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    const htmlFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal(html.includes('Gone page'), true);
+    assert.equal(html.includes('Again page'), true);
+    assert.equal(html.includes('Open page'), true);
+    assert.equal(html.includes('Aside page'), false);
+    assert.equal(/reviewFlaggedAt|not-found|broken mark/.test(html), false);
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('broken marks'));
+    const status = (await page.locator('#duplicate-export-status').innerText()).replace(/\s+/g, ' ');
+    assert.match(status, /This scope has 2 broken marks, 1 marked to look at again/);
+    assert.match(status, /does not include a broken mark or a look-again mark/);
+    assert.match(status, /A new bookmark does not get one/);
+    assert.match(status, /Exporting did not change those/);
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    assert.equal(payload.checks.gone.reviewFlaggedAt, 1);
+    assert.equal(payload.checks.again.reviewFlaggedAt, null);
+    assert.equal(JSON.stringify(payload).includes('Gone page'), false);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      shelf.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 3, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = (await page.locator('#import-notice').innerText()).replace(/\s+/g, ' ');
+    assert.match(notice, /None of the bookmarks added just now has a broken mark or a look-again mark/);
+    assert.match(notice, /The earlier broken marks are still 2 broken marks, 1 marked to look at again/);
+    assert.match(notice, /not copied onto a new bookmark/);
+    assert.equal(await page.evaluate(() => window.testData.checks.fresh), undefined);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const chineseNotice = (await page.locator('#import-notice').innerText()).replace(/\s+/g, ' ');
+    assert.match(chineseNotice, /这次新增的没有失效标记，也没有再查标记/);
+    assert.match(chineseNotice, /原来的失效还是 2 条，其中 1 条标了再查/);
+    assert.match(chineseNotice, /没有跟着新书签复制一份/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#export-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('失效 1 条'));
+    const drawer = (await page.locator('#duplicate-export-status').innerText()).replace(/\s+/g, ' ');
+    assert.match(drawer, /其中 1 条标了再查/);
+    assert.match(drawer, /HTML 不含失效标记，也不含再查标记/);
+    assert.match(drawer, /新书签不会得到这些标记/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('1 broken mark'));
+    const englishAgain = (await page.locator('#duplicate-export-status').innerText()).replace(/\s+/g, ' ');
+    assert.match(englishAgain, /This scope has 1 broken mark, 1 marked to look at again/);
+    assert.match(englishAgain, /A new bookmark does not get one/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

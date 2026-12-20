@@ -683,6 +683,12 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{now\}/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /这个范围现在是/ : /This scope now has/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入后，重复组按当前范围重数/ : /counted again for this scope after that import/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{broken\}/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{marked\}/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /HTML 不含失效标记，也不含再查标记/ : /does not include a broken mark or a look-again mark/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /新书签不会得到这些标记/ : /A new bookmark does not get one/);
+    assert.match(app, /function exportHealthFacts/);
+    assert.match(app, /None of the bookmarks added just now has a broken mark|这次新增的没有失效标记/);
     assert.match(shown(language, 'exportFilterRelation'), /\{relation\}/);
     assert.match(shown(language, 'exportFilterRelation'), language === 'zh' ? /搜索词和授权后新添加只改列表，不改这次导出/ : /A search word and added-since-access only change the list/);
     assert.match(shown(language, 'exportFilterRelation'), language === 'zh' ? /切语言时按正在看的目录重写这一句/ : /Switching language rewrites this sentence/);
