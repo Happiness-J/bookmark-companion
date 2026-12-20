@@ -2942,7 +2942,7 @@ test('skipping a folder suggestion says it stays put and hides that row', { skip
     assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected in this filter · 2 listed/);
     const skipRow = page.locator('#organize-list .bookmark-row', { hasText: 'Skip me' });
     await skipRow.getByRole('button', { name: 'Not now' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped 1 suggestion this time'));
     assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), 'Move here');
     assert.equal(await page.locator('#organize-list').getByText('Skip me').count(), 0);
     assert.match(await page.locator('#organize-list').innerText(), /Move me/);
@@ -8667,7 +8667,7 @@ test('mixed accept and skip names a missing or protected folder, then undo keeps
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     const skipRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Skip page' });
     await skipRow.getByRole('button', { name: 'Not now' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('will not be suggested again'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped 1 suggestion this time'));
     assert.equal(await page.locator('#organize-list').getByText('Skip page', { exact: true }).count(), 0);
     const acceptRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Accept page' });
     await acceptRow.getByRole('button', { name: 'Move' }).click();
@@ -14626,11 +14626,12 @@ test('undoing accepted suggestions recounts the folder suggestions in both langu
     assert.match(ask, /建议的目录不能移动或删除/);
     assert.equal(ask.includes('Locked'), false);
     await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
-    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('目录建议现在 1 条'));
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('这次接受了 2 条'));
     const moved = await page.locator('#organize-result').innerText();
     assert.match(moved, /已移动 2 条/);
     assert.match(moved, /跳过 1 条/);
-    assert.match(moved, /这个范围少了 2 条建议/);
+    assert.match(moved, /目录建议现在 1 条/);
+    assert.match(moved, /已跳过的目录建议一共 0 条/);
     assert.match(moved, /其中 1 条建议的目录不能移动或删除/);
     assert.match(await page.locator('#organize-count').innerText(), /1 条建议/);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.filter(item => item.id === 'kept' || item.id === 'fresh').length), 2);
@@ -14638,8 +14639,9 @@ test('undoing accepted suggestions recounts the folder suggestions in both langu
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('1 folder suggestion now'));
     const englishMoved = await page.locator('#organize-result .batch-suggestion-recount').innerText();
-    assert.match(englishMoved, /Recounted for this scope/);
-    assert.match(englishMoved, /2 fewer suggestions/);
+    assert.match(englishMoved, /Accepted 2 suggestions this time/);
+    assert.match(englishMoved, /1 folder suggestion now/);
+    assert.match(englishMoved, /0 skipped folder suggestions in all/);
     assert.match(englishMoved, /1 suggestion has a folder that cannot be moved or removed/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
@@ -14647,25 +14649,154 @@ test('undoing accepted suggestions recounts the folder suggestions in both langu
     const undoAsk = await page.locator('#action-confirm').innerText();
     assert.match(undoAsk, /撤销这一批 2 条/);
     await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
-    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('放回去的 2 条又回到建议里'));
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('这次撤销了 2 条'));
     const undone = await page.locator('#organize-result').innerText();
     assert.match(undone, /放回了 2 条/);
     assert.match(undone, /目录建议现在 3 条/);
-    assert.match(undone, /这次撤销没有再移动/);
+    assert.match(undone, /没有再移动别的/);
     assert.match(await page.locator('#organize-count').innerText(), /3 条建议/);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.filter(item => ['kept', 'fresh', 'held'].includes(item.id)).length), 3);
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('suggested again'));
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('Undid 2 suggestions this time'));
     const englishUndo = await page.locator('#organize-result .batch-suggestion-recount').innerText();
     assert.match(englishUndo, /3 folder suggestions now/);
-    assert.match(englishUndo, /2 bookmarks put back are suggested again/);
-    assert.match(englishUndo, /This undo did not move anything else/);
-    assert.match(await page.locator('#toast').innerText(), /suggested again/);
+    assert.match(englishUndo, /0 skipped folder suggestions in all/);
+    assert.match(englishUndo, /This undo puts back only what this accept moved/);
+    assert.match(englishUndo, /Nothing else was moved/);
+    assert.match(await page.locator('#toast').innerText(), /Undid 2 suggestions this time/);
     await page.locator('#scope-select').selectOption('drawer');
     await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('0 suggestions'));
     const drawer = await page.locator('#organize-result .batch-suggestion-recount').innerText();
-    assert.match(drawer, /0 folder suggestions now/);
-    assert.match(drawer, /0 bookmarks put back are suggested again/);
+    assert.match(drawer, /This scope “Drawer” has 0 folder suggestions now/);
+    assert.match(drawer, /0 skipped folder suggestions in all/);
+    assert.match(await page.locator('#toast').innerText(), /This scope “Drawer” has 0 folder suggestions now/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('accept, skip and undo use one suggestion count in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: '书签栏', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0 },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1 },
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'shelf', index: 2 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 3 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'home-kept', title: 'Home kept', url: 'https://pair.example/kept', parentId: 'drawer', index: 0 },
+        { id: 'home-fresh', title: 'Home fresh', url: 'https://pair.example/fresh', parentId: 'drawer', index: 1 },
+        { id: 'home-aside', title: 'Home aside', url: 'https://pair.example/aside', parentId: 'drawer', index: 2 },
+        { id: 'home-held', title: 'Home held', url: 'https://pair.example/held', parentId: 'drawer', index: 3 },
+        { id: 'pad-a', title: 'Pad one', url: 'https://pair.example/pad-a', parentId: 'drawer', index: 4 },
+        { id: 'pad-b', title: 'Pad two', url: 'https://pair.example/pad-b', parentId: 'drawer', index: 5 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.testData.protectionRules = { locked: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.metadata = { held: { suggestedFolderId: 'locked' } };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('4 条建议'));
+    const row = page.locator('#organize-list .bookmark-row', { hasText: 'Aside page' });
+    await row.getByRole('button', { name: '不用' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这次跳过了 1 条'));
+    const skipped = await page.locator('#toast').innerText();
+    assert.match(skipped, /目录建议现在 3 条/);
+    assert.match(skipped, /已跳过的目录建议一共 1 条/);
+    assert.match(skipped, /跳过的不另算成还能接受的一条/);
+    assert.match(skipped, /其中 1 条建议的目录不能移动或删除/);
+    assert.match(skipped, /这次没有移动/);
+    assert.match(await page.locator('#organize-count').innerText(), /3 条建议/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped 1 suggestion this time'));
+    const englishSkip = await page.locator('#toast').innerText();
+    assert.match(englishSkip, /This scope “Shelf” has 3 folder suggestions now/);
+    assert.match(englishSkip, /1 skipped folder suggestion in all/);
+    assert.match(englishSkip, /not counted again as one you can still accept/);
+    assert.match(englishSkip, /Nothing was moved/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    const kept = page.locator('#organize-list .bookmark-row', { hasText: 'Kept page' });
+    await kept.locator('input[type="checkbox"]').check();
+    const fresh = page.locator('#organize-list .bookmark-row', { hasText: 'Fresh page' });
+    await fresh.locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这次接受了 2 条'));
+    const accepted = await page.locator('#toast').innerText();
+    assert.match(accepted, /目录建议现在 1 条/);
+    assert.match(accepted, /已跳过的目录建议一共 1 条/);
+    assert.match(accepted, /接受的已经移走，跳过的留在原地/);
+    const panel = await page.locator('#organize-result .batch-suggestion-recount').innerText();
+    assert.equal(panel.includes('这次接受了 2 条'), true);
+    assert.equal(panel.includes('已跳过的目录建议一共 1 条'), true);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'aside')), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Accepted 2 suggestions this time'));
+    const englishAccept = await page.locator('#toast').innerText();
+    assert.match(englishAccept, /1 folder suggestion now/);
+    assert.match(englishAccept, /1 skipped folder suggestion in all/);
+    assert.match(englishAccept, /Accepted ones were moved/);
+    assert.match(await page.locator('#organize-result .batch-suggestion-recount').innerText(), /Accepted 2 suggestions this time/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    await page.locator('#organize-result').getByRole('button', { name: '撤销这一批' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这次撤销了 2 条'));
+    const undone = await page.locator('#toast').innerText();
+    assert.match(undone, /目录建议现在 3 条/);
+    assert.match(undone, /已跳过的目录建议一共 1 条/);
+    assert.match(undone, /没有再移动别的/);
+    assert.match(await page.locator('#organize-count').innerText(), /3 条建议/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.filter(item => ['kept', 'fresh', 'aside', 'held'].includes(item.id)).length), 4);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Undid 2 suggestions this time'));
+    const englishUndo = await page.locator('#toast').innerText();
+    assert.match(englishUndo, /3 folder suggestions now/);
+    assert.match(englishUndo, /1 skipped folder suggestion in all/);
+    assert.match(englishUndo, /Nothing else was moved/);
+    assert.match(await page.locator('#organize-result .batch-suggestion-recount').innerText(), /Undid 2 suggestions this time/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('0 suggestions'));
+    const drawer = await page.locator('#organize-result .batch-suggestion-recount').innerText();
+    assert.match(drawer, /This scope “Drawer” has 0 folder suggestions now/);
+    assert.match(drawer, /0 skipped folder suggestions in all/);
+    assert.match(await page.locator('#toast').innerText(), /This scope “Drawer” has 0 folder suggestions now/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
@@ -15901,8 +16032,9 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
     await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('The note and tags stay on the same bookmark'));
     const result = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
     assert.match(result, /Moved 3/);
-    assert.match(result, /Recounted for this scope: 0 folder suggestions now/);
-    assert.match(result, /this scope has 3 fewer suggestions/);
+    assert.match(result, /Accepted 3 suggestions this time/);
+    assert.match(result, /This scope “Shelf” has 0 folder suggestions now/);
+    assert.match(result, /0 skipped folder suggestions in all/);
     assert.match(result, /Of the accepted 3 bookmarks, 1 bookmark has a note and 2 bookmarks have tags/);
     assert.match(result, /1 bookmark has both a note and tags/);
     assert.match(result, /went with it to the new folder/);
@@ -15935,8 +16067,9 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     const chinese = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
     assert.match(chinese, /已移动 3 条/);
+    assert.match(chinese, /这次接受了 3 条/);
     assert.match(chinese, /目录建议现在 0 条/);
-    assert.match(chinese, /少了 3 条建议/);
+    assert.match(chinese, /已跳过的目录建议一共 0 条/);
     assert.match(chinese, /接受的 3 条里，有笔记 1 条，有标签 2 条/);
     assert.match(chinese, /其中 1 条笔记和标签都有/);
     assert.match(chinese, /还在原来的编号上/);

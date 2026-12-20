@@ -242,6 +242,8 @@ let bookmarkAccessDenied = false;
 let recentActivityId = '';
 let movedNoteId = '';
 let acceptedSuggestionNote = null;
+let suggestionJourney = null;
+let emptyFolderWrite = Promise.resolve();
 let movedNoteView = '';
 let analysisJobUnreadable = false;
 let lastAnalysisJob = null;
@@ -384,22 +386,17 @@ function syncBookmarkDenial() {
   if (!toastNode || toastNode.hidden || !toastNode.dataset.toastKey) return;
   let args;
   try { args = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { args = undefined; }
-  if (toastNode.dataset.toastKey === 'batchSkipShownDone' && args) {
-    args = { ...args, count: language === 'zh' ? args.count : englishCount(args.count, 'suggestion'), left: language === 'zh' ? args.left : englishCount(args.left, 'bookmark') };
+  if (toastNode.dataset.toastKey === 'batchSkipShownDone') {
+    toastNode.textContent = suggestionJourneyCopy();
+    return;
   }
   if (toastNode.dataset.toastKey === 'batchSuggestionTags') {
-    const keptIds = batchMoveResult?.appliedIds || [];
-    const movedLine = batchMoveResult?.uncertain
-      ? t('batchMoveResult', { moved: batchMoveResult.applied, skipped: batchMoveResult.skipped, stopped: batchMoveResult.stopped })
-      : t('batchMoveDone', { moved: batchMoveResult?.applied || 0, skipped: batchMoveResult?.skipped || 0 });
-    toastNode.textContent = [movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(keptIds))].filter(Boolean).join(' ');
+    toastNode.textContent = [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(batchMoveResult?.appliedIds || []))].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'batchUndoDone' && args) {
-    const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
-    const lead = t('batchUndoDone', { moved: phrase(args.moved), done: phrase(args.done), left: phrase(args.left), protected: phrase(args.protected) });
     const undoKept = (batchMoveResult?.placements || []).map(item => item.bookmarkId);
-    toastNode.textContent = [lead, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ');
+    toastNode.textContent = [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'batchCancelLeft' && args && Number.isInteger(args.left)) {
@@ -1018,6 +1015,14 @@ async function updateScope({reset = true} = {}) {
   } else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   rewriteClearStatus();
   document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
+  if (view === 'organize') {
+    if (suggestionJourney) showBatchResult();
+    const journeyToast = $('#toast');
+    if (journeyToast && !journeyToast.hidden && ['batchSkipShownDone', 'batchSuggestionTags', 'batchUndoDone'].includes(journeyToast.dataset.toastKey)) {
+      const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
+      journeyToast.textContent = [suggestionJourneyCopy(), tags].filter(Boolean).join(' ');
+    }
+  }
   const grantToast = $('#toast');
   if (grantToast && !grantToast.hidden && (grantToast.dataset.toastKey === 'accessBaseline' || grantToast.dataset.toastKey === 'accessBaselineKept')) grantToast.textContent = accessRestoreCopy(null, grantToast.dataset.toastKey === 'accessBaselineKept');
   render();
@@ -2943,10 +2948,12 @@ function emptyFolderSuggestions() {
 async function recordEmptyFolderActions(ids, action, returnFocus) {
   const unique = [...new Set(ids)].filter(Boolean);
   if (!unique.length) return;
-  const next = { ...emptyFolderActions };
-  const at = Date.now();
-  for (const id of unique) next[id] = { action, at };
-  await chrome.storage.local.set({ emptyFolderActions: next });
+  const next = await rememberEmptyFolderActions(current => {
+    const stored = { ...current };
+    const at = Date.now();
+    for (const id of unique) stored[id] = { action, at };
+    return stored;
+  });
   emptyFolderActions = next;
   toast(unique.length === 1 ? t('emptyFolderConfirmed') : t('emptyFolderBatchConfirmed', { count: language === 'zh' ? unique.length : englishCount(unique.length, 'empty folder') }));
   render();
@@ -3004,23 +3011,41 @@ function renderEmptyFolders(container) {
   }
 }
 
+async function rememberEmptyFolderActions(change) {
+  const run = emptyFolderWrite.then(async () => {
+    const current = emptyFolderActions;
+    const next = change(current);
+    await chrome.storage.local.set({ emptyFolderActions: next });
+    emptyFolderActions = next;
+    return next;
+  });
+  emptyFolderWrite = run.then(() => {}, () => {});
+  return run;
+}
 async function skipShownSuggestions(button) {
   const ids = [...document.querySelectorAll('#organize-list input[type="checkbox"]')]
     .map(box => box.closest('[data-bookmark-id]')?.dataset.bookmarkId)
     .filter(Boolean);
   if (!ids.length) return toast(language === 'zh' ? '这里没有可以忽略的建议。' : 'No suggestions listed here to skip.');
-  const next = { ...emptyFolderActions };
-  const at = Date.now();
-  for (const id of ids) next['bookmark:' + id] = { action: 'skipped', at };
+  let next;
   try {
-    await chrome.storage.local.set({ emptyFolderActions: next });
+    next = await rememberEmptyFolderActions(current => {
+      const stored = { ...current };
+      const at = Date.now();
+      for (const id of ids) stored['bookmark:' + id] = { action: 'skipped', at };
+      return stored;
+    });
   } catch (error) {
     return toast(storageFailureText(error));
   }
   emptyFolderActions = next;
   for (const id of ids) batchSelection.delete(id);
-  const left = batchProtectedLeft();
-  toast(t('batchSkipShownDone', { count: language === 'zh' ? ids.length : englishCount(ids.length, 'suggestion'), left: language === 'zh' ? left : englishCount(left, 'bookmark') }), { key: 'batchSkipShownDone', args: { count: ids.length, left } });
+  suggestionJourney = {
+    kind: 'skipped',
+    acted: ids.length,
+    scopeId: $('#scope-select')?.value || 'all',
+  };
+  toast(suggestionJourneyCopy(), { key: 'batchSkipShownDone' });
   render();
   button?.focus();
 }
@@ -3028,8 +3053,7 @@ function skipSuggestion(id) {
   const rows = [...document.querySelectorAll('#organize-list .bookmark-row, #inbox-list .bookmark-row')];
   const current = rows.find(row => row.dataset.bookmarkId === id);
   const nextId = current?.nextElementSibling?.dataset?.bookmarkId || '';
-  const next = { ...emptyFolderActions, ['bookmark:'+id]: { action: 'skipped', at: Date.now() } };
-  chrome.storage.local.set({ emptyFolderActions: next }).then(()=>{
+  rememberEmptyFolderActions(currentActions => ({ ...currentActions, ['bookmark:'+id]: { action: 'skipped', at: Date.now() } })).then(next => {
     emptyFolderActions = next;
     batchSelection.delete(id);
     acceptedSuggestionNote = {
@@ -3038,9 +3062,14 @@ function skipSuggestion(id) {
       templateId: activeReviewTemplateId,
       scopeId: $('#scope-select')?.value || 'all',
     };
+    suggestionJourney = {
+      kind: 'skipped',
+      acted: 1,
+      scopeId: $('#scope-select')?.value || 'all',
+    };
     const meta = suggestionMetaLine(metadata[id], { moved: false, ignored: true });
     render();
-    toast([t('suggestionSkipped'), meta, ignoredSuggestionCopy()].filter(Boolean).join(' '));
+    toast([suggestionJourneyCopy(), meta, ignoredSuggestionCopy()].filter(Boolean).join(' '), { key: 'batchSkipShownDone' });
     const row = nextId ? document.querySelector(`#organize-list [data-bookmark-id="${CSS.escape(nextId)}"], #inbox-list [data-bookmark-id="${CSS.escape(nextId)}"]`) : null;
     const landed = row?.querySelector('.bookmark-actions > button') || document.querySelector('[data-view="organize"]');
     landed?.focus();
@@ -3167,7 +3196,7 @@ function showBatchResult() {
   duplicateLine.dataset.batchDuplicate = '1';
   node.append(duplicateLine);
   if (batchMoveResult.placements) batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements);
-  const suggestionLine = el('p', 'small batch-suggestion-recount', batchSuggestionCopy(batchMoveResult.suggestionFacts));
+  const suggestionLine = el('p', 'small batch-suggestion-recount', suggestionJourney ? suggestionJourneyCopy() : batchSuggestionCopy(batchMoveResult.suggestionFacts));
   suggestionLine.dataset.batchSuggestion = '1';
   node.append(suggestionLine);
   const keptIds = batchMoveResult.undone
@@ -3296,6 +3325,65 @@ function batchSuggestionFacts(moves) {
   }).length;
   return { suggestions: now.length, blocked, returned, stayedAway, undone };
 }
+function suggestionJourneyFacts(kind) {
+  const now = suggestions();
+  const open = new Set(now.map(item => item.bookmark.id));
+  const looking = $('#scope-select')?.value || 'all';
+  const skipped = Object.keys(emptyFolderActions).filter(key => {
+    if (!key.startsWith('bookmark:') || emptyFolderActions[key]?.action !== 'skipped') return false;
+    const id = key.slice('bookmark:'.length);
+    if (open.has(id)) return false;
+    const bookmark = allBookmarks.find(item => item.id === id);
+    return Boolean(bookmark) && scopeHolds(looking, bookmark.parentId);
+  }).length;
+  return {
+    kind,
+    suggestions: now.length,
+    blocked: now.filter(item => item.blocked === 'protected').length,
+    skipped,
+    scope: libraryScopeName(),
+  };
+}
+function suggestionJourneyCopy() {
+  const note = suggestionJourney || {};
+  const kind = note.kind === 'accepted' || note.kind === 'undone' ? note.kind : 'skipped';
+  const facts = suggestionJourneyFacts(kind);
+  const acted = Number(note.acted) || 0;
+  const zh = language === 'zh';
+  const phrase = (count, singular) => zh ? `${count} 条` : englishCount(count, singular);
+  const blockedLine = facts.blocked
+    ? (zh
+      ? `其中 ${facts.blocked} 条建议的目录不能移动或删除，接受不会移进去。`
+      : `${englishCount(facts.blocked, 'suggestion')} ${facts.blocked === 1 ? 'has' : 'have'} a folder that cannot be moved or removed, so accepting does not move ${facts.blocked === 1 ? 'it' : 'them'} there.`)
+    : (zh ? '其中没有建议目录不能移动或删除的。' : 'None of them has a folder that cannot be moved or removed.');
+  const scopeLine = zh
+    ? `当前范围「${facts.scope}」里目录建议现在 ${phrase(facts.suggestions, 'suggestion')}。`
+    : `This scope “${facts.scope}” has ${englishCount(facts.suggestions, 'folder suggestion')} now.`;
+  const skippedLine = zh
+    ? `已跳过的目录建议一共 ${phrase(facts.skipped, 'suggestion')}，跳过的不另算成还能接受的一条。`
+    : `${englishCount(facts.skipped, 'skipped folder suggestion')} in all. A skipped one is not counted again as one you can still accept.`;
+  const movedBefore = Number(batchMoveResult?.applied) || acted;
+  const leftBehind = Number(batchMoveResult?.undoLeft) || 0;
+  const protectedKept = batchProtectedSkipped();
+  const lead = kind === 'accepted'
+    ? (zh ? `已移动 ${phrase(acted, 'suggestion')}。这次接受了 ${phrase(acted, 'suggestion')}。` : `Moved ${englishCount(acted, 'suggestion')}. Accepted ${englishCount(acted, 'suggestion')} this time.`)
+    : kind === 'undone'
+      ? (zh
+        ? `已撤销。这一批移动了 ${phrase(movedBefore, 'bookmark')}。放回了 ${phrase(acted, 'bookmark')}。${phrase(leftBehind, 'bookmark')}留在原地。另外 ${phrase(protectedKept, 'bookmark')}不能移动或删除，当时留着，这次撤销也没有移动它们。这次撤销了 ${phrase(acted, 'suggestion')}。`
+        : `Undone. This batch moved ${englishCount(movedBefore, 'bookmark')}. Put ${englishCount(acted, 'bookmark')} back. Left ${englishCount(leftBehind, 'bookmark')} where they are. ${englishCount(protectedKept, 'bookmark')} cannot be moved or removed and stayed. Undid ${englishCount(acted, 'suggestion')} this time.`)
+      : (zh ? `这次跳过了 ${phrase(acted, 'suggestion')}。` : `Skipped ${englishCount(acted, 'suggestion')} this time.`);
+  const held = batchProtectedLeft();
+  const heldLine = zh
+    ? (held ? `另外 ${held} 条不能移动或删除，本来就不在这份建议里。` : '另外 0 条不能移动或删除，本来就不在这份建议里。')
+    : `${englishCount(held, 'bookmark')} cannot be moved or removed and ${held === 1 ? 'was' : 'were'} not in this list.`;
+  const tail = kind === 'undone'
+    ? (zh ? '撤销只放回这一次接受的，没有再移动别的。' : 'This undo puts back only what this accept moved. Nothing else was moved.')
+    : kind === 'accepted'
+      ? (zh ? '接受的已经移走，跳过的留在原地。' : 'Accepted ones were moved. Skipped ones stay where they are.')
+      : (zh ? '跳过的留在原地，这次没有移动。' : 'Skipped ones stay where they are. Nothing was moved.');
+  return `${lead}${scopeLine}${skippedLine}${blockedLine}${heldLine}${tail}`;
+}
+
 function batchSuggestionCopy(facts) {
   const counts = facts || { suggestions: suggestions().length, blocked: 0, returned: 0, stayedAway: 0, undone: false };
   const total = Number(counts.suggestions) || 0;
@@ -4858,10 +4946,17 @@ async function moveBookmark(bookmark, folderId, button) {
       templateId: activeReviewTemplateId,
       scopeId: $('#scope-select')?.value || 'all',
     };
+    suggestionJourney = {
+      kind: 'accepted',
+      acted: 1,
+      scopeId: $('#scope-select')?.value || 'all',
+    };
     await refresh();
     const acceptedLine = acceptedSuggestionCopy();
     const importLine = importActionLine('move', bookmark.id);
-    toast([t('moved'), followLine, importLine, acceptedLine].filter(Boolean).join(' '));
+    const fromSuggestion = view === 'organize' || view === 'inbox';
+    if (!fromSuggestion) suggestionJourney = null;
+    toast([fromSuggestion ? suggestionJourneyCopy() : t('moved'), followLine, importLine, fromSuggestion ? acceptedLine : ''].filter(Boolean).join(' '), fromSuggestion ? { key: 'batchSuggestionTags' } : undefined);
     await noteIndexAfterChange('move', 1, '#library-list');
     });
   } catch (error) {
@@ -5638,6 +5733,7 @@ async function undoMove(entry, button) {
     const importLine = importActionLine('undo-move', entry.bookmarkId);
     const searchQuery = $('#search-input')?.value.trim() || '';
     const recount = backToSearch ? searchMoveRecountCopy(searchQuery, { moved: 1, stayed: 0, undone: true }) : '';
+    if (!backToSearch) suggestionJourney = null;
     toast([restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), recount, importLine].filter(Boolean).join(' '), backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery } } : undefined);
     if (backToSearch) showView('library');
     });
@@ -5720,7 +5816,8 @@ async function undoBatchMoves(button) {
       batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements || []);
     }
     const undoKept = (batchMoveResult?.placements || []).map(item => item.bookmarkId);
-    const undoLine = done ? [t('batchUndoDone', { moved: phrase(undoCounts.moved), done: phrase(undoCounts.done), left: phrase(undoCounts.left), protected: phrase(undoCounts.protected) }), batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ') : t('batchUndoNone');
+    if (done) suggestionJourney = { kind: 'undone', acted: done, scopeId: $('#scope-select')?.value || 'all' };
+    const undoLine = done ? [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ') : t('batchUndoNone');
     toast(undoLine, done ? { key: 'batchUndoDone', args: undoCounts } : undefined);
     if (view === 'organize') showBatchResult();
   } finally { operationActive = false; }
@@ -5852,7 +5949,8 @@ async function applySelectedSuggestions() {
       ? t('batchMoveResult', { moved: result.applied, skipped: result.skipped, stopped: stoppedCount })
       : t('batchMoveDone', { moved: result.applied, skipped: result.skipped });
     const keptIds = (batchMoveResult?.appliedIds || []);
-    toast([movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(keptIds))].filter(Boolean).join(' '), { key: 'batchSuggestionTags' });
+    suggestionJourney = { kind: 'accepted', acted: result.applied, scopeId: $('#scope-select')?.value || 'all' };
+    toast([suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(keptIds))].filter(Boolean).join(' '), { key: 'batchSuggestionTags' });
     showBatchResult();
     await noteIndexAfterChange('move', result.applied, '#organize-result');
     });
@@ -8062,6 +8160,8 @@ function switchLanguage() {
   if (heldFailure && $('#toast')) $('#toast').dataset.storageFailure = heldFailure;
   if (view === 'organize') showBatchResult();
   if (view === 'inbox') renderInbox();
+  const journeyToast = $('#toast');
+  if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'batchSkipShownDone') journeyToast.textContent = suggestionJourneyCopy();
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (languageChoice === next) languageChoice = '';
     if (view === 'organize') showBatchResult();
