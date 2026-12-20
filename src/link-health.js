@@ -352,8 +352,8 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
   }
   const open = Math.max(0, Number(inFlight) || 0);
   const waiting = zh
-    ? (open ? `还有 ${open} 条正在等回应。` : '')
-    : (open ? `${open} ${open === 1 ? 'is' : 'are'} still waiting for an answer. ` : '');
+    ? (open ? `还有 ${open} 条正在等回应。` : '没有正在等回应的。')
+    : (open ? `${open} ${open === 1 ? 'is' : 'are'} still waiting for an answer. ` : 'No bookmark is waiting for an answer. ');
   const scope = Math.max(0, Number(scopeTotal) || 0);
   const scopeLine = scope
     ? (zh ? `这次范围一共 ${scope} 条。` : `This scope has ${englishHealthCount(scope, 'bookmark')}. `)

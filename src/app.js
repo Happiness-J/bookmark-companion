@@ -231,7 +231,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
 let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, analysisKeptTags = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
-let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
@@ -645,6 +645,8 @@ async function translate() {
   if (progress && progressHold) {
     progress.dataset.healthHold = '1';
     progress.textContent = rewriteHealthHold(progressHold);
+  } else if (controller && runningHealth) {
+    rewriteRunningHealth();
   } else if (progress?.dataset.healthNotStarted && !controller) {
     try {
       const held = JSON.parse(progress.dataset.healthNotStarted);
@@ -861,6 +863,21 @@ function updateScopeOptions() {
   if ([...protectedSelect.options].some(option => option.value === protectedId)) protectedSelect.value = protectedId;
   renderProtection();
 }
+
+function rememberRunningHealth(detail) {
+  if (!detail) return;
+  runningHealth = detail;
+  const node = $('#check-progress');
+  if (!node) return;
+  node.dataset.healthProgress = JSON.stringify(detail);
+  node.textContent = healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+}
+function rewriteRunningHealth() {
+  const node = $('#check-progress');
+  if (!node || !controller || !runningHealth) return;
+  node.dataset.healthProgress = JSON.stringify(runningHealth);
+  node.textContent = healthProgressLine({ ...runningHealth, language, stopped: runningHealth.stopped === null ? undefined : runningHealth.stopped });
+}
 function scopeFromLoadedTree(id) {
   if (!id || id === 'all') return { bookmarks: allBookmarks, folders: allFolders };
   if (!folderMap.has(id)) return { bookmarks: [], folders: [] };
@@ -900,8 +917,12 @@ async function updateScope({reset = true} = {}) {
   if (batchMoveResult?.placements) batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements);
   // A finish line belongs to the run that produced it. Leaving it up after
   // the folder changes makes "looked at 5" sit next to an empty folder.
+  // A check that is still running keeps its counts. A language change rewrites
+  // that same sentence instead of clearing it.
   const progress = $('#check-progress');
-  if (progress && !controller && !healthRetryActive && progress.dataset.healthHold !== '1') progress.textContent = '';
+  if (progress && controller) {
+    rewriteRunningHealth();
+  } else if (progress && !healthRetryActive && progress.dataset.healthHold !== '1') progress.textContent = '';
   if (!analysisController) {
     const progress = $('#analysis-progress');
     let denied = null;
@@ -1176,6 +1197,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   if (newOnlyControl) newOnlyControl.checked = data.newOnly === true;
   if (language !== previousLanguage) await translate();
   else await renderPermissionStatus();
+  if (controller && runningHealth) rewriteRunningHealth();
   bookmarkTree = await chrome.bookmarks.getTree();
   ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
   newBookmarkIds = bookmarksAddedSince(allBookmarks, data.newBookmarksSince).map(item => item.id);
@@ -1190,6 +1212,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   renderProfiles(); renderLocalModelPresets();
   const keepView = view;
   await updateScope({reset:false});
+  if (controller && runningHealth) rewriteRunningHealth();
   if (view !== keepView) showView(keepView);
   const reminderWasOn = searchEnabled;
   await syncSearchReminder();
@@ -6507,9 +6530,7 @@ async function checkLinks() {
     const node = $('#check-progress');
     if (!node) return;
     delete node.dataset.healthNotStarted;
-    const detail = progressDetail(stopped);
-    node.dataset.healthProgress = JSON.stringify(detail);
-    node.textContent = healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+    rememberRunningHealth(progressDetail(stopped));
   };
   paintProgress();
   const settle = async bookmark => {
@@ -6565,7 +6586,7 @@ async function checkLinks() {
   } else checks = storedChecks;
   await chrome.storage.local.set({ checks });
   if (controller === run) controller = null;
-  $('#check-links').disabled = false; $('#stop-check').disabled = true; paintProgress(stopped); renderHealth();
+  $('#check-links').disabled = false; $('#stop-check').disabled = true; paintProgress(stopped); runningHealth = null; renderHealth();
   if (bookmarkImportRefresh) scheduleBookmarkRefresh(false);
 }
 async function retryHealthCheck(bookmark, button) {

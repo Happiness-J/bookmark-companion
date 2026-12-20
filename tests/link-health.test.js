@@ -484,6 +484,9 @@ test('a stopped run keeps finished results and names what was not checked', () =
   const moving = healthProgressLine({ language: 'en', handled: 8, planned: 12, looked: 6, skipped: 1, failed: 1, inFlight: 3 });
   assert.match(moving, /Checking 8 \/ 12/);
   assert.match(moving, /3 are still waiting/);
+  assert.match(healthProgressLine({ language: 'en', handled: 1, planned: 2, looked: 1, skipped: 0, failed: 0, inFlight: 1 }), /1 is still waiting/);
+  assert.match(healthProgressLine({ language: 'zh', handled: 1, planned: 2, looked: 1, skipped: 0, failed: 0, inFlight: 0 }), /没有正在等回应的/);
+  assert.match(healthProgressLine({ language: 'en', handled: 1, planned: 2, looked: 1, skipped: 0, failed: 0, inFlight: 0 }), /No bookmark is waiting/);
   assert.doesNotMatch(moving, /Checking 3 \/ 12/);
   assert.match(healthResumeLine(7, 'zh'), /不会接着上次没查完的请求/);
   assert.match(healthResumeLine(7, 'en'), /does not continue the requests/);

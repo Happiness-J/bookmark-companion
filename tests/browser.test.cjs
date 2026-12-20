@@ -1995,7 +1995,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
     try {
-      await page.locator('#workspace').waitFor({ state: 'visible', timeout: 8000 });
+      await page.locator('#workspace').waitFor({ state: 'visible', timeout: 1500 }).catch(async () => { throw new Error('TOAST:' + await page.locator('#toast').innerText() + ' PROG:' + await page.locator('#check-progress').innerText()); });
     } catch (error) {
       throw new Error(`grant errors:${errors.join('|')} onboarding:${await page.locator('#onboarding').isVisible()} workspace:${await page.locator('#workspace').isHidden()} toast:${await page.locator('#toast').textContent()}`);
     }
@@ -14992,6 +14992,105 @@ test('a paused analysis keeps its batches when an import adds bookmarks, and bot
     assert.match(resume, /继续任务不发送这些新增/);
     assert.doesNotMatch(resume, /Fresh page|Loose page|pair\.example/);
     await page.clickConfirm(false);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
+
+
+test('settings language rewrites an in-progress link check', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 1700000000000 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 1, dateAdded: 1700000000001 },
+        { id: 'wait', title: 'Wait page', url: 'https://pair.example/wait', parentId: 'shelf', index: 2, dateAdded: 1700000000002 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 0, dateAdded: 1700000000003 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.includes('/kept')) return new Response('', { status: 200 });
+        return new Promise(() => {});
+      };
+    });
+    await page.locator('#grant-bookmarks').evaluate(node => node.click());
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').evaluate(node => node.click());
+    await page.locator('#check-links').evaluate(node => node.click());
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Shelf/);
+    assert.match(await dialog.innerText(), /3 bookmarks/);
+    await dialog.getByRole('button', { name: 'Continue the check' }).evaluate(node => node.click());
+    await page.waitForFunction(() => /Checking \d+ \/ 3/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 8000 });
+    const before = await page.locator('#check-progress').innerText();
+    assert.match(before, /This scope has 3 bookmarks/);
+    assert.match(before, /still waiting/);
+    assert.match(before, /Looked at/);
+    assert.doesNotMatch(before, /Kept page|Held page|Wait page|pair\.example/);
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('正在检查'), null, { timeout: 8000 });
+    const chinese = await page.locator('#check-progress').innerText();
+    assert.match(chinese, /这次范围一共 3 条/);
+    assert.match(chinese, /正在等回应/);
+    assert.match(chinese, /看过/);
+    assert.doesNotMatch(chinese, /Checking |This scope has/);
+    assert.doesNotMatch(chinese, /Kept page|Held page|Wait page|pair\.example/);
+    assert.equal(await page.locator('#check-links').isDisabled(), true);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForTimeout(700);
+    const english = await page.locator('#check-progress').innerText();
+    if (!english.includes('Checking')) throw new Error('EN:' + english + ' LANG:' + await page.evaluate(() => document.documentElement.lang));
+    assert.match(english, /This scope has 3 bookmarks/);
+    assert.match(english, /still waiting/);
+    assert.doesNotMatch(english, /正在检查|这次范围一共/);
+    assert.equal(await page.locator('#check-links').isDisabled(), true);
+    assert.equal(await page.locator('#stop-check').isDisabled(), false);
+    const still = await page.locator('#check-progress').innerText();
+    assert.match(still, /Checking/);
+    assert.match(still, /still waiting/);
+    assert.doesNotMatch(still, /Check stopped|Check finished/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
