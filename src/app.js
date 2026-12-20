@@ -4791,6 +4791,38 @@ function duplicateRemovalFollowUp(plans) {
   const lines = plans.flatMap(item => duplicateRemovalLines(item.keep ? [item.keep] : [], item.extras));
   return { lines, groups };
 }
+function duplicateBatchSteps(plans, books = scopedBookmarks) {
+  const list = Array.isArray(plans) ? plans : [];
+  let remaining = Array.isArray(books) ? books.slice() : [];
+  return list.map((item, index) => {
+    const before = duplicateGroupCountFor(remaining);
+    const removedIds = new Set((item.extras || []).map(bookmark => bookmark?.id).filter(Boolean));
+    remaining = remaining.filter(bookmark => !removedIds.has(bookmark.id));
+    return {
+      index: index + 1,
+      removed: removedIds.size,
+      before,
+      after: duplicateGroupCountFor(remaining),
+    };
+  });
+}
+function duplicateBatchStepCopy(steps, scopeName) {
+  const list = Array.isArray(steps) ? steps.filter(step => Number.isInteger(step?.index)) : [];
+  if (list.length < 2) return '';
+  const zh = language === 'zh';
+  const scope = scopeName || (zh ? '当时的范围' : 'the scope then');
+  const lines = list.map(step => {
+    const removed = Number(step.removed) || 0;
+    const before = Number(step.before) || 0;
+    const after = Number(step.after) || 0;
+    if (zh) return `第 ${step.index} 组删掉 ${removed} 条，这一组从 ${before} 组变成 ${after} 组。留下的那条还在。`;
+    return `Group ${step.index} removed ${englishCount(removed, 'bookmark')}. That group went from ${englishCount(before, 'group')} to ${englishCount(after, 'group')}. The one kept in that group stays.`;
+  });
+  const head = zh
+    ? `一次处理了 ${list.length} 组。处理时的范围是「${scope}」。每一组删完都重数一次，不把几组合计成一次。`
+    : `Processed ${englishCount(list.length, 'group')} together. The scope then was “${scope}”. Each group is counted again after it is removed, not added into one total.`;
+  return [head, ...lines].join(' ');
+}
 function rememberDuplicateRemovalNote(detail) {
   const node = $('#check-progress');
   if (!node || controller) return;
@@ -4974,7 +5006,8 @@ function duplicateRemovalStatus(detail) {
     ? '撤销后会按这个范围再数一次。再删仍要先确认。'
     : 'Undo counts this scope again. Removing them again asks first.';
   const tags = duplicateTagRecountCopy(detail.tagFacts);
-  return [lead, tags, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
+  const steps = duplicateBatchStepCopy(detail.batchSteps, detail.batchScope);
+  return [lead, steps, tags, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
 }
 function showDuplicateRemovalStatus(detail) {
   const node = duplicateRemovalStatusNode();
@@ -5147,6 +5180,8 @@ async function removeDuplicateGroups(plans, button) {
         duplicateSelected.delete(item.key);
         recentActivityId = entries[0]?.id || recentActivityId;
       }
+      const batchSteps = duplicateBatchSteps(prepared);
+      const batchScope = libraryScopeName();
       await refresh();
       const node = $('#check-progress');
       const removalDetail = { count: removed, groups: removalFollowUp.groups, removedResults, keptResult, healthFacts: duplicateHealthFacts() };
@@ -5156,7 +5191,7 @@ async function removeDuplicateGroups(plans, button) {
         node.textContent = duplicateRemovalNote(removalDetail);
       }
       const counts = duplicateScopeCounts();
-      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), removedResults, keptResult, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
+      const duplicateDetail = { kind: 'remove', count: removed, groupNotes: removalFollowUp.groups, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), removedResults, keptResult, cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts(), batchSteps, batchScope };
       showDuplicateRemovalStatus(duplicateDetail);
       toast([t('duplicateRemovedToast', { count: removed }), duplicateRemovalStatus(duplicateDetail)].filter(Boolean).join(' '), { key: 'duplicateRemovalStatus', args: duplicateDetail });
       await noteIndexAfterChange('remove', removed, '#duplicates-list');

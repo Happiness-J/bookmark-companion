@@ -359,6 +359,11 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /The earlier link result came back with this one/);
   assert.match(app, /Duplicate groups were counted again/);
   assert.match(app, /重复组重算后是/);
+  assert.match(app, /一次处理了/);
+  assert.match(app, /每一组删完都重数一次/);
+  assert.match(app, /Processed \$\{englishCount\(list\.length, 'group'\)\} together/);
+  assert.match(app, /Each group is counted again after it is removed/);
+  assert.match(app, /duplicateBatchSteps/);
   assert.match(app, /The note and tags are back on this one/);
   assert.match(app, /笔记和标签回到了这一条上/);
   assert.match(app, /Removing it again asks again/);

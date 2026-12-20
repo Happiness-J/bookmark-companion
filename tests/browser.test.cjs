@@ -14864,6 +14864,103 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
   }
 });
 
+test('processing several duplicate groups recounts each group and rewrites both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const requests = [];
+  server.on('request', req => requests.push(req.url));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'keep-a', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 0 },
+        { id: 'drop-a', title: 'Open page again', url: 'https://pair.example/open#later', parentId: 'shelf', index: 1 },
+        { id: 'keep-b', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+        { id: 'drop-b', title: 'Held page again', url: 'https://pair.example/held#later', parentId: 'shelf', index: 3 },
+        { id: 'solo', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'shelf', index: 4 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    await page.locator('.duplicate-group').first().waitFor();
+    const open = page.locator('.duplicate-group').filter({ hasText: 'Open page' });
+    const held = page.locator('.duplicate-group').filter({ hasText: 'Held page' });
+    await open.getByRole('checkbox', { name: '同时处理这一组' }).check();
+    await held.getByRole('checkbox', { name: '同时处理这一组' }).check();
+    await page.getByRole('button', { name: '确认并处理所选 2 组' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('一次处理了 2 组'));
+    const status = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(status, /已删除 2 条/);
+    assert.match(status, /当前范围现在 3 条，重复组重算后是 0 组/);
+    assert.match(status, /处理时的范围是「Shelf」/);
+    assert.match(status, /每一组删完都重数一次，不把几组合计成一次/);
+    assert.match(status, /第 1 组删掉 1 条，这一组从 2 组变成 1 组/);
+    assert.match(status, /第 2 组删掉 1 条，这一组从 1 组变成 0 组/);
+    assert.match(status, /留下的那条还在/);
+    assert.equal(await page.locator('.duplicate-group').count(), 0);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('Processed 2 groups together'));
+    const english = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(english, /Removed 2/);
+    assert.match(english, /Duplicate groups were counted again: 0/);
+    assert.match(english, /The scope then was “Shelf”/);
+    assert.match(english, /Each group is counted again after it is removed, not added into one total/);
+    assert.match(english, /Group 1 removed 1 bookmark\. That group went from 2 groups to 1 group/);
+    assert.match(english, /Group 2 removed 1 bookmark\. That group went from 1 group to 0 groups/);
+    assert.match(english, /The one kept in that group stays/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('This scope now has 1'));
+    const drawer = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(drawer, /Duplicate groups were counted again: 0/);
+    assert.match(drawer, /The scope then was “Shelf”/);
+    assert.match(drawer, /Group 1 removed 1 bookmark/);
+    assert.match(drawer, /Group 2 removed 1 bookmark/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('一次处理了 2 组'));
+    const drawerZh = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(drawerZh, /当前范围现在 1 条，重复组重算后是 0 组/);
+    assert.match(drawerZh, /处理时的范围是「Shelf」/);
+    assert.match(drawerZh, /第 1 组删掉 1 条，这一组从 2 组变成 1 组/);
+    assert.match(drawerZh, /第 2 组删掉 1 条，这一组从 1 组变成 0 组/);
+    const left = await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const shelf = bar.children.find(item => item.id === 'shelf');
+      return shelf.children.map(item => item.title).sort();
+    });
+    assert.deepEqual(left, ['Held page', 'Loose page', 'Open page']);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('a paused analysis keeps its batches when an import adds bookmarks, and both languages recount the scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
