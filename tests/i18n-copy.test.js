@@ -971,6 +971,14 @@ test('a protected delete names the folder and the undo rows it leaves', () => {
   assert.match(app, /Undo puts back only this row/);
   assert.match(app, /protectedDeleteBlock/);
   assert.match(app, /protected-delete-scope/);
+  assert.match(app, /function activityUndoFacts/);
+  assert.match(app, /function activityKeptCopy/);
+  assert.match(app, /这一页列出的可以撤销/);
+  assert.match(app, /This page lists/);
+  assert.match(app, /更早的 .* 条可以撤销，但还没列在这一页/);
+  assert.match(app, /not listed on this page/);
+  assert.match(app, /这一页一条都没有列出/);
+  assert.match(app, /This page lists none of them/);
 });
 
 test('accepted suggestions keep the note and tags in both languages', () => {

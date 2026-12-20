@@ -1153,6 +1153,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   $('#workspace').hidden = false;
   await renderPermissionStatus();
   if (!allowed) {
+    const keptActivityPage = historyLimit;
     const kept = await chrome.storage.local.get({ history: [], checks: {}, emptyFolderActions: {}, language, librarySort: 'recent', newOnly: false, searchEngines: ['google','bing'], importReport: null, protectionRules: {}, [REVIEW_TEMPLATE_KEY]: [] });
     history = storedHistory(kept.history);
     checks = storedObject(kept.checks);
@@ -1184,6 +1185,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     updateScopeOptions();
     showWelcomeRules();
     showDeniedProtection();
+    historyLimit = keptActivityPage;
     const deniedView = view;
     render();
     if (deniedView !== view) showView(deniedView);
@@ -4266,14 +4268,42 @@ function activityLine(entry) {
   return { what, where, when, undo, moved, removed, folderOnly };
 }
 
+function activityUndoFacts() {
+  const undoableEntry = entry => entry && !entry.undone && activitySettled(entry) && (entry.action === 'remove' || (entry.fromPath && entry.toPath && entry.action !== 'remove-folder'));
+  const listed = history.slice(0, historyLimit);
+  return {
+    listed: listed.filter(undoableEntry).length,
+    hidden: history.slice(historyLimit).filter(undoableEntry).length,
+  };
+}
 function activityUndoScopeCopy() {
   const facts = protectedDeleteFacts();
+  const rows = activityUndoFacts();
   const scope = language === 'zh' ? facts.scope : englishCount(facts.scope, 'bookmark');
   const held = language === 'zh' ? facts.held : englishCount(facts.held, 'bookmark');
-  const undoable = language === 'zh' ? facts.undoable : englishCount(facts.undoable, 'row');
+  const listed = language === 'zh' ? rows.listed : englishCount(rows.listed, 'row');
+  const hidden = language === 'zh' ? rows.hidden : englishCount(rows.hidden, 'row');
+  const hiddenLine = rows.hidden
+    ? (language === 'zh'
+      ? `更早的 ${hidden} 条可以撤销，但还没列在这一页。`
+      : ` ${hidden} that can be undone ${rows.hidden === 1 ? 'is' : 'are'} older and not listed on this page.`)
+    : (language === 'zh' ? '更早的记录里没有还能撤销的。' : ' No older row can still be undone.');
   return language === 'zh'
-    ? `当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除。操作记录里可以撤销的有 ${undoable} 条。撤销只放回这一行，不能移动或删除的不会被撤销。`
-    : `This folder now has ${scope}. ${held} cannot be moved or removed. Activity has ${undoable} that can be undone. Undo puts back only this row. One that cannot be moved or removed is not undone.`;
+    ? `当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除。这一页列出的可以撤销 ${listed} 条。${hiddenLine}撤销只放回这一行，不能移动或删除的不会被撤销。`
+    : `This folder now has ${scope}. ${held} cannot be moved or removed. This page lists ${listed} that can be undone.${hiddenLine} Undo puts back only this row. One that cannot be moved or removed is not undone.`;
+}
+function activityKeptCopy(kept, listed) {
+  const hidden = Math.max(0, kept - listed);
+  if (language === 'zh') {
+    return hidden
+      ? `还留着 ${kept} 条操作记录。这一页一条都没有列出，其中 ${hidden} 条本来就要再点一次才列出来。没有删掉，也没有改书签。重新允许访问后才能再看每一条。`
+      : `还留着 ${kept} 条操作记录。这一页一条都没有列出。没有删掉，也没有改书签。重新允许访问后才能再看每一条。`;
+  }
+  const hiddenLine = hidden
+    ? ` ${englishCount(hidden, 'record')} ${hidden === 1 ? 'needs another click before it is listed' : 'need another click before they are listed'}.`
+    : '';
+  const stay = kept === 1 ? 'stays' : 'stay';
+  return `${englishCount(kept, 'activity record')} ${stay} on this device. This page lists none of them.${hiddenLine} Nothing was deleted, and no bookmark was changed. Allow bookmark access to see each one again.`;
 }
 function renderHistory() {
   const container = $('#activity-list');
@@ -4283,7 +4313,7 @@ function renderHistory() {
     container.append(el('div','empty', t('permissionBlockedActivity')));
     const banner = deniedPageLine();
     if (banner) container.append(el('div','small', banner));
-    if (kept) container.append(el('div','small', language === 'zh' ? `还留着 ${kept} 条操作记录，没有删掉，也没有改书签。重新允许访问后才能再看每一条。` : `${kept} activity records stay on this device. Nothing was deleted, and no bookmark was changed. Allow bookmark access to see each one again.`));
+    if (kept) container.append(el('div','small activity-kept', activityKeptCopy(kept, Math.min(kept, historyLimit))));
     return;
   }
   if (!history.length) {
