@@ -163,6 +163,14 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.libraryEmptyAll.includes('还没有书签'), true);
   assert.equal(strings.zh.libraryEmptyAll.includes('已经允许'), true);
   assert.equal(strings.zh.libraryEmptyAll.includes('允许访问之后'), false);
+  assert.equal(strings.en.emptyLibraryGuide.includes('0 bookmarks'), true);
+  assert.equal(strings.en.emptyLibraryGuide.includes('Your data'), true);
+  assert.equal(strings.en.emptyLibraryGuide.includes('does not open an address'), true);
+  assert.equal(strings.zh.emptyLibraryGuide.includes('0 条'), true);
+  assert.equal(strings.zh.emptyLibraryGuide.includes('你的数据'), true);
+  assert.equal(strings.zh.emptyLibraryGuide.includes('不会打开网址'), true);
+  assert.match(app, /wholeLibraryHasNoBookmarks/);
+  assert.match(app, /key: 'emptyLibraryGuide'/);
   assert.equal(strings.en.welcomeDeclined.includes('Nothing was changed'), true);
   assert.equal(strings.en.welcomeDeclined.includes('Allow bookmark access'), true);
   assert.equal(strings.en.welcomeDeclined.includes('cannot count them until you allow access'), true);

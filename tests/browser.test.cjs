@@ -15748,3 +15748,87 @@ test('an empty file and a bad bookmark file keep the library count, in both lang
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an empty library names the same next step on every page, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [
+      { id: '1', title: 'Bookmarks bar', parentId: '0', index: 0, children: [] },
+      { id: '2', title: 'Other bookmarks', parentId: '0', index: 1, children: [] },
+    ] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const guide = /The library has 0 bookmarks[\s\S]*Import bookmarks is under Your data in Settings[\s\S]*Link check does not open an address/;
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('0 bookmarks'));
+    assert.match(await page.locator('#library-list').innerText(), guide);
+    assert.match(await page.locator('#summary').innerText(), /0/);
+    for (const view of ['organize', 'duplicates', 'inbox', 'health', 'activity']) {
+      await page.locator(`[data-view="${view}"]`).click();
+      const panel = page.locator(`[data-panel="${view}"]`);
+      await panel.locator('[data-empty-library]').first().waitFor();
+      assert.match(await panel.innerText(), guide);
+    }
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#import-bookmarks').click();
+    await page.locator('#toast').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#toast').innerText(), guide);
+    assert.match(await page.locator('#toast').innerText(), /bookmark manager/);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    await page.locator('#toast').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#toast').innerText(), guide);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zhGuide = /书签库是 0 条[\s\S]*你的数据[\s\S]*不会打开网址/;
+    await page.locator('#health-list [data-empty-library]').waitFor();
+    assert.match(await page.locator('#health-list').innerText(), zhGuide);
+    await page.locator('#check-links').click();
+    await page.locator('#toast').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#toast').innerText(), zhGuide);
+    for (const view of ['library', 'organize', 'duplicates', 'inbox', 'activity']) {
+      await page.locator(`[data-view="${view}"]`).click();
+      const panel = page.locator(`[data-panel="${view}"]`);
+      await panel.locator('[data-empty-library]').first().waitFor();
+      assert.match(await panel.innerText(), zhGuide);
+    }
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#import-bookmarks').click();
+    await page.locator('#toast').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#toast').innerText(), zhGuide);
+    assert.match(await page.locator('#toast').innerText(), /书签管理器/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list [data-empty-library]').waitFor();
+    assert.match(await page.locator('#activity-list').innerText(), guide);
+    assert.equal(requests.some(url => !url.includes('127.0.0.1')), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
