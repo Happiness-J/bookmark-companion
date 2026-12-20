@@ -1,58 +1,82 @@
 # Bookmark Companion 上架材料
 
-对应版本 0.2.10，日期 2026-12-18。文案与 `manifest.json`、选项页实际行为一致。本仓库当前 README 仍写明可以从 GitHub 加载已解压扩展；这份材料是商店条目草稿，不是已经提交到商店的记录。
+对应版本 0.2.10，日期 2026-12-21。文案与 `manifest.json`、选项页实际行为一致。这是商店条目草稿，不是已经提交的记录。本轮没有登录商店，没有填写任何表单。
 
-## 商店名称与一句话
+## 名称
 
-- 名称：Bookmark Companion
-- 英文短说明：Understand and safely organize your Chrome bookmarks, and rediscover them while searching.
-- 中文短说明：看清并安全整理 Chrome 书签，搜索时重新找到已经收藏的页面。
+- 英文名称：Bookmark Companion
+- 中文名称：Bookmark Companion
 
-英文短说明与 manifest 的 `description` 相同。中文短说明是商店用译文，界面里没有单独的 manifest 中文描述字段。
+商店名称沿用 manifest 的 `name`，中英文用同一个名字。界面里的中文副题是「书签，简单一点」，不放进名称。
 
-## 单一用途
+## 简介
 
-单一用途：在你确认之后，帮助理解、查找和整理已经保存在 Chrome 里的书签。
+英文简介与 manifest 的 `description` 相同，90 个字符：
 
-Single purpose: help you understand, find, and organize bookmarks already saved in Chrome, only after you confirm each action.
+Understand and safely organize your Chrome bookmarks, and rediscover them while searching.
 
-不包含独立的网页浏览、广告、账号体系或后台同步。搜索页提醒只用来标出你已经收藏的结果，不替代搜索引擎。
+中文简介，33 个字：
 
-## 权限
+看清并安全整理 Chrome 书签，搜索时重新找到已经收藏的页面。
 
-| 权限 | 何时持有 | 为什么需要 |
+## 详细描述
+
+英文：
+
+Bookmark Companion helps you find and tidy bookmarks already in Chrome. Search stays on this device and matches titles, addresses, folders, notes, summaries and tags. Type bm and a space in the address bar to search bookmarks. Alt+Shift+B opens the extension.
+
+Suggestions say where a bookmark might fit. Nothing moves, and nothing is deleted, until you confirm that one action. Duplicate groups ask you to keep one first. Link check runs only after you start it and never deletes a bookmark. Optional AI and search-by-meaning stay off until you fill in your own address and confirm. The key stays in the open page and is not saved.
+
+中文：
+
+Bookmark Companion 用来查找和整理已经在 Chrome 里的书签。搜索留在这台电脑上，按标题、网址、目录、笔记、摘要和标签匹配。地址栏输入 bm 再加一个空格，可以直接搜书签。Alt+Shift+B 打开插件。
+
+整理建议会写明可能放进哪个目录。不经你确认，不会移动，也不会删除。重复项要先选留下的一条。链接检查只有你动手才开始，也不会删除书签。AI 和按意思找默认关闭，要先填你自己的地址并确认。密钥只留在当前打开的页面，不会保存。
+
+## 权限用途
+
+按 `manifest.json` 的实际权限写。安装时只有 `storage` 和 `downloads`。其余都是可选权限。
+
+| 权限 | 何时持有 | 用途 |
 | --- | --- | --- |
-| `storage` | 安装后就有，必需 | 在本机保存摘要、检查结果、整理选择、目录规则、清单模板、模型地址与模型名、搜索页开关和操作记录。不保存 API Key。 |
-| `downloads` | 安装后就有，必需 | 导出之后在本机下载列表里查找刚才那个文件名，用来判断文件有没有保存。不读取别的下载，也不另存一份书签。 |
-| `bookmarks` | 可选。欢迎页或设置里点允许后才申请；可撤销 | 读取书签标题、网址、目录和日期，才能搜索、给建议和导出。Chrome 的这项权限同时允许修改；扩展只在你确认某一条移动时才改书签，不自动删除。 |
-| `scripting` | 可选。只在开启搜索页提醒、且你确认所选搜索引擎时，和书签权限一起申请 | 在你选中的 Google、Bing、DuckDuckGo 或百度搜索结果页注册内容脚本，标出本地已收藏的结果。关闭提醒时注销脚本。 |
-| `https://*/*` 与 `http://*/*` | 可选主机权限。链接检查确认后，或批量分析勾选抓取网页正文并确认后，才申请整段 http/https | 链接检查要对当前范围内的公开网址发不带 Cookie 的请求；抓取网页正文也要访问这些网址。不检查、不抓取时不申请。目标网站能看到你的 IP。 |
-| 单个来源的主机权限 | 可选。只在测试连接、AI 分析或语义索引确认之后，申请你填写的那个 `协议://主机/*` | 向你自己填写的 OpenAI 兼容地址发请求。没有填写并确认之前不持有。搜索页提醒另外只申请所选搜索引擎的来源，不申请全部网站。 |
+| `storage` | 安装后就有 | 在本机保存摘要、检查结果、整理选择、目录规则、清单模板、模型地址与模型名、搜索页开关和操作记录。不保存 API Key。 |
+| `downloads` | 安装后就有 | 导出后只在本机下载列表里查找刚才那个文件名，用来判断有没有保存。不读取别的下载。 |
+| `bookmarks` | 可选。欢迎页或设置里点允许后才申请 | 读取标题、网址、目录和日期，才能搜索、给建议和导出。Chrome 把读取和修改放在同一项。扩展只在你确认某一条时才改书签，不自动删除。 |
+| `scripting` | 可选。只在开启搜索页提醒并确认所选搜索引擎时，和书签权限一起申请 | 在所选搜索结果页标出本地已收藏的结果。关闭提醒时注销脚本。 |
+| `https://*/*` 与 `http://*/*` | 可选。链接检查确认后，或批量分析勾选抓取网页正文并确认后才申请 | 对当前范围内的公开网址发不带 Cookie 的请求。不检查、不抓取时不申请。目标网站能看到你的 IP。 |
+| 单个来源 | 可选。测试连接、AI 分析或语义索引确认后，申请你填写的那个来源 | 只向你填写的地址发请求。搜索页提醒另外只申请所选搜索引擎的来源。 |
 
-不用某项功能时，不提前申请对应的可选权限。撤销书签权限不会删除 Chrome 书签。
+## 隐私声明草案
 
-## 功能列表
+全文仍在 `docs/privacy-policy.md`，日期 2026-12-18，对应 0.2.10。本轮行为没有新增权限或数据范围，草稿不改写。商店后台的政策网址要等公开页面备好再填。不要把仓库路径当成已经生效的链接。
 
-- 本地搜索书签标题、网址、目录、标签和已有摘要；地址栏关键字 `bm`，快捷键 Alt+Shift+B。
-- 整理建议：同域名或已保存的 AI 建议，单条或批量确认后才移动。
-- 空文件夹建议：只在整理建议里列出。藏起提示不删除文件夹；删除空目录要先确认，确认后可从操作记录放回。
-- 链接检查：手动开始，结果可标记待复查，不自动删除。
-- 重复项先选留下的一条，确认后才删掉其余的，不自动合并。
-- 待处理清单跟着现在所选目录走，筛选可以存成模板。目录建议可移到这里，或先不处理。
-- 可选 AI 摘要、可选语义搜索、可选本地模型预设。
-- 搜索页提醒，默认关闭。
-- 只读导出 Netscape 书签 HTML，以及导出扩展自己的数据。导出后用下载列表核对文件名；对不上就提示可能没有保存。
-- 目录规则在设置里的标题是「让某个文件夹不被打扰」。四项是禁止移动、禁止发送 AI、禁止访问网站、不显示在搜索页和地址栏。保存按钮是「保存规则」。
-- 清除插件数据会按条数确认，留下书签、保护规则、服务配置、授权起点、语言、排序和搜索设置。删除索引只删当前地址和模型那一份。
+要点：搜索、同域名建议、重复比对和空目录判断都在浏览器里完成。安装后不读取书签，允许后才申请。笔记、摘要、检查结果和操作记录写在扩展自己的本地存储，目前不加密。卸掉扩展会删掉这些，不删 Chrome 书签。AI 可选，密钥不落盘。链接检查和网页抓取会让目标网站看到 IP。搜索页提醒默认关闭。扩展没有开发者运营的后台，也不发送使用统计。
 
-## 隐私政策
+## 图标核对
 
-正文在 `docs/privacy-policy.md`（中英双语）。商店后台的隐私政策网址在实际上架时再填公开链接；本仓库还没有单独的政策发布地址，不要把 GitHub 源码路径当成已经生效的商店链接。
+`manifest.json` 的 `action.default_icon` 和 `icons` 都指向这四张，尺寸和文件一致：
 
-## 商店截图
+| 文件 | 尺寸 | 角上像素 |
+| --- | --- | --- |
+| `icons/icon16.png` | 16×16 | 透明 |
+| `icons/icon32.png` | 32×32 | 透明 |
+| `icons/icon48.png` | 48×48 | 透明 |
+| `icons/icon128.png` | 128×128 | 透明 |
 
-本轮没有截图，`docs/store-assets/` 留空。
+四张都是深蓝圆角底、白色书页、一条红色书签。选项页侧栏的标志是绿色方块加白色星标，和这四张不是同一套。商店图标可以先用 `icons/icon128.png`。要和选项页一致，需要另做一版，本轮没有改图标。
 
-待补原因：这台机器上的 Google Chrome 157.0.8103.38 拒绝用命令行加载未打包扩展（`--load-extension` / `--disable-extensions-except` 不可用）。以往隔离验收因此改为持久测试档案打开仓库页面，再用合成书签 API 替换页面里的书签接口。那个页面不是已安装扩展的选项页，不能当作商店截图。headless 下也点不开真实的书签权限框。按红线，不能用真实书签或真实档案截图，所以这次不硬凑图片。
+## 截图清单
 
-补截图时只用新建的隔离档案和合成书签（example.com 一类示例数据），各截书签库、整理建议、设置页。
+商店至少要 1 张 1280×800。下面 5 张是补充图，1280×1100，PNG。它们来自本机 Chrome 157 的无头模拟页，书签接口被换成合成数据。目录只用 Shelf、Drawer。书签名只用 Kept page、Guide page、Aside page。域名只用 pair.example。页面错误 0。请求只打到本机静态页。
+
+| 文件 | 画面 |
+| --- | --- |
+| `docs/store-assets/01-library-zh.png` | 中文书签库，4 条合成书签 |
+| `docs/store-assets/02-organize-zh.png` | 中文整理建议，确认后才移动 |
+| `docs/store-assets/03-duplicates-zh.png` | 中文重复书签，先选留下的一条 |
+| `docs/store-assets/04-settings-zh.png` | 中文设置与隐私，地址框是页面自带的空占位 |
+| `docs/store-assets/05-library-en.png` | 英文 Library，同一批合成书签 |
+
+`docs/store-assets/00-welcome-zh.png` 是真实扩展页，1050×737。Chrome for Testing 161.0.8219.4，隔离档案，xvfb 有头。扩展已加载，选项页打开。书签权限还没给，所以画面停在「先允许访问书签」。点了页面按钮，也用窗口坐标点了一次，都没有权限框，书签接口仍不可用。这张尺寸不够 1280×800，只能作欢迎页参照。
+
+本轮没有提交商店。
