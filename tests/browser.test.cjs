@@ -15542,3 +15542,112 @@ test('a protected delete stays blocked and names the undo rows it leaves, in bot
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an empty file and a bad bookmark file keep the library count, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 5 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 6 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.protectionRules = { shelf: { protect: true } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('1'));
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    const rulesBefore = await page.evaluate(() => JSON.stringify(window.testData.protectionRules));
+    const offer = async (name, body) => {
+      await page.evaluate(({ body }) => {
+        window.__bookmarkImportOffer = { text: body };
+        document.querySelector('#import-bookmarks').click();
+      }, { body });
+    };
+    await offer('empty.html', '');
+    await page.locator('#import-notice').waitFor();
+    const emptyNotice = await page.locator('#import-notice').innerText();
+    assert.match(emptyNotice, /This file is empty, so nothing was imported/);
+    assert.match(emptyNotice, /The library count stays 2 bookmarks/);
+    assert.match(emptyNotice, /This scope, “Shelf”, keeps that same count/);
+    assert.match(emptyNotice, /Nothing was added/);
+    assert.doesNotMatch(emptyNotice, /Import finished/);
+    assert.match(await page.locator('#library-count').innerText(), /1/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('这个文件是空的'));
+    const emptyZh = await page.locator('#import-notice').innerText();
+    assert.match(emptyZh, /这个文件是空的，所以没有导入/);
+    assert.match(emptyZh, /书签计数还是 2 条/);
+    assert.match(emptyZh, /当前范围「Shelf」的计数也还是这些/);
+    assert.match(emptyZh, /这次没有新增/);
+    assert.doesNotMatch(emptyZh, /导入结束/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('当前范围「Drawer」'));
+    const drawerZh = await page.locator('#import-notice').innerText();
+    assert.match(drawerZh, /书签计数还是 2 条/);
+    assert.match(drawerZh, /当前范围「Drawer」的计数也还是这些/);
+    assert.match(await page.locator('#library-count').innerText(), /1/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('This scope, “Drawer”'));
+    await offer('notes.html', '<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('not a bookmark file'));
+    const badNotice = await page.locator('#import-notice').innerText();
+    assert.match(badNotice, /This file is not a bookmark file, so nothing was imported/);
+    assert.match(badNotice, /The library count stays 2 bookmarks/);
+    assert.match(badNotice, /This scope, “Drawer”, keeps that same count/);
+    assert.doesNotMatch(badNotice, /Import finished/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('不是书签文件'));
+    const badZh = await page.locator('#import-notice').innerText();
+    assert.match(badZh, /这个文件不是书签文件，所以没有导入/);
+    assert.match(badZh, /书签计数还是 2 条/);
+    assert.match(badZh, /当前范围「Drawer」的计数也还是这些/);
+    assert.match(badZh, /目录规则没有改/);
+    assert.doesNotMatch(badZh, /导入结束/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('当前范围「'));
+    const allZh = await page.locator('#import-notice').innerText();
+    assert.match(allZh, /书签计数还是 2 条/);
+    assert.match(await page.locator('#library-count').innerText(), /2/);
+    const after = await page.evaluate(() => JSON.stringify(window.testTree));
+    const rulesAfter = await page.evaluate(() => JSON.stringify(window.testData.protectionRules));
+    assert.equal(after, before);
+    assert.equal(rulesAfter, rulesBefore);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

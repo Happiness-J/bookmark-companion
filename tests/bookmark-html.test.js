@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookmarkExportFilename, buildBookmarkHtml, chromeTimestamp, escapeHtml } from '../src/bookmark-html.js';
+import { bookmarkExportFilename, buildBookmarkHtml, chromeTimestamp, classifyBookmarkImportText, escapeHtml } from '../src/bookmark-html.js';
 
 const folders = [
   { id: '1', parentId: '0', title: 'Bookmarks bar', index: 0, dateAdded: 1700000000000 },
@@ -140,4 +140,14 @@ test('an empty title stays empty instead of being replaced by the address', () =
   assert.equal(html.includes('    <DT><A HREF="javascript:void(0)" ADD_DATE="1700000004" LAST_MODIFIED="1700000004"></A>'), true);
   assert.equal(html.includes('>https://example.com/untitled<'), false);
   assert.equal(html.includes('>javascript:void(0)<'), false);
+});
+
+test('an empty file and a non-bookmark file are not a finished import', () => {
+  assert.equal(classifyBookmarkImportText(''), 'empty');
+  assert.equal(classifyBookmarkImportText('   \n'), 'empty');
+  assert.equal(classifyBookmarkImportText('hello'), 'bad-format');
+  assert.equal(classifyBookmarkImportText('<!DOCTYPE html><title>Notes</title>'), 'bad-format');
+  const html = buildBookmarkHtml({ bookmarks: [], folders: [], scopeId: 'all' });
+  assert.equal(classifyBookmarkImportText(html), 'netscape');
+  assert.equal(classifyBookmarkImportText(html.toLowerCase()), 'netscape');
 });

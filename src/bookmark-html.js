@@ -106,6 +106,16 @@ export function buildBookmarkHtml({ bookmarks = [], folders = [], scopeId = 'all
   return `${lines.join('\n')}\n`;
 }
 
+const NETSCAPE_MARK = 'NETSCAPE-BOOKMARK-FILE-1';
+
+export function classifyBookmarkImportText(text) {
+  const source = String(text ?? '');
+  if (!source.trim()) return 'empty';
+  const head = source.slice(0, 4096).toUpperCase();
+  if (!head.includes(NETSCAPE_MARK)) return 'bad-format';
+  return 'netscape';
+}
+
 function childrenOfLoose(bookmarks) {
   return [...bookmarks].sort((a, b) => {
     const left = Number(a.index);

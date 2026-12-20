@@ -953,3 +953,19 @@ test('a protected delete names the folder and the undo rows it leaves', () => {
   assert.match(app, /protectedDeleteBlock/);
   assert.match(app, /protected-delete-scope/);
 });
+
+test('an empty or unreadable import keeps the count in both languages', () => {
+  assert.match(app, /function importFaultCopy/);
+  assert.match(app, /function readChosenImport/);
+  assert.match(app, /classifyBookmarkImportText/);
+  assert.match(app, /这个文件是空的，所以没有导入/);
+  assert.match(app, /这个文件不是书签文件，所以没有导入/);
+  assert.match(app, /这个文件读不了，所以没有导入/);
+  assert.match(app, /This file is empty, so nothing was imported/);
+  assert.match(app, /This file is not a bookmark file, so nothing was imported/);
+  assert.match(app, /This file could not be read, so nothing was imported/);
+  assert.match(app, /书签计数还是/);
+  assert.match(app, /The library count stays/);
+  assert.match(app, /当前范围「\$\{scopeName\}」的计数也还是这些/);
+  assert.match(app, /keeps that same count/);
+});
