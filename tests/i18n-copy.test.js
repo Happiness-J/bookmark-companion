@@ -923,3 +923,17 @@ test('a refused provider permission names the analysis scope in both languages',
   assert.match(app, /这个范围少了 \$\{stayedAway\} 条建议/);
   assert.match(app, /has \$\{fewer\}/);
 });
+
+test('search batch move recounts the results and the folder, then undo recounts again', () => {
+  assert.match(app, /function searchMoveRecountCopy/);
+  assert.match(app, /按搜索结果重数，现在/);
+  assert.match(app, /These results recount to/);
+  assert.match(app, /当前范围现在/);
+  assert.match(app, /not this search count/);
+  assert.match(app, /撤销后按搜索结果重数/);
+  assert.match(app, /After undo, these results recount to/);
+  assert.match(app, /这次撤销没有再移动别的/);
+  assert.match(app, /This undo did not move anything else/);
+  assert.match(app, /searchMoveRecount/);
+});
+

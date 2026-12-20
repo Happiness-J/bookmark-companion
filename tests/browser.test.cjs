@@ -10918,6 +10918,7 @@ test('search results mark a protected bookmark, count it, and leave it when the 
     assert.match(await page.locator('#toast').innerText(), /Choose a destination folder first/);
     await page.locator('#search-move-folder').selectOption('bin');
     await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
     const dialog = await page.locator('#action-confirm').innerText();
     assert.match(dialog, /1 bookmark can move/);
     assert.match(dialog, /2 bookmarks cannot be moved or removed and stay/);
@@ -15312,3 +15313,118 @@ test('review and link check count the same broken marks, in both languages', { s
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a search batch move recounts the results, and undo recounts them again in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browserHandle;
+  try {
+    browserHandle = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browserHandle.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: 4 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 3 },
+        { id: 'noted', title: 'Noted page', url: 'https://pair.example/noted', parentId: 'shelf', index: 2, dateAdded: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://model.example/aside', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+      { id: 'bin', title: 'Bin', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { held: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.language = 'en';
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('pair.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 4'));
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 4/);
+    await page.locator('#search-move-listed').click();
+    await page.locator('#search-move-folder').waitFor();
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /2 bookmarks can move/);
+    assert.match(dialog, /1 bookmark cannot be moved or removed and stay/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('These results recount to 3 results'));
+    const moved = await page.locator('#toast').innerText();
+    assert.match(moved, /Moved 2/);
+    assert.match(moved, /left 1 bookmark that cannot be moved or removed/);
+    assert.match(moved, /This folder now has 1 bookmark, not this search count/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 3);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('按搜索结果重数，现在 3 条'));
+    const zhMoved = await page.locator('#toast').innerText();
+    assert.match(zhMoved, /移动了 2/);
+    assert.match(zhMoved, /不能移动或删除的 1 条留着/);
+    assert.match(zhMoved, /当前范围现在 1 条，不是这个搜索条数/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '撤销' }).first().click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('撤销后按搜索结果重数，现在 3 条'));
+    const undone = await page.locator('#toast').innerText();
+    assert.match(undone, /已撤销/);
+    assert.match(undone, /放回去的又在结果里/);
+    assert.match(undone, /当前范围现在 2 条，不是这个搜索条数/);
+    assert.match(undone, /这次撤销没有再移动别的/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('After undo, these results recount to 3 results'));
+    const enUndone = await page.locator('#toast').innerText();
+    assert.match(enUndone, /Undone/);
+    assert.match(enUndone, /The one put back is listed again/);
+    assert.match(enUndone, /This folder now has 2 bookmarks, not this search count/);
+    assert.match(enUndone, /This undo did not move anything else/);
+    const parents = await page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const root = window.testTree[0];
+      return {
+        held: find(root, 'held').parentId,
+        open: find(root, 'open').parentId,
+        noted: find(root, 'noted').parentId,
+        aside: find(root, 'aside').parentId,
+      };
+    });
+    assert.equal(parents.held, 'shelf');
+    assert.equal(parents.aside, 'drawer');
+    assert.equal([parents.open, parents.noted].filter(id => id === 'shelf').length, 1);
+    assert.equal([parents.open, parents.noted].filter(id => id === 'bin').length, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browserHandle) await browserHandle.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+

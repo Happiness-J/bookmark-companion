@@ -439,6 +439,13 @@ function syncBookmarkDenial() {
     toastNode.textContent = [t('healthSearchRemoved'), extra].filter(Boolean).join(' ');
     return;
   }
+  if (toastNode.dataset.toastKey === 'searchMoveRecount' && args) {
+    const searchQuery = $('#search-input')?.value.trim() || args.query || '';
+    const recount = searchMoveRecountCopy(searchQuery, args);
+    const lead = args.undone ? t('undone') : t('searchMoveDone', { moved: args.moved, left: language === 'zh' ? args.stayed : englishCount(args.stayed, 'bookmark') });
+    toastNode.textContent = [lead, recount].filter(Boolean).join(' ');
+    return;
+  }
   if (toastNode.dataset.toastKey === 'tagSearchRecount') {
     const searchQuery = $('#search-input')?.value.trim() || '';
     const removedNow = args?.removed === true;
@@ -586,6 +593,16 @@ async function translate() {
   syncBookmarkDenial();
   const continueToast = $('#toast');
   if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'welcomeContinue') continueToast.textContent = deniedContinueCopy();
+  if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'searchMoveRecount') {
+    let saved = null;
+    try { saved = JSON.parse(continueToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    if (saved) {
+      const searchQuery = $('#search-input')?.value.trim() || saved.query || '';
+      const recount = searchMoveRecountCopy(searchQuery, saved);
+      const lead = saved.undone ? t('undone') : t('searchMoveDone', { moved: saved.moved, left: language === 'zh' ? saved.stayed : englishCount(saved.stayed, 'bookmark') });
+      continueToast.textContent = [lead, recount].filter(Boolean).join(' ');
+    }
+  }
   if ($('#update-notice')?.dataset.kept === '1') showUpdateNotice().catch(() => {});
   document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
   const checkButton = $('#check-links');
@@ -726,6 +743,22 @@ async function translate() {
   if ($('#permission-status')?.childElementCount) renderPermissionStatus().catch(() => {});
 }
 
+function searchMoveRecountCopy(query, facts) {
+  if (!query) return '';
+  const counts = searchRemovalRecount(query);
+  const moved = Number(facts?.moved) || 0;
+  const stayed = Number(facts?.stayed) || 0;
+  const undone = facts?.undone === true;
+  const zh = language === 'zh';
+  if (undone) {
+    return zh
+      ? `搜索词还在。撤销后按搜索结果重数，现在 ${counts.shown} 条。放回去的又在结果里。当前范围现在 ${counts.scopeBookmarks} 条，不是这个搜索条数。这次撤销没有再移动别的。`
+      : `The search text stays. After undo, these results recount to ${englishCount(counts.shown, 'result')}. The one put back is listed again. This folder now has ${englishCount(counts.scopeBookmarks, 'bookmark')}, not this search count. This undo did not move anything else.`;
+  }
+  return zh
+    ? `搜索词还在。按搜索结果重数，现在 ${counts.shown} 条。这一次移动了 ${moved} 条，不能移动或删除的 ${stayed} 条留着。当前范围现在 ${counts.scopeBookmarks} 条，不是这个搜索条数。`
+    : `The search text stays. These results recount to ${englishCount(counts.shown, 'result')}. This move moved ${englishCount(moved, 'bookmark')} and left ${englishCount(stayed, 'bookmark')} that cannot be moved or removed. This folder now has ${englishCount(counts.scopeBookmarks, 'bookmark')}, not this search count.`;
+}
 function searchRemovalLine(query) {
   if (!query) return '';
   const searchRecount = searchRemovalRecount(query);
@@ -4293,7 +4326,10 @@ async function moveSearchResults(shown, button) {
     }
     moved += 1;
   }
-  if (moved && moved === ready.length) toast(t('searchMoveDone', { moved, left: protectedCount }));
+  if (moved && moved === ready.length) {
+    const query = $('#search-input')?.value.trim() || '';
+    toast([t('searchMoveDone', { moved, left: protectedCount }), searchMoveRecountCopy(query, { moved, stayed: protectedRows.length, undone: false })].filter(Boolean).join(' '), { key: 'searchMoveRecount', args: { moved, stayed: protectedRows.length, undone: false, query } });
+  }
   else if (moved) toast(language === 'zh'
     ? `已经移动 ${moved} 条。后面的没有移动。不能移动或删除的 ${protectedRows.length} 条留着。搜索词还在。`
     : `Moved ${moved}. The rest were not moved. ${englishCount(protectedRows.length, 'bookmark')} that cannot be moved or removed stay. The search stays.`);
@@ -5234,7 +5270,9 @@ async function undoMove(entry, button) {
     }
     await refresh();
     const importLine = importActionLine('undo-move', entry.bookmarkId);
-    toast([restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), importLine].filter(Boolean).join(' '));
+    const searchQuery = $('#search-input')?.value.trim() || '';
+    const recount = backToSearch ? searchMoveRecountCopy(searchQuery, { moved: 1, stayed: 0, undone: true }) : '';
+    toast([restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), recount, importLine].filter(Boolean).join(' '), backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery } } : undefined);
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? (language === 'zh' ? '这条或原来的目录现在不能移动或删除，所以没有撤销。' : 'This bookmark or its earlier folder cannot be moved or removed now, so it was not undone.') : t('undoConflict')); await refresh(); }
