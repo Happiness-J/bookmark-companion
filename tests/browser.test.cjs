@@ -15428,3 +15428,117 @@ test('a search batch move recounts the results, and undo recounts them again in 
   }
 });
 
+
+test('a protected delete stays blocked and names the undo rows it leaves, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browserHandle;
+  try {
+    browserHandle = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browserHandle.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: 5 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 4 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 3 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { held: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.language = 'en';
+      window.testData.history = [{
+        id: 'moved-open', action: 'move', bookmarkId: 'open', title: 'Open page', url: 'https://pair.example/open',
+        fromId: 'drawer', fromPath: 'Bookmarks bar / Drawer', toId: 'shelf', toPath: 'Bookmarks bar / Shelf',
+        fromIndex: 0, state: 'applied', undone: false, at: 10,
+      }];
+      window.testData.checks = {
+        held: { status: 'not-found', kind: 'not-found', checkedAt: 9 },
+        open: { status: 'online', kind: 'online', checkedAt: 8 },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#health-list').getByRole('button', { name: 'Did not open' }).click();
+    const remove = page.locator('#health-list .bookmark-row', { hasText: 'Held page' }).getByRole('button', { name: 'Remove bookmark' });
+    await remove.click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /This one cannot be moved or removed, so it was not deleted/);
+    assert.match(dialog, /This folder now has 2 bookmarks/);
+    assert.match(dialog, /1 bookmark cannot be moved or removed and stay/);
+    assert.match(dialog, /Activity still has 1 row that can be undone/);
+    assert.match(dialog, /This did not undo them/);
+    const languageButton = page.locator('#action-confirm [data-confirm-language]');
+    await languageButton.click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('这一条不能移动或删除，所以没有删'));
+    const zhDialog = await page.locator('#action-confirm').innerText();
+    assert.match(zhDialog, /当前范围现在 2 条/);
+    assert.match(zhDialog, /其中 1 条不能移动或删除，都留着/);
+    assert.match(zhDialog, /操作记录里可以撤销的还有 1 条/);
+    assert.match(zhDialog, /这次没有撤销它们/);
+    assert.equal(await languageButton.evaluate(node => document.activeElement === node), true);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('所以没有删'));
+    const blocked = await page.locator('#toast').innerText();
+    assert.match(blocked, /这一条不能移动或删除，所以没有删/);
+    assert.match(blocked, /当前范围现在 2 条/);
+    assert.match(blocked, /可以撤销的还有 1 条/);
+    assert.match(blocked, /这次没有撤销它们，也没有再打开地址/);
+    const stillThere = await page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return Boolean(find(window.testTree[0], 'held'));
+    });
+    assert.equal(stillThere, true);
+    await page.locator('[data-view="activity"]').click();
+    const scope = await page.locator('#activity-undo-scope').innerText();
+    assert.match(scope, /当前范围现在 2 条/);
+    assert.match(scope, /可以撤销的有 1 条/);
+    assert.match(scope, /撤销只放回这一行/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#activity-undo-scope')?.textContent || '').includes('This folder now has 2 bookmarks'));
+    const enScope = await page.locator('#activity-undo-scope').innerText();
+    assert.match(enScope, /1 bookmark cannot be moved or removed/);
+    assert.match(enScope, /Activity has 1 row that can be undone/);
+    assert.match(enScope, /Undo puts back only this row/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#activity-undo-scope')?.textContent || '').includes('This folder now has 1 bookmark'));
+    const drawerScope = await page.locator('#activity-undo-scope').innerText();
+    assert.match(drawerScope, /0 bookmarks cannot be moved or removed/);
+    assert.match(drawerScope, /Activity has 1 row that can be undone/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browserHandle) await browserHandle.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

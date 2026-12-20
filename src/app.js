@@ -439,6 +439,10 @@ function syncBookmarkDenial() {
     toastNode.textContent = [t('healthSearchRemoved'), extra].filter(Boolean).join(' ');
     return;
   }
+  if (toastNode.dataset.toastKey === 'protectedDeleteBlock') {
+    toastNode.textContent = protectedDeleteBlockCopy();
+    return;
+  }
   if (toastNode.dataset.toastKey === 'searchMoveRecount' && args) {
     const searchQuery = $('#search-input')?.value.trim() || args.query || '';
     const recount = searchMoveRecountCopy(searchQuery, args);
@@ -719,6 +723,7 @@ async function translate() {
       }
       const lead = node.dataset.confirmBody ? t(node.dataset.confirmBody, args || undefined) : '';
       let rest = node.dataset.confirmRest || '';
+      if (rest === 'protected-delete-scope') rest = protectedDeleteBlockCopy();
       if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
         rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
       }
@@ -766,6 +771,21 @@ function searchRemovalLine(query) {
     ? `搜索词还在。搜索结果现在 ${searchRecount.shown} 条，其中失效 ${searchRecount.failed} 条，标了再查 ${searchRecount.marked} 条，其中重复 ${searchRecount.groups} 组。失效筛选按当前范围重数，现在 ${searchRecount.scopeFailed} 条失效，其中 ${searchRecount.scopeMarked} 条标了再查。重复页按当前范围重数，现在 ${searchRecount.scopeGroups} 组，不是这个搜索条数。`
     : `The search text stays. Search results now show ${englishCount(searchRecount.shown, 'result')}, with ${englishCount(searchRecount.failed, 'broken mark')}, ${searchRecount.marked} marked to look at again, with ${englishCount(searchRecount.groups, 'duplicate group')}. The broken filter recounts the current folder: ${englishCount(searchRecount.scopeFailed, 'broken mark')}, ${searchRecount.scopeMarked} marked to look at again. The duplicate page recounts the current folder: ${englishCount(searchRecount.scopeGroups, 'group')}, not this search.`;
 }
+
+function protectedDeleteFacts() {
+  const scope = scopedBookmarks.length;
+  const held = scopedBookmarks.filter(item => !item.managed && hasRule(item, 'protect')).length;
+  const undoable = history.filter(entry => entry && !entry.undone && activitySettled(entry) && (entry.action === 'remove' || (entry.fromPath && entry.toPath && entry.action !== 'remove-folder'))).length;
+  return { scope, held, undoable };
+}
+function protectedDeleteBlockCopy(facts = protectedDeleteFacts()) {
+  const scope = language === 'zh' ? facts.scope : englishCount(facts.scope, 'bookmark');
+  const held = language === 'zh' ? facts.held : englishCount(facts.held, 'bookmark');
+  const undoable = language === 'zh' ? facts.undoable : englishCount(facts.undoable, 'row');
+  return language === 'zh'
+    ? `这一条不能移动或删除，所以没有删。其余结果留着。当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除，都留着。操作记录里可以撤销的还有 ${undoable} 条。这次没有撤销它们，也没有再打开地址。`
+    : `This one cannot be moved or removed, so it was not deleted. The other results stay. This folder now has ${scope}. ${held} cannot be moved or removed and stay. Activity still has ${undoable} that can be undone. This did not undo them, and no address was opened.`;
+}
 function removedBookmarkProgress(searchQuery) {
   const left = scopedBookmarks;
   const summary = summarizeHealthResults(left, checks);
@@ -807,6 +827,8 @@ function rewriteHealthHold(text) {
     return healthDeleteDoneCopy(removed, skipped);
   }
   if (/不能移动或删除|cannot be moved or removed/.test(text)) {
+    const node = $('#check-progress');
+    if (node?.dataset.protectedDelete === '1') return protectedDeleteBlockCopy();
     return zh
       ? '这条现在不能移动或删除，所以没有删。其余结果留着。没有再打开别的地址。'
       : 'This one cannot be moved or removed now, so it was not removed. The other results stay. No other address was opened.';
@@ -4166,6 +4188,16 @@ function activityLine(entry) {
     : (zh ? '这条记录读不全，所以这里不能撤销。书签没有改动。' : 'This record could not be read, so it cannot be undone here. Bookmarks were not changed.');
   return { what, where, when, undo, moved, removed, folderOnly };
 }
+
+function activityUndoScopeCopy() {
+  const facts = protectedDeleteFacts();
+  const scope = language === 'zh' ? facts.scope : englishCount(facts.scope, 'bookmark');
+  const held = language === 'zh' ? facts.held : englishCount(facts.held, 'bookmark');
+  const undoable = language === 'zh' ? facts.undoable : englishCount(facts.undoable, 'row');
+  return language === 'zh'
+    ? `当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除。操作记录里可以撤销的有 ${undoable} 条。撤销只放回这一行，不能移动或删除的不会被撤销。`
+    : `This folder now has ${scope}. ${held} cannot be moved or removed. Activity has ${undoable} that can be undone. Undo puts back only this row. One that cannot be moved or removed is not undone.`;
+}
 function renderHistory() {
   const container = $('#activity-list');
   if (!hasBookmarkPermission) {
@@ -4179,6 +4211,9 @@ function renderHistory() {
   }
   if (!history.length) { empty(container,t('noActivity')); return; }
   container.replaceChildren();
+  const scopeLine = el('div', 'small activity-undo-scope', activityUndoScopeCopy());
+  scopeLine.id = 'activity-undo-scope';
+  container.append(scopeLine);
   for (const entry of history.slice(0,historyLimit)) {
     const line = activityLine(entry);
     const row = el('div','bookmark-row'); if (entry.id && entry.id === recentActivityId) row.classList.add('just-confirmed');
@@ -5115,7 +5150,8 @@ async function removeDuplicateGroup(group, keepId, button) {
 async function undoRemoval(entry, button) {
   if (operationActive || entry.action !== 'remove') return;
   const folder = folderMap.get(entry.fromId);
-  if (!folder || hasRule(folder, 'protect')) return toast(t('undoConflict'));
+  if (!folder) return toast(t('undoConflict'));
+  if (hasRule(folder, 'protect')) return toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
   button.disabled = true;
   operationActive = true;
   let created = false;
@@ -5221,8 +5257,8 @@ async function undoRemoval(entry, button) {
     toast(created
       ? (language === 'zh' ? '书签已放回，但操作记录更新失败；请手动核对。' : 'Restored, but the change log could not be updated. Please review manually.')
       : error?.message === 'protected'
-        ? (language === 'zh' ? '原来的目录现在不能移动或删除，所以没有放回去。' : 'That earlier folder cannot be moved or removed now, so this bookmark was not put back.')
-        : t('undoConflict'));
+        ? protectedDeleteBlockCopy()
+        : t('undoConflict'), error?.message === 'protected' && !created ? { key: 'protectedDeleteBlock' } : {});
     await refresh();
   } finally { operationActive = false; }
 }
@@ -5231,7 +5267,7 @@ async function undoMove(entry, button) {
   const sourceFolder = folderMap.get(entry.toId), destinationFolder = folderMap.get(entry.fromId);
   const bookmark = allBookmarks.find(item => item.id === entry.bookmarkId);
   if (!bookmark || bookmark.parentId !== entry.toId || bookmark.url !== entry.url || (bookmark.title || bookmark.url) !== entry.title || !sourceFolder || !destinationFolder || sourceFolder.id !== entry.toId || destinationFolder.id !== entry.fromId) return toast(t('undoConflict'));
-  if (hasRule(bookmark,'protect') || hasRule(destinationFolder,'protect')) return toast(language === 'zh' ? '这条或原来的目录现在不能移动或删除，所以没有撤销。' : 'This bookmark or its earlier folder cannot be moved or removed now, so it was not undone.');
+  if (hasRule(bookmark,'protect') || hasRule(destinationFolder,'protect')) return toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
   button.disabled = true; operationActive = true;
   let moveAttempted = false;
   try {
@@ -5275,7 +5311,7 @@ async function undoMove(entry, button) {
     toast([restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), recount, importLine].filter(Boolean).join(' '), backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery } } : undefined);
     if (backToSearch) showView('library');
     });
-  } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? (language === 'zh' ? '这条或原来的目录现在不能移动或删除，所以没有撤销。' : 'This bookmark or its earlier folder cannot be moved or removed now, so it was not undone.') : t('undoConflict')); await refresh(); }
+  } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? protectedDeleteBlockCopy() : t('undoConflict'), error?.message === 'protected' && !moveAttempted ? { key: 'protectedDeleteBlock' } : {}); await refresh(); }
   finally { operationActive = false; }
 }
 
@@ -6869,11 +6905,13 @@ async function removeCheckedBookmark(bookmark, button) {
     { label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title || '' },
     { label: t('from'), labelKey: 'from', value: bookmark.path || '' }
   ];
+  const removeBody = [t(fromSearch ? 'healthSearchRemove' : 'healthRemoveBody'), protectedDeleteBlockCopy()].join('\n\n');
   if (!(await confirmAction({
     title: t('healthRemoveTitle'),
     titleKey: 'healthRemoveTitle',
-    body: t(fromSearch ? 'healthSearchRemove' : 'healthRemoveBody'),
+    body: removeBody,
     bodyKey: fromSearch ? 'healthSearchRemove' : 'healthRemoveBody',
+    bodyRest: 'protected-delete-scope',
     rows,
   }))) return toast(t('canceled'));
   if (operationActive) return;
@@ -6918,21 +6956,28 @@ async function removeCheckedBookmark(bookmark, button) {
   } catch (error) {
     const blocked = error?.message === 'protected';
     const changed = !removed && !blocked;
-    toast(removed
-      ? (language === 'zh' ? '书签已删除，但记录可能没写上。请看操作记录。' : 'Removed, but the activity log may not have saved. Check activity.')
-      : blocked
-        ? (fromSearch
-          ? t('healthSearchProtected')
-          : (language === 'zh' ? '这条现在不能移动或删除，所以没有删。其余结果留着。' : 'This one cannot be moved or removed now, so it was not removed. The other results stay.'))
-        : (language === 'zh' ? '这条已经删掉或移走了，这里没有再删。其余结果留着。' : 'This one was deleted or moved, so nothing was removed from here. The other results stay.'));
-    if (changed || blocked) {
+    if (blocked) {
       const node = $('#check-progress');
-      if (node && !controller) node.dataset.healthHold = '1';
-      if (node && !controller) node.textContent = blocked
-        ? (fromSearch
-          ? t('healthSearchProtected')
-          : (language === 'zh' ? '这条现在不能移动或删除，所以没有删。其余结果留着。没有再打开别的地址。' : 'This one cannot be moved or removed now, so it was not removed. The other results stay. No other address was opened.'))
-        : (language === 'zh' ? '这条已经删掉或移走了，这里没有再删。其余结果留着。没有再打开别的地址。' : 'This one was deleted or moved, so nothing was removed from here. The other results stay. No other address was opened.');
+      if (node && !controller) {
+        node.dataset.healthHold = '1';
+        node.dataset.protectedDelete = '1';
+        node.textContent = protectedDeleteBlockCopy();
+      }
+      toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
+    } else {
+      toast(removed
+        ? (language === 'zh' ? '书签已删除，但记录可能没写上。请看操作记录。' : 'Removed, but the activity log may not have saved. Check activity.')
+        : (language === 'zh' ? '这条已经删掉或移走了，这里没有再删。其余结果留着。' : 'This one was deleted or moved, so nothing was removed from here. The other results stay.'));
+      if (changed) {
+        const node = $('#check-progress');
+        if (node && !controller) {
+          node.dataset.healthHold = '1';
+          delete node.dataset.protectedDelete;
+          node.textContent = language === 'zh'
+            ? '这条已经删掉或移走了，这里没有再删。其余结果留着。没有再打开别的地址。'
+            : 'This one was deleted or moved, so nothing was removed from here. The other results stay. No other address was opened.';
+        }
+      }
     }
     button.disabled = false;
     await refresh();

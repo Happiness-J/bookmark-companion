@@ -937,3 +937,19 @@ test('search batch move recounts the results and the folder, then undo recounts 
   assert.match(app, /searchMoveRecount/);
 });
 
+
+test('a protected delete names the folder and the undo rows it leaves', () => {
+  assert.match(app, /function protectedDeleteBlockCopy/);
+  assert.match(app, /function activityUndoScopeCopy/);
+  assert.match(app, /activity-undo-scope/);
+  assert.match(app, /这一条不能移动或删除，所以没有删/);
+  assert.match(app, /操作记录里可以撤销的还有/);
+  assert.match(app, /这次没有撤销它们/);
+  assert.match(app, /This one cannot be moved or removed, so it was not deleted/);
+  assert.match(app, /Activity still has/);
+  assert.match(app, /This did not undo them/);
+  assert.match(app, /撤销只放回这一行/);
+  assert.match(app, /Undo puts back only this row/);
+  assert.match(app, /protectedDeleteBlock/);
+  assert.match(app, /protected-delete-scope/);
+});
