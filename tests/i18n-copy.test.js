@@ -670,6 +670,11 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{now\}/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /这个范围现在是/ : /This scope now has/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入后，重复组按当前范围重数/ : /counted again for this scope after that import/);
+    assert.match(shown(language, 'exportFilterRelation'), /\{relation\}/);
+    assert.match(shown(language, 'exportFilterRelation'), language === 'zh' ? /搜索词和授权后新添加只改列表，不改这次导出/ : /A search word and added-since-access only change the list/);
+    assert.match(shown(language, 'exportFilterRelation'), language === 'zh' ? /切语言时按正在看的目录重写这一句/ : /Switching language rewrites this sentence/);
+    assert.match(app, /function exportFilterRelation/);
+    assert.match(app, /function exportListFacts/);
     const data = shown(language, 'dataText');
     assert.match(data, language === 'zh' ? /导出插件数据/ : /Export extension data/);
     assert.match(data, language === 'zh' ? /不是整份书签库/ : /not the whole bookmark library/);

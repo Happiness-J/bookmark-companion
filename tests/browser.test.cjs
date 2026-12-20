@@ -15003,6 +15003,98 @@ test('a paused analysis keeps its batches when an import adds bookmarks, and bot
 
 
 
+test('export stays on the folder while search and added-since-access only change the list', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 0, dateAdded: 1700000000003 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 1, dateAdded: 1700000000002 },
+        { id: 'old', title: 'Old page', url: 'https://pair.example/old', parentId: 'shelf', index: 2, dateAdded: 1700000000000 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0, dateAdded: 1700000000001 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.newBookmarksSince = 1700000000001; window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').evaluate(node => node.click());
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('page');
+    await page.locator('#new-only').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').evaluate(node => node.click()),
+    ]).then(([download]) => download);
+    const html = readFileSync(await file.path(), 'utf8');
+    assert.equal(html.includes('Open page'), true);
+    assert.equal(html.includes('Held page'), true);
+    assert.equal(html.includes('Old page'), true);
+    assert.equal(html.includes('Loose page'), false);
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('not the list'));
+    const status = await page.locator('#duplicate-export-status').innerText();
+    assert.match(status, /The search word looks through every bookmark, then added-since-access narrows the list to 3 bookmarks/);
+    assert.match(status, /Export still writes 3 bookmarks in “Shelf”, not the list/);
+    assert.match(status, /A search word and added-since-access only change the list/);
+    assert.doesNotMatch(status, /Open page|Held page|Old page|pair\.example/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('stays in the folder'));
+    const drawer = await page.locator('#duplicate-export-status').innerText();
+    assert.match(drawer, /The search word stays in the folder you are looking at, then added-since-access narrows the list to 1 bookmark/);
+    assert.match(drawer, /Export still writes 1 bookmark in “Drawer”, not the list/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('不改这次导出'));
+    const chinese = await page.locator('#duplicate-export-status').innerText();
+    assert.match(chinese, /搜索词留在正在看的目录里，再按授权后新添加收窄，列表列出 1 条/);
+    assert.match(chinese, /导出仍按正在看的「Drawer」写这 1 条，不按列表/);
+    assert.match(chinese, /搜索词和授权后新添加只改列表，不改这次导出/);
+    assert.match(chinese, /切语言时按正在看的目录重写这一句/);
+    assert.doesNotMatch(chinese, /Export writes|Loose page|pair\.example/);
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    await page.locator('#search-input').fill('');
+    await page.locator('#new-only').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('导出和列表都是正在看的「Drawer」这 1 条'));
+    const cleared = await page.locator('#duplicate-export-status').innerText();
+    assert.match(cleared, /没有搜索词，也没有只看授权后新添加/);
+    assert.match(cleared, /搜索词和授权后新添加只改列表/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('added-since-access is off'));
+    const english = await page.locator('#duplicate-export-status').innerText();
+    assert.match(english, /No search word, and added-since-access is off\. Export and the list are both 1 bookmark in “Drawer”/);
+    assert.match(english, /A search word and added-since-access only change the list/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('settings language rewrites an in-progress link check', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
