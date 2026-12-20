@@ -214,6 +214,10 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(strings.zh.accessDeniedPages, /仍是关的/);
   assert.match(app, /accessDeniedKept/);
   assert.match(app, /showView\(stayed\)/);
+  assert.match(app, /function accessRestoreCopy/);
+  assert.match(app, /toast\(accessRestoreCopy\(null, kept\)/);
+  assert.match(app, /accessBaselineKept'\)\) continueToast.textContent = accessRestoreCopy/);
+
 
   assert.equal(strings.en.libraryListed, 'Listed {listed} of {matched}');
   assert.equal(strings.zh.libraryListed, '已列出 {listed} / 匹配 {matched}');

@@ -432,6 +432,10 @@ function syncBookmarkDenial() {
     toastNode.textContent = deniedContinueCopy();
     return;
   }
+  if (toastNode.dataset.toastKey === 'accessBaseline' || toastNode.dataset.toastKey === 'accessBaselineKept') {
+    toastNode.textContent = accessRestoreCopy(null, toastNode.dataset.toastKey === 'accessBaselineKept');
+    return;
+  }
   if (toastNode.dataset.toastKey === 'healthDeleteDone' && args) {
     toastNode.textContent = healthDeleteDoneCopy(args.removed, args.skipped);
     return;
@@ -606,6 +610,7 @@ async function translate() {
   syncBookmarkDenial();
   const continueToast = $('#toast');
   if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'welcomeContinue') continueToast.textContent = deniedContinueCopy();
+  if (continueToast && !continueToast.hidden && (continueToast.dataset.toastKey === 'accessBaseline' || continueToast.dataset.toastKey === 'accessBaselineKept')) continueToast.textContent = accessRestoreCopy(null, continueToast.dataset.toastKey === 'accessBaselineKept');
   if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'emptyLibraryGuide') continueToast.textContent = emptyLibraryImportCopy();
   if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'searchMoveRecount') {
     let saved = null;
@@ -871,6 +876,7 @@ function showView(name) {
   render();
   const toastNode = $('#toast');
   if (toastNode && !toastNode.hidden && toastNode.dataset.toastKey === 'welcomeContinue') toastNode.textContent = deniedContinueCopy();
+  if (toastNode && !toastNode.hidden && (toastNode.dataset.toastKey === 'accessBaseline' || toastNode.dataset.toastKey === 'accessBaselineKept')) toastNode.textContent = accessRestoreCopy(null, toastNode.dataset.toastKey === 'accessBaselineKept');
 }
 
 
@@ -1011,6 +1017,8 @@ async function updateScope({reset = true} = {}) {
   } else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   rewriteClearStatus();
   document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
+  const grantToast = $('#toast');
+  if (grantToast && !grantToast.hidden && (grantToast.dataset.toastKey === 'accessBaseline' || grantToast.dataset.toastKey === 'accessBaselineKept')) grantToast.textContent = accessRestoreCopy(null, grantToast.dataset.toastKey === 'accessBaselineKept');
   render();
   paintRunAiLabel();
 }
@@ -3325,6 +3333,38 @@ function batchDuplicateMoveCopy(facts) {
   }
   const phrase = (count, singular, plural = `${singular}s`) => englishCount(count, singular, plural);
   return `This batch moved ${phrase(moved, 'bookmark')}. Duplicate groups in this scope went from ${phrase(before, 'group')} to ${phrase(after, 'group')}. ${phrase(entered, 'bookmark')} joined a group here. ${phrase(left, 'bookmark')} left a group here. ${phrase(split, 'bookmark')} left a group and joined one here. Moving does not remove a bookmark. Undo puts them back and counts this scope again.`;
+}
+function accessRestoreFacts() {
+  const looking = $('#scope-select')?.value || 'all';
+  const scope = analysisScopeTitle(looking);
+  const bookmarks = scopedBookmarks.length;
+  const suggestionsHere = suggestions().length;
+  const groups = findDuplicateGroups(scopedBookmarks);
+  const duplicateGroups = groups.exact.length + groups.possible.length;
+  const checksHere = summarizeHealthResults(scopedBookmarks, checks).total;
+  const inbox = analysisInboxFacts([]);
+  return {
+    scope,
+    bookmarks,
+    suggestions: suggestionsHere,
+    groups: duplicateGroups,
+    checks: checksHere,
+    inbox: inbox.listed,
+    fresh: inbox.fresh,
+    activity: history.length,
+  };
+}
+function accessRestoreCopy(facts, again) {
+  const current = facts || accessRestoreFacts();
+  const zh = language === 'zh';
+  const phrase = (count, singular, plural) => zh ? `${count} 条` : englishCount(count, singular, plural || `${singular}s`);
+  const pages = zh
+    ? `当前范围「${current.scope}」里有 ${phrase(current.bookmarks, 'bookmark')}。整理建议 ${phrase(current.suggestions, 'suggestion')}。重复组 ${current.groups} 组。已保存的检查 ${phrase(current.checks, 'check')}。待处理 ${phrase(current.inbox, 'item')}，其中新书签 ${phrase(current.fresh, 'new bookmark')}。操作记录 ${phrase(current.activity, 'activity record')}。`
+    : `This scope, “${current.scope}”, includes ${phrase(current.bookmarks, 'bookmark')}. Organize lists ${phrase(current.suggestions, 'suggestion')}. Duplicate groups: ${current.groups}. Saved checks: ${phrase(current.checks, 'check')}. Review inbox lists ${phrase(current.inbox, 'item')}, including ${phrase(current.fresh, 'new bookmark')}. Activity: ${phrase(current.activity, 'activity record')}.`;
+  const ask = again
+    ? (zh ? '又允许访问了。上次记下的起点还在，已经在这里的仍不算新添加。待处理和分析重新按那个起点数新书签。欢迎卡已经收起。切页面或切语言时按这个范围重写。没有移动或删除。' : 'Access is allowed again. The earlier start still stands, so bookmarks already here are not new. Review inbox and analysis count new bookmarks from that start again. The welcome card is put away. Changing page or language rewrites this scope. Nothing was moved or deleted.')
+    : (zh ? '从这次允许开始记。已经在这里的不算新添加。欢迎卡已经收起。已经保存的目录规则条数还是刚才那一份。切页面或切语言时按这个范围重写。没有移动或删除。' : 'Access starts here. Bookmarks already here are not new. The welcome card is put away. Folder rules already saved are still the same count. Changing page or language rewrites this scope. Nothing was moved or deleted.');
+  return `${pages} ${ask}`;
 }
 function deniedContinueCopy(name = view) {
   const rules = welcomeRuleCount();
@@ -7811,7 +7851,7 @@ $('#delete-local-preset').addEventListener('click', async () => {
     toast(error?.message === 'builtin' ? t('localPresetBuiltin') : storageFailureText(error));
   }
 });
-$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); const stayed = view; await refresh(); showView(stayed); toast(t(kept ? 'accessBaselineKept' : 'accessBaseline'), { key: kept ? 'accessBaselineKept' : 'accessBaseline' }); } else { bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); await renderPermissionStatus(); } } catch { toast(t('grantError'), { key: 'grantError' }); } });
+$('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); const stayed = view; await refresh(); showView(stayed); toast(accessRestoreCopy(null, kept), { key: kept ? 'accessBaselineKept' : 'accessBaseline' }); } else { bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); await renderPermissionStatus(); } } catch { toast(t('grantError'), { key: 'grantError' }); } });
 $('#decline-bookmarks').addEventListener('click',()=>{ bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); renderPermissionStatus(); });
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
 $('#scope-select').addEventListener('change',()=>{ aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });

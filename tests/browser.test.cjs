@@ -16397,3 +16397,111 @@ test('an import lines up review, organize, and duplicate counts in both language
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('grant, refuse and revoke rewrite the same scope counts in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'a', title:'Kept page', url:'https://pair.example/kept', parentId:'shelf', index:0, dateAdded: 10 },
+        { id:'b', title:'Held page', url:'https://pair.example/held', parentId:'shelf', index:1, dateAdded: 20 },
+        { id:'c', title:'Twin page', url:'https://pair.example/kept', parentId:'shelf', index:2, dateAdded: 30 }
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'d', title:'Side page', url:'https://pair.example/side', parentId:'drawer', index:0, dateAdded: 40 }
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => requests.push(request.url()));
+    await page.addInitScript(() => {
+      const timer = window.setTimeout;
+      window.setTimeout = (fn, ms, ...args) => timer(fn, ms === 4000 ? 600000 : ms, ...args);
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#decline-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
+    assert.match(await page.locator('#toast').textContent(), /Nothing has been imported/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.dataset.toastKey || '') === 'welcomeContinue');
+    assert.match(await page.locator('#library-list').textContent(), /cannot read titles/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This scope, “All bookmarks”'));
+    const granted = await page.locator('#toast').textContent();
+    assert.match(granted, /includes 4 bookmarks/);
+    assert.match(granted, /Organize lists 1 suggestion/);
+    assert.match(granted, /Duplicate groups: 1/);
+    assert.match(granted, /Saved checks: 0 checks/);
+    assert.match(granted, /Review inbox lists 1 item, including 0 new bookmarks/);
+    assert.match(granted, /Activity: 0 activity records/);
+    assert.match(granted, /already here are not new/);
+    assert.match(granted, /Nothing was moved or deleted/);
+    assert.equal(await page.locator('#onboarding').isHidden(), true);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Organize lists 1 suggestion'));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This scope, “Bookmarks bar / Drawer”'));
+    const drawer = await page.locator('#toast').textContent();
+    assert.match(drawer, /includes 1 bookmark/);
+    assert.match(drawer, /Organize lists 1 suggestion/);
+    assert.match(drawer, /Duplicate groups: 0/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('当前范围「Bookmarks bar / Drawer」里有 1 条'));
+    const drawerZh = await page.locator('#toast').textContent();
+    assert.match(drawerZh, /整理建议 1 条/);
+    assert.match(drawerZh, /重复组 0 组/);
+    assert.match(drawerZh, /已保存的检查 0 条/);
+    assert.match(drawerZh, /待处理 1 条，其中新书签 0 条/);
+    assert.match(drawerZh, /操作记录 0 条/);
+    assert.match(drawerZh, /已经在这里的不算新添加/);
+    assert.match(drawerZh, /没有移动或删除/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#revoke-bookmarks').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动或删除书签'));
+    assert.match(await page.locator('#library-list').textContent(), /读不到标题/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('又允许访问了'));
+    const again = await page.locator('#toast').textContent();
+    assert.match(again, /当前范围「全部书签」里有 4 条/);
+    assert.match(again, /整理建议 1 条/);
+    assert.match(again, /重复组 1 组/);
+    assert.match(again, /上次记下的起点还在/);
+    assert.match(again, /欢迎卡已经收起/);
+    assert.match(again, /没有移动或删除/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Access is allowed again'));
+    const againEn = await page.locator('#toast').textContent();
+    assert.match(againEn, /This scope, “All bookmarks”, includes 4 bookmarks/);
+    assert.match(againEn, /The earlier start still stands/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
