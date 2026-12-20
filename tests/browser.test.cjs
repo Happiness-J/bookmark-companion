@@ -12069,7 +12069,7 @@ test('a new bookmark in a duplicate group is counted in review inbox and both re
     const dup = await page.locator('#duplicates-list').innerText();
     assert.match(dup, /Exact duplicate · 2/);
     assert.match(dup, /1 of them includes a new bookmark, 1 in all/);
-    assert.match(dup, /Review inbox lists 2 now, and 1 of them is also in those groups/);
+    assert.match(dup, /Review inbox lists 2 items now, all on this page, and 1 of them is also in those groups/);
     await page.locator('[data-view="inbox"]').click();
     await page.locator('#inbox-filter-suggestions').uncheck();
     await page.locator('#inbox-filter-links').uncheck();
@@ -12077,7 +12077,7 @@ test('a new bookmark in a duplicate group is counted in review inbox and both re
     const inbox = await page.locator('#inbox-count').innerText();
     assert.match(inbox, /to review/);
     assert.match(inbox, /1 of them includes a new bookmark, 1 in all/);
-    assert.match(inbox, /lists 2 now, and 1 of them is also in those groups/);
+    assert.match(inbox, /lists 2 items now, all on this page, and 1 of them is also in those groups/);
     assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
     assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Kept page/);
     await page.locator('[data-view="duplicates"]').click();
@@ -12089,11 +12089,11 @@ test('a new bookmark in a duplicate group is counted in review inbox and both re
     const after = await page.locator('[data-duplicate-status]').innerText();
     assert.match(after, /Duplicate groups were counted again: 0/);
     assert.match(after, /None of them includes a new bookmark/);
-    assert.match(after, /0 of them are also in a duplicate group/);
+    assert.match(after, /all on this page, and 0 of them are also in those groups/);
     await page.locator('[data-view="inbox"]').click();
     const inboxAfter = await page.locator('#inbox-count').innerText();
     assert.match(inboxAfter, /None of them includes a new bookmark/);
-    assert.match(inboxAfter, /0 of them are also in a duplicate group/);
+    assert.match(inboxAfter, /all on this page, and 0 of them are also in those groups/);
     assert.match(inboxAfter, /to review/);
     await page.locator('[data-view="activity"]').click();
     await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
@@ -12107,12 +12107,12 @@ test('a new bookmark in a duplicate group is counted in review inbox and both re
     const zh = await page.locator('[data-duplicate-status]').innerText();
     assert.match(zh, /重复组重算后是 1 组/);
     assert.match(zh, /其中 1 组含新书签，一共 1 条新书签/);
-    assert.match(zh, /其中 1 条也在这些重复组里/);
+    assert.match(zh, /这一页都列出来了，其中 1 条也在这些重复组里/);
     await page.locator('[data-view="inbox"]').click();
     const zhInbox = await page.locator('#inbox-count').innerText();
     assert.match(zhInbox, /待处理/);
     assert.match(zhInbox, /其中 1 组含新书签，一共 1 条新书签/);
-    assert.match(zhInbox, /其中 1 条也在这些重复组里/);
+    assert.match(zhInbox, /这一页都列出来了，其中 1 条也在这些重复组里/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
   } finally {
@@ -16164,6 +16164,112 @@ test('activity undo names listed rows apart from older ones, and a denied page l
     assert.match(keptZh, /其中 4 条本来就要再点一次才列出来/);
     assert.match(keptZh, /没有删掉，也没有改书签/);
     assert.equal(await page.evaluate(() => window.testData.history.length), 104);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a long review list counts duplicate groups on this page apart from the ones still hidden', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const fresh = Date.now() + 20000;
+    const shelf = [];
+    for (let index = 0; index < 102; index += 1) {
+      shelf.push({ id: `solo-${index}`, title: `Solo page ${index}`, url: `https://pair.example/solo/${index}`, parentId: 'shelf', index, dateAdded: fresh - index });
+    }
+    shelf.push(
+      { id: 'kept', title: 'Kept page', url: 'https://pair.example/pair', parentId: 'shelf', index: 102, dateAdded: fresh - 200 },
+      { id: 'twin', title: 'Twin page', url: 'https://pair.example/pair', parentId: 'shelf', index: 103, dateAdded: fresh - 300 },
+    );
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 0, dateAdded: fresh - 1 },
+        { id: 'echo', title: 'Echo page', url: 'https://pair.example/side', parentId: 'drawer', index: 1, dateAdded: 10 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testData = { newBookmarksSince: 1000 }; window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.locator('#inbox-filter-new').check();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('one more click'));
+    const inbox = await page.locator('#inbox-count').innerText();
+    assert.match(inbox, /104 items to review · 100 listed/);
+    assert.match(inbox, /“Bookmarks bar \/ Shelf” has 1 duplicate group now/);
+    assert.match(inbox, /1 of them includes a new bookmark, 2 in all/);
+    assert.match(inbox, /Review inbox lists 104 items now\. This page lists 100, and 0 of them are also in those groups\. 2 more are also in those groups and appear after one more click/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 100);
+    assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Kept page|Twin page/);
+    const beforeMore = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#inbox-list .bookmark-row').length,
+      more: Boolean(document.querySelector('#inbox-list .load-more')),
+      text: document.querySelector('#inbox-list .load-more')?.textContent || '',
+    }));
+    await page.locator('#inbox-list .load-more').evaluate(node => node.click());
+    const afterMore = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#inbox-list .bookmark-row').length,
+      more: Boolean(document.querySelector('#inbox-list .load-more')),
+      count: document.querySelector('#inbox-count')?.textContent || '',
+    }));
+    if (afterMore.rows < 104) throw new Error('MORE:' + JSON.stringify({ beforeMore, afterMore: { rows: afterMore.rows, more: afterMore.more, tail: afterMore.count.slice(-180) } }));
+    const more = await page.locator('#inbox-count').innerText();
+    assert.match(more, /104 items to review · 104 listed/);
+    assert.match(more, /Review inbox lists 104 items now, all on this page, and 2 of them are also in those groups/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Kept page/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    const zh = await page.locator('#inbox-count').innerText();
+    if (!zh.includes('这一页都列出来了')) throw new Error('ZH:' + zh.slice(-240));
+    assert.match(zh, /104 条待处理 · 已列出 104/);
+    assert.match(zh, /「Bookmarks bar \/ Shelf」里的重复组现在是 1 组，其中 1 组含新书签，一共 2 条新书签/);
+    assert.match(zh, /待处理里现在有 104 条，这一页都列出来了，其中 2 条也在这些重复组里/);
+    await page.locator('#scope-select').selectOption('drawer');
+    const drawer = await page.locator('#inbox-count').innerText();
+    if (!drawer.includes('「Bookmarks bar / Drawer」')) throw new Error('DRAWER:' + drawer.slice(0, 180));
+    assert.match(drawer, /1 条待处理 · 已列出 1/);
+    assert.match(drawer, /「Bookmarks bar \/ Drawer」里的重复组现在是 1 组，其中 1 组含新书签，一共 1 条新书签/);
+    assert.match(drawer, /待处理里现在有 1 条，这一页都列出来了，其中 1 条也在这些重复组里/);
+    await page.locator('#scope-select').selectOption('shelf');
+    const back = await page.locator('#inbox-count').innerText();
+    assert.match(back, /104 条待处理 · 已列出 100/);
+    assert.match(back, /还有 2 条也在这些重复组里，要再点一次才列出来/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    const backEn = await page.locator('#inbox-count').innerText();
+    assert.match(backEn, /104 items to review · 100 listed/);
+    assert.match(backEn, /2 more are also in those groups and appear after one more click/);
+    await page.locator('[data-view="duplicates"]').click();
+    const dup = await page.locator('.duplicate-inbox-cross').innerText();
+    assert.match(dup, /“Bookmarks bar \/ Shelf” has 1 duplicate group now/);
+    assert.match(dup, /This page lists 100, and 0 of them are also in those groups/);
+    assert.match(dup, /2 more are also in those groups and appear after one more click/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {

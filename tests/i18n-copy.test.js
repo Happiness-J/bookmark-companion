@@ -439,6 +439,10 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /includes a new bookmark/);
   assert.match(app, /也在这些重复组里/);
   assert.match(app, /also in those groups/);
+  assert.match(app, /这一页都列出来了/);
+  assert.match(app, /all on this page/);
+  assert.match(app, /要再点一次才列出来/);
+  assert.match(app, /after one more click/);
   assert.match(app, /duplicate-inbox-cross/);
 });
 

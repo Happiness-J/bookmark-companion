@@ -5065,31 +5065,53 @@ function inboxNewDuplicateFacts() {
   const form = $('#inbox-filter-new');
   const filters = form ? inboxFiltersFromForm(template) : template.filters;
   const items = filterInboxItems(inboxScope, { template: { ...template, filters, scope: 'all' }, newIds: newBookmarkSet, suggestionIds: recommended, checks, ancestorsOf: ancestorIdsOf });
+  const page = items.slice(0, inboxLimit);
   const listedFresh = items.filter(item => freshInGroups.has(item.id));
+  const pageFresh = page.filter(item => freshInGroups.has(item.id));
   return {
     groups: ordered.length,
     freshGroups: freshGroups.length,
     freshInGroups: freshInGroups.size,
     inboxListed: items.length,
+    inboxPage: page.length,
     inboxFreshInGroups: listedFresh.length,
+    inboxPageFresh: pageFresh.length,
     scope: analysisScopeTitle(looking),
   };
+}
+function inboxPageDuplicateLine(facts) {
+  const total = facts.inboxListed;
+  const page = Number.isInteger(facts.inboxPage) ? facts.inboxPage : total;
+  const matched = facts.inboxFreshInGroups;
+  const onPage = Number.isInteger(facts.inboxPageFresh) ? facts.inboxPageFresh : matched;
+  const hidden = Math.max(0, matched - onPage);
+  const zh = language === 'zh';
+  if (page >= total) {
+    return zh
+      ? `待处理里现在有 ${total} 条，这一页都列出来了，其中 ${matched} 条也在这些重复组里。`
+      : `Review inbox lists ${englishCount(total, 'item')} now, all on this page, and ${matched} of them ${matched === 1 ? 'is' : 'are'} also in those groups.`;
+  }
+  return zh
+    ? `待处理里现在有 ${total} 条，这一页列出 ${page} 条，其中 ${onPage} 条也在这些重复组里。还有 ${hidden} 条也在这些重复组里，要再点一次才列出来。`
+    : `Review inbox lists ${englishCount(total, 'item')} now. This page lists ${page}, and ${onPage} of them ${onPage === 1 ? 'is' : 'are'} also in those groups. ${hidden} more ${hidden === 1 ? 'is' : 'are'} also in those groups and ${hidden === 1 ? 'appears' : 'appear'} after one more click.`;
 }
 function inboxNewDuplicateCopy(facts) {
   if (!facts) return '';
   const zh = language === 'zh';
   const freshGroups = facts.freshGroups;
   const fresh = facts.freshInGroups;
-  const listed = facts.inboxFreshInGroups;
   const scope = facts.scope;
+  const pageLine = inboxPageDuplicateLine(facts);
   if (!freshGroups) {
-    return zh
-      ? `「${scope}」里的重复组现在是 ${facts.groups} 组。这些组里没有新书签。待处理里现在有 ${facts.inboxListed} 条，其中 0 条也在重复组里。`
-      : `“${scope}” has ${facts.groups} duplicate ${facts.groups === 1 ? 'group' : 'groups'} now. None of them includes a new bookmark. Review inbox lists ${facts.inboxListed} now, and 0 of them are also in a duplicate group.`;
+    const none = zh
+      ? `「${scope}」里的重复组现在是 ${facts.groups} 组。这些组里没有新书签。`
+      : `“${scope}” has ${facts.groups} duplicate ${facts.groups === 1 ? 'group' : 'groups'} now. None of them includes a new bookmark.`;
+    return `${none}${zh ? '' : ' '}${pageLine}`;
   }
-  return zh
-    ? `「${scope}」里的重复组现在是 ${facts.groups} 组，其中 ${freshGroups} 组含新书签，一共 ${fresh} 条新书签。待处理里现在有 ${facts.inboxListed} 条，其中 ${listed} 条也在这些重复组里。`
-    : `“${scope}” has ${facts.groups} duplicate ${facts.groups === 1 ? 'group' : 'groups'} now. ${freshGroups} of them ${freshGroups === 1 ? 'includes' : 'include'} a new bookmark, ${fresh} in all. Review inbox lists ${facts.inboxListed} now, and ${listed} of them ${listed === 1 ? 'is' : 'are'} also in those groups.`;
+  const lead = zh
+    ? `「${scope}」里的重复组现在是 ${facts.groups} 组，其中 ${freshGroups} 组含新书签，一共 ${fresh} 条新书签。`
+    : `“${scope}” has ${facts.groups} duplicate ${facts.groups === 1 ? 'group' : 'groups'} now. ${freshGroups} of them ${freshGroups === 1 ? 'includes' : 'include'} a new bookmark, ${fresh} in all.`;
+  return `${lead}${zh ? '' : ' '}${pageLine}`;
 }
 function duplicateUndoStatus(detail) {
   if (!detail || typeof detail !== 'object') return '';
@@ -7919,6 +7941,7 @@ function switchLanguage() {
   if ($('#action-confirm') || $('#health-confirm')) refresh({ keepTarget: true }).catch(() => {});
   if (heldFailure && $('#toast')) $('#toast').dataset.storageFailure = heldFailure;
   if (view === 'organize') showBatchResult();
+  if (view === 'inbox') renderInbox();
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (languageChoice === next) languageChoice = '';
     if (view === 'organize') showBatchResult();
