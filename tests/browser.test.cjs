@@ -15190,3 +15190,125 @@ test('settings language rewrites an in-progress link check', { skip: (!playwrigh
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('review and link check count the same broken marks, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const failed = (marked) => ({ status: 'not-found', kind: 'not-found', httpStatus: 404, checkedAt: 1, checked: [{ status: 'not-found', httpStatus: 404, checkedAt: 1 }], consecutiveFailures: 1, reviewFlaggedAt: marked ? 1 : null });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'gone', title:'Gone page', url:'https://pair.example/gone', parentId:'shelf', dateAdded: 1700000000000 },
+        { id:'gone-two', title:'Gone page two', url:'https://pair.example/gone-two', parentId:'shelf', dateAdded: 1700000000001 },
+        { id:'open', title:'Open page', url:'https://pair.example/open', parentId:'shelf', dateAdded: 1700000000002 },
+        { id:'fresh', title:'Fresh page', url:'https://pair.example/fresh', parentId:'shelf', dateAdded: 1700000000003 },
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'aside', title:'Aside page', url:'https://pair.example/aside', parentId:'drawer', dateAdded: 1700000000000 },
+      ]},
+    ]}]}];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').evaluate(node => node.click());
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(checks => { window.testData.checks = checks; }, {
+      gone: failed(true),
+      'gone-two': failed(false),
+      open: { status: 'online', kind: 'online', httpStatus: 200, checkedAt: 1, checked: [{ status: 'online', httpStatus: 200, checkedAt: 1 }], consecutiveFailures: 0, reviewFlaggedAt: null },
+      fresh: failed(true),
+      aside: failed(true),
+    });
+    await page.evaluate(() => { window.testData.newBookmarksSince = 1700000000003; });
+    await page.locator('#refresh-button').evaluate(node => node.click());
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    await page.locator('#inbox-filter-new').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-suggestions').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-links').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('3 items to review'));
+    const inbox = await page.locator('#inbox-count').innerText();
+    assert.match(inbox, /in “Bookmarks bar \/ Shelf”/);
+    assert.match(inbox, /3 items to review · 3 listed/);
+    assert.match(inbox, /Review inbox marks 3 items as a broken link/);
+    assert.match(inbox, /2 of them are marked to look at again/);
+    assert.match(inbox, /Link check counts 3 broken marks in “Bookmarks bar \/ Shelf”/);
+    assert.match(inbox, /Staying in review does not add another one/);
+    assert.equal((await page.locator('#inbox-list').innerText()).includes('Aside page'), false);
+    await page.locator('[data-view="health"]').evaluate(node => node.click());
+    await page.locator('#check-links').evaluate(node => node.click());
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    const copy = await dialog.innerText();
+    assert.match(copy, /Check links in “Shelf”/);
+    assert.match(copy, /This pass will look at 4 bookmarks/);
+    assert.match(copy, /Review inbox marks 3 items as a broken link/);
+    assert.match(copy, /Link check counts 3 broken marks in “Bookmarks bar \/ Shelf”/);
+    assert.match(copy, /2 of them marked to look at again/);
+    assert.match(copy, /does not add another one/);
+    assert.equal(copy.includes('https://pair.example'), false);
+    const languageButton = dialog.locator('[data-confirm-language]');
+    await languageButton.click();
+    await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('待处理里现在 3 条标成失效'));
+    const chinese = await dialog.innerText();
+    assert.match(chinese, /检查「Shelf」的链接/);
+    assert.match(chinese, /这次会查看 4 条书签/);
+    assert.match(chinese, /待处理里现在 3 条标成失效，其中 2 条标了再查/);
+    assert.match(chinese, /链接检查里「Bookmarks bar \/ Shelf」现在 3 条失效，其中 2 条标了再查/);
+    assert.match(chinese, /不因为这条还在待处理里就多算一条/);
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await dialog.getByRole('button', { name: '暂时不用' }).evaluate(node => node.click());
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('待处理里现在 3 条标成失效'));
+    const chineseInbox = await page.locator('#inbox-count').innerText();
+    assert.match(chineseInbox, /「Bookmarks bar \/ Shelf」里 3 条待处理 · 已列出 3/);
+    assert.match(chineseInbox, /其中 2 条标了再查/);
+    assert.match(chineseInbox, /链接检查里「Bookmarks bar \/ Shelf」现在 3 条失效/);
+    await page.locator('#inbox-filter-links').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#inbox-filter-new').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('待处理里现在 1 条标成失效'));
+    const narrowed = await page.locator('#inbox-count').innerText();
+    assert.match(narrowed, /1 条待处理 · 已列出 1/);
+    assert.match(narrowed, /待处理里现在 1 条标成失效，其中 1 条标了再查/);
+    assert.match(narrowed, /链接检查里「Bookmarks bar \/ Shelf」现在 3 条失效，其中 2 条标了再查/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('「Bookmarks bar / Drawer」里 0 条待处理'));
+    const drawer = await page.locator('#inbox-count').innerText();
+    assert.match(drawer, /待处理里现在 0 条标成失效，其中 0 条标了再查/);
+    assert.match(drawer, /链接检查里「Bookmarks bar \/ Drawer」现在 1 条失效，其中 1 条标了再查/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Review inbox marks 0 items'));
+    const englishInbox = await page.locator('#inbox-count').innerText();
+    assert.match(englishInbox, /0 to review in “Bookmarks bar \/ Drawer”/);
+    assert.match(englishInbox, /Link check counts 1 broken mark in “Bookmarks bar \/ Drawer”/);
+    assert.match(englishInbox, /1 of them marked to look at again/);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    assert.equal(await page.evaluate(() => window.testData.checks.gone.reviewFlaggedAt), 1);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

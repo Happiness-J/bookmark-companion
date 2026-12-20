@@ -3780,9 +3780,10 @@ function renderInbox() {
   const acceptedCount = [acceptedSuggestionCopy(items), ignoredSuggestionCopy(items)].filter(Boolean).join(' ');
   const importedCount = importInboxCopy(importInboxFacts());
   const metaCount = inboxNoteTagCountCopy(items);
+  const healthCount = inboxHealthMarkCopy(inboxHealthMarkFacts(items));
   if (count) count.textContent = [items.length
     ? `${scopeCount}${t('inboxListed', { count: language === 'zh' ? items.length : englishCount(items.length, 'item'), listed: inboxListed })}`
-    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), metaCount, pauseCount, acceptedCount, importedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
+    : (language === 'zh' ? `「${scopeName}」里 0 ${t('inboxCount')}` : `0 ${t('inboxCount')} in “${scopeName}”`), metaCount, healthCount, pauseCount, acceptedCount, importedCount, inboxNewDuplicateCopy(inboxNewDuplicateFacts())].filter(Boolean).join(' ');
   if (!hasBookmarkPermission) {
     const banner = deniedPageLine();
     if (count) count.textContent = [deniedReviewLine(), importedCount, banner].filter(Boolean).join(' ');
@@ -4755,6 +4756,31 @@ function inboxNoteTagCountCopy(items) {
   return zh
     ? `其中有笔记 ${facts.notes} 条，有标签 ${facts.tags} 条${facts.both ? `，笔记和标签都有的 ${facts.both} 条` : ''}。按当前范围和筛选来数，不按笔记或标签个数另算一条。`
     : `${englishCount(facts.notes, 'item')} with a note and ${englishCount(facts.tags, 'item')} with tags among them${facts.both ? `, ${englishCount(facts.both, 'item')} with both` : ''}. The count follows this scope and these filters, not one extra item per note or tag.`;
+}
+function inboxHealthMarkFacts(items = inboxItemsNow()) {
+  const list = Array.isArray(items) ? items : [];
+  const broken = item => readableHealthCheck(checks[item.id]) && healthFilterKey(checks[item.id]) === 'failed';
+  const failed = list.filter(broken);
+  const marked = failed.filter(item => isMarkedForRecheck(checks[item.id]));
+  const scopeItems = scopedBookmarks.filter(broken);
+  const scopeMarked = scopeItems.filter(item => isMarkedForRecheck(checks[item.id]));
+  const looking = $('#scope-select')?.value || 'all';
+  return {
+    listed: list.length,
+    failed: failed.length,
+    marked: marked.length,
+    scopeFailed: scopeItems.length,
+    scopeMarked: scopeMarked.length,
+    scope: analysisScopeTitle(looking),
+  };
+}
+function inboxHealthMarkCopy(facts) {
+  if (!facts) return '';
+  const zh = language === 'zh';
+  const scope = zh ? `「${facts.scope}」` : `“${facts.scope}”`;
+  return zh
+    ? `待处理里现在 ${facts.failed} 条标成失效，其中 ${facts.marked} 条标了再查。链接检查里${scope}现在 ${facts.scopeFailed} 条失效，其中 ${facts.scopeMarked} 条标了再查。失效标记留在两边，不因为这条还在待处理里就多算一条，切语言时按现在的筛选重数。`
+    : `Review inbox marks ${englishCount(facts.failed, 'item')} as a broken link, and ${facts.marked} of them ${facts.marked === 1 ? 'is' : 'are'} marked to look at again. Link check counts ${englishCount(facts.scopeFailed, 'broken mark')} in ${scope}, ${facts.scopeMarked} of them marked to look at again. The mark stays on both sides. Staying in review does not add another one. Switching language recounts the filters checked now.`;
 }
 function inboxNoteTagRecountCopy() {
   const facts = inboxNoteTagFacts();
@@ -6379,6 +6405,7 @@ function healthConfirmCopy() {
       : `A library search is still showing ${englishCount(searchHits, 'result')}. This pass still checks “${libraryScopeName()}”. It does not narrow to those results. The search text stays.`)
     : '';
   const duplicateNote = healthDuplicateKeepCopy();
+  const inboxMarks = inboxHealthMarkCopy(inboxHealthMarkFacts());
   return `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
 
 ${limitNote}` : ''}${importNote ? `
@@ -6388,6 +6415,8 @@ ${importNote}` : ''}${searchNote ? `
 ${searchNote}` : ''}
 
 ${duplicateNote}
+
+${inboxMarks}
 
 ${inboxNote}`;
 }
