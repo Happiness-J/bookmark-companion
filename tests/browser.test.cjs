@@ -14862,3 +14862,140 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a paused analysis keeps its batches when an import adds bookmarks, and both languages recount the scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const added = Date.now();
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: added - 8000 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: added - 7000 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 0, dateAdded: added - 6000 },
+      ] },
+    ] }] }];
+    const job = {
+      version: 1,
+      jobId: '33333333-3333-4333-8333-333333333333',
+      scopeId: 'shelf',
+      modelId: JSON.stringify(['https://ai.example/v1', 'pause-model']),
+      includePageContent: false,
+      bookmarks: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', path: 'Shelf', parentId: 'shelf' },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', path: 'Shelf', parentId: 'shelf' },
+      ],
+      definitionHash: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+      pending: [],
+      processing: [],
+      complete: [],
+      failed: [{ batchIndex: 0, code: 'cancelled' }],
+      current: null,
+    };
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(saved => { window.testData.analysisJob = saved; window.testData.language = 'en'; window.testData.newBookmarksSince = Date.now() - 1000; }, job);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    const dialogs = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    page.on('dialog', dialog => { dialogs.push(dialog.message()); return dialog.dismiss(); });
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Paused'));
+    const before = await page.locator('#analysis-progress').innerText();
+    assert.match(before, /Not started 0/);
+    assert.match(before, /Not finished 1/);
+    assert.doesNotMatch(before, /not in the paused run/);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const drawer = window.testTree[0].children[0].children.find(item => item.id === 'drawer');
+      shelf.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 2, dateAdded: Date.now() });
+      drawer.children.push({ id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 1, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('not in the paused run'));
+    const paused = await page.locator('#analysis-progress').innerText();
+    assert.match(paused, /This import added 2 bookmarks/);
+    assert.match(paused, /2 bookmarks are not in the paused run/);
+    assert.match(paused, /This scope, “Bookmarks bar \/ Shelf”, includes 1 bookmark not in that run/);
+    assert.match(paused, /1 bookmark is in another folder and not in that run/);
+    assert.match(paused, /The paused run is still the 2 bookmarks from “Bookmarks bar \/ Shelf”/);
+    assert.match(paused, /Not started 0 batches/);
+    assert.match(paused, /Not finished 1 batch/);
+    assert.match(paused, /Resume does not send these additions/);
+    assert.doesNotMatch(paused, /Fresh page|Loose page|https:\/\/pair\.example/);
+    const stored = await page.evaluate(() => ({
+      pending: window.testData.analysisJob.pending,
+      failed: window.testData.analysisJob.failed,
+      bookmarks: window.testData.analysisJob.bookmarks.map(item => item.id),
+    }));
+    assert.deepEqual(stored.pending, []);
+    assert.deepEqual(stored.bookmarks, ['held', 'open']);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('Bookmarks bar / Drawer'));
+    const drawer = await page.locator('#analysis-progress').innerText();
+    assert.match(drawer, /1 bookmark is in another folder and not in that run/);
+    assert.match(drawer, /still the 2 bookmarks from “Bookmarks bar \/ Shelf”/);
+    await page.locator('[data-view="inbox"]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Analysis is paused'));
+    const inbox = await page.locator('#inbox-count').innerText();
+    assert.match(inbox, /not how many batches are not started/);
+    assert.match(inbox, /2 bookmarks are not in the paused run/);
+    assert.match(inbox, /This scope, “Bookmarks bar \/ Drawer”, includes 1 bookmark not in that run/);
+    assert.match(inbox, /This import added 2 bookmarks/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('不在已暂停的那一次里'));
+    const chinese = await page.locator('#inbox-count').innerText();
+    assert.match(chinese, /这次导入新增 2 条/);
+    assert.match(chinese, /其中 2 条不在已暂停的那一次里/);
+    assert.match(chinese, /当前范围「Bookmarks bar \/ Drawer」里有 1 条不在那一次里/);
+    assert.match(chinese, /另外 1 条在别的目录/);
+    assert.match(chinese, /已暂停的这一次仍是「Bookmarks bar \/ Shelf」里的 2 条/);
+    assert.match(chinese, /还没分析 0 批/);
+    assert.match(chinese, /没完成 1 批/);
+    assert.match(chinese, /继续任务不发送这些新增/);
+    assert.doesNotMatch(chinese, /Fresh page|Loose page|pair\.example/);
+        await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('pause-model');
+    await page.locator('#ai-key').fill('fake-key');
+    dialogs.length = 0;
+    await page.locator('#resume-analysis').evaluate(node => node.click());
+    const opened = await page.locator('#action-confirm').waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false);
+    const resume = opened ? await page.locator('#action-confirm').innerText() : (dialogs.at(-1) || '');
+    if (!/不在已暂停的那一次里/.test(resume)) throw new Error('RESUME:' + resume);
+    assert.match(resume, /还没分析 0 批/);
+    assert.match(resume, /继续任务不发送这些新增/);
+    assert.doesNotMatch(resume, /Fresh page|Loose page|pair\.example/);
+    await page.clickConfirm(false);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

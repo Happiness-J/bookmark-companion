@@ -1761,14 +1761,63 @@ function analysisBatchPresentNote(facts) {
     ? `这次一共 ${facts.total} 条，分成 ${facts.batches} 批，每批最多 20 条。还没分析 ${facts.waiting} 批，没完成 ${facts.unfinished} 批。待处理现在是 ${facts.review} 条，这一页列出 ${facts.listed} 条，不是这一批的 ${facts.shown} 条。`
     : `This run is ${englishCount(facts.total, 'bookmark')} in ${englishCount(facts.batches, 'batch', 'batches')}, at most 20 each. Not started ${englishCount(facts.waiting, 'batch', 'batches')}. Not finished ${englishCount(facts.unfinished, 'batch', 'batches')}. Review inbox lists ${englishCount(facts.review, 'item')} now, and this page lists ${facts.listed}, not the ${facts.shown} in one batch.`;
 }
-function analysisPauseInboxNote() {
+function analysisPausedJob() {
   const job = storedAnalysisJob(analysisJobLive) || storedAnalysisJob(lastAnalysisJob);
-  if (!job || !(job.failed || []).some(entry => entry.code === 'cancelled')) return '';
+  if (!job || !(job.failed || []).some(entry => entry.code === 'cancelled')) return null;
+  return job;
+}
+function analysisImportPauseFacts(job) {
+  const paused = job || analysisPausedJob();
+  if (!paused || !importNotice) return null;
+  const addedIds = importedBookmarkIds();
+  const added = allBookmarks.filter(item => addedIds.has(item.id));
+  const inRun = new Set((paused.bookmarks || []).map(item => item.id));
+  const outside = added.filter(item => !inRun.has(item.id)).length;
+  const looking = $('#scope-select')?.value || 'all';
+  const pool = looking === 'all' ? allBookmarks : scopedBookmarks;
+  const here = pool.filter(item => addedIds.has(item.id) && !inRun.has(item.id)).length;
+  const waiting = paused.pending?.length || 0;
+  const unfinished = (paused.processing?.length || 0) + (paused.failed?.length || 0);
+  return {
+    added: added.length,
+    outside,
+    here,
+    elsewhere: Math.max(0, outside - here),
+    run: paused.bookmarks?.length || 0,
+    waiting,
+    unfinished,
+    scope: analysisScopeTitle(looking),
+    runScope: analysisScopeTitle(paused.scopeId),
+  };
+}
+function analysisImportPauseNote(job) {
+  const facts = analysisImportPauseFacts(job);
+  if (!facts || !facts.added) return '';
+  const zh = language === 'zh';
+  const stayed = zh
+    ? `已暂停的这一次仍是「${facts.runScope}」里的 ${facts.run} 条，还没分析 ${facts.waiting} 批，没完成 ${facts.unfinished} 批。`
+    : `The paused run is still the ${englishCount(facts.run, 'bookmark')} from “${facts.runScope}”. Not started ${englishCount(facts.waiting, 'batch', 'batches')}. Not finished ${englishCount(facts.unfinished, 'batch', 'batches')}.`;
+  if (!facts.outside) {
+    return zh
+      ? `这次导入新增 ${facts.added} 条，都已经在暂停的那一次里，待分析批次数不因此增加。${stayed}`
+      : `This import added ${englishCount(facts.added, 'bookmark')}, and ${facts.added === 1 ? 'it is' : 'they are'} already in the paused run, so the batches still to analyze do not grow. ${stayed}`;
+  }
+  const place = zh
+    ? `当前范围「${facts.scope}」里有 ${facts.here} 条不在那一次里。${facts.elsewhere ? `另外 ${facts.elsewhere} 条在别的目录，也不在那一次里。` : '没有新增落在别的目录。'}`
+    : `This scope, “${facts.scope}”, includes ${englishCount(facts.here, 'bookmark')} not in that run.${facts.elsewhere ? ` ${englishCount(facts.elsewhere, 'bookmark')} ${facts.elsewhere === 1 ? 'is' : 'are'} in another folder and not in that run.` : ' No added bookmark is in another folder.'}`;
+  return zh
+    ? `这次导入新增 ${facts.added} 条，其中 ${facts.outside} 条不在已暂停的那一次里，所以待分析批次数仍是暂停时的数字，不是导入后的待处理。${place}${stayed}继续任务不发送这些新增。要分析它们，等这次停稳后重新开始。`
+    : `This import added ${englishCount(facts.added, 'bookmark')}. ${englishCount(facts.outside, 'bookmark')} ${facts.outside === 1 ? 'is' : 'are'} not in the paused run, so the batches still to analyze stay the paused count, not the review count after import. ${place} ${stayed} Resume does not send these additions. To analyze them, start again after this run has stopped.`;
+}
+function analysisPauseInboxNote() {
+  const job = analysisPausedJob();
+  if (!job) return '';
   const health = analysisHealthNote(analysisHealthFacts(job.bookmarks || []));
   const present = analysisBatchPresentNote(analysisBatchPresent(job));
+  const imported = analysisImportPauseNote(job);
   return language === 'zh'
-    ? `分析已暂停。上面的条数仍是这个筛选里的待处理，不是还没分析的批次数。${present}${health}`
-    : `Analysis is paused. The count above is still this view, not how many batches are not started. ${present} ${health}`;
+    ? `分析已暂停。上面的条数仍是这个筛选里的待处理，不是还没分析的批次数。${present}${health}${imported}`
+    : `Analysis is paused. The count above is still this view, not how many batches are not started. ${present} ${health}${imported ? ` ${imported}` : ''}`;
 }
 function analysisScopeTitle(scopeId) {
   if (!scopeId || scopeId === 'all') return t('all');
@@ -1793,8 +1842,9 @@ function analysisProgressLine(job) {
     : 'The saved analysis progress does not add up, so done, not started and not finished are not shown. No bookmark was moved.';
   const paused = (job.failed || []).some(entry => entry.code === 'cancelled');
   const present = paused ? analysisBatchPresentNote(analysisBatchPresent(job)) : '';
+  const imported = paused ? analysisImportPauseNote(job) : '';
   const pauseNote = paused
-    ? (language === 'zh' ? ` · 已暂停。${present}` : ` · Paused. ${present}`)
+    ? (language === 'zh' ? ` · 已暂停。${present}${imported}` : ` · Paused. ${present}${imported ? ` ${imported}` : ''}`)
     : '';
   const healthNote = analysisHealthNote(analysisHealthFacts(job.bookmarks || []));
   const counts = `${language === 'zh' ? '已完成' : 'Done'} ${finished} · ${language === 'zh' ? '还没分析' : 'Not started'} ${waiting} · ${language === 'zh' ? '没完成' : 'Not finished'} ${unfinished}${pauseNote}`;
@@ -6107,7 +6157,7 @@ function currentAnalysisResumeFacts(facts) {
     bookmarks: job.bookmarks?.length || 0,
     batches: Math.ceil((job.bookmarks?.length || 0) / 20),
     resumeHealth: analysisHealthNote(analysisHealthFacts(job.bookmarks || [])),
-    resumePresent: analysisBatchPresentNote(analysisBatchPresent(job)),
+    resumePresent: [analysisBatchPresentNote(analysisBatchPresent(job)), analysisImportPauseNote(job)].filter(Boolean).join(' '),
     resume: true,
   };
 }
