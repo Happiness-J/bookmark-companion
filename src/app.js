@@ -3384,6 +3384,56 @@ function importInboxFacts() {
   const here = scopedBookmarks.filter(item => addedIds.includes(item.id) && newBookmarkSet.has(item.id)).length;
   return { added, repeated, marked, here, elsewhere: Math.max(0, marked - here) };
 }
+function importJourneyFacts() {
+  if (!importNotice || !hasBookmarkPermission) return null;
+  const addedIds = importedBookmarkIds();
+  const added = allBookmarks.filter(item => addedIds.has(item.id));
+  const marked = added.filter(item => newBookmarkSet.has(item.id));
+  const looking = $('#scope-select')?.value || 'all';
+  const pool = scopeFromLoadedTree(looking).bookmarks;
+  const addedHere = pool.filter(item => addedIds.has(item.id));
+  const markedHere = addedHere.filter(item => newBookmarkSet.has(item.id));
+  const previousScope = scopedBookmarks;
+  scopedBookmarks = pool;
+  let suggested = [];
+  try { suggested = suggestions(); }
+  finally { scopedBookmarks = previousScope; }
+  const suggestedHere = suggested.filter(item => addedIds.has(item.bookmark.id));
+  const groups = findDuplicateGroups(pool);
+  const ordered = [...groups.exact, ...groups.possible];
+  const freshGroups = ordered.filter(group => group.some(item => addedIds.has(item.id) && newBookmarkSet.has(item.id)));
+  const freshInGroups = new Set(freshGroups.flatMap(group => group.filter(item => addedIds.has(item.id) && newBookmarkSet.has(item.id)).map(item => item.id)));
+  return {
+    added: added.length,
+    marked: marked.length,
+    here: addedHere.length,
+    markedHere: markedHere.length,
+    elsewhere: Math.max(0, added.length - addedHere.length),
+    suggestions: suggested.length,
+    suggestedHere: suggestedHere.length,
+    groups: ordered.length,
+    freshGroups: freshGroups.length,
+    freshInGroups: freshInGroups.size,
+    scope: analysisScopeTitle(looking),
+  };
+}
+function importJourneyCopy(facts) {
+  if (!facts) return '';
+  const zh = language === 'zh';
+  const place = zh
+    ? `当前范围「${facts.scope}」里有 ${facts.here} 条，其中 ${facts.markedHere} 条标成新书签。${facts.elsewhere ? `另外 ${facts.elsewhere} 条在别的目录。` : '没有新增在别的目录。'}`
+    : `This scope, “${facts.scope}”, includes ${englishCount(facts.here, 'bookmark')}, ${facts.markedHere} marked New.${facts.elsewhere ? ` ${englishCount(facts.elsewhere, 'bookmark')} ${facts.elsewhere === 1 ? 'is' : 'are'} in another folder.` : ' No added bookmark is in another folder.'}`;
+  const organize = zh
+    ? `整理建议现在 ${facts.suggestions} 条，其中这次新增 ${facts.suggestedHere} 条。`
+    : `Organize lists ${englishCount(facts.suggestions, 'suggestion')} now, ${facts.suggestedHere} from this import.`;
+  const groups = zh
+    ? `重复组现在 ${facts.groups} 组，其中 ${facts.freshGroups} 组含这次的新书签，一共 ${facts.freshInGroups} 条。`
+    : `Duplicate groups: ${facts.groups}. ${facts.freshGroups} of them ${facts.freshGroups === 1 ? 'includes' : 'include'} a new bookmark from this import, ${facts.freshInGroups} in all.`;
+  const lead = zh
+    ? `这次导入还在的有 ${facts.added} 条，待处理标成新书签的是 ${facts.marked} 条。`
+    : `This import still has ${englishCount(facts.added, 'bookmark')}. Review inbox marks ${englishCount(facts.marked, 'bookmark')} New.`;
+  return [lead, place, organize, groups].join(' ');
+}
 function importInboxCopy(facts) {
   if (!facts) return '';
   const zh = language === 'zh';
@@ -3432,7 +3482,8 @@ function renderOrganize() {
     ? (language === 'zh' ? `另外 ${heldBack} 条不能移动或删除，所以不在建议里。` : `${heldBack} more cannot be moved or removed, so ${heldBack === 1 ? 'it is' : 'they are'} not suggested.`)
     : '';
   $('#suggestion-count').textContent = String(list.length);
-  $('#organize-count').textContent = `${language === 'zh' ? `${list.length} ${t('results')}` : englishCount(list.length, 'suggestion')}${heldLine ? ` ${heldLine}` : ''}`;
+  const journey = importJourneyCopy(importJourneyFacts());
+  $('#organize-count').textContent = [`${language === 'zh' ? `${list.length} ${t('results')}` : englishCount(list.length, 'suggestion')}${heldLine ? ` ${heldLine}` : ''}`, journey].filter(Boolean).join(' ');
   const moves = $('#organize-list');
   moves.replaceChildren();
   renderSuggestionMoves(moves, list);
@@ -3679,6 +3730,8 @@ function renderDuplicates() {
   duplicateSelected = new Set([...duplicateSelected].filter(key => visibleKeys.has(key)));
   for (const key of [...duplicateKeep.keys()]) if (!visibleKeys.has(key)) duplicateKeep.delete(key);
   container.append(el('div','small', t('duplicateGroupCount', { shown: shownCount, total: language === 'zh' ? total : englishCount(total, 'group') })));
+  const journey = importJourneyCopy(importJourneyFacts());
+  if (journey) container.append(el('div', 'small import-journey', journey));
   const cross = el('div', 'small duplicate-inbox-cross', inboxNewDuplicateCopy(inboxNewDuplicateFacts()));
   cross.dataset.i18n = 'duplicateInboxCross';
   container.append(cross);
@@ -3907,7 +3960,7 @@ function renderInbox() {
   const scopeCount = language === 'zh' ? `「${scopeName}」里 ` : `in “${scopeName}” · `;
   const pauseCount = analysisPauseInboxNote();
   const acceptedCount = [acceptedSuggestionCopy(items), ignoredSuggestionCopy(items)].filter(Boolean).join(' ');
-  const importedCount = importInboxCopy(importInboxFacts());
+  const importedCount = [importInboxCopy(importInboxFacts()), importJourneyCopy(importJourneyFacts())].filter(Boolean).join(' ');
   const metaCount = inboxNoteTagCountCopy(items);
   const healthCount = inboxHealthMarkCopy(inboxHealthMarkFacts(items));
   if (count) count.textContent = [items.length

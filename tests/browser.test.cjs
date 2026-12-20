@@ -16277,3 +16277,123 @@ test('a long review list counts duplicate groups on this page apart from the one
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('an import lines up review, organize, and duplicate counts in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const added = Date.now() - 90000;
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'home-a', title: 'Home page', url: 'https://pair.example/home', parentId: 'shelf', index: 0, dateAdded: added },
+        { id: 'home-b', title: 'House page', url: 'https://pair.example/home', parentId: 'shelf', index: 1, dateAdded: added },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'home-c', title: 'Hall page', url: 'https://pair.example/home', parentId: 'drawer', index: 0, dateAdded: added },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, structuredClone(tree));
+    await context.addInitScript(() => { window.testData.newBookmarksSince = Date.now() - 60000; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.evaluate(() => window.emitBookmark('import-began'));
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children[0];
+      const drawer = window.testTree[0].children[0].children[1];
+      shelf.children.push(
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/home', parentId: 'shelf', index: 2, dateAdded: Date.now() },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 3, dateAdded: Date.now() },
+      );
+      drawer.children.push(
+        { id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 1, dateAdded: Date.now() },
+      );
+      window.emitBookmark('imported');
+    });
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('This import still has 3 bookmarks'));
+    const inbox = await page.locator('#inbox-count').textContent();
+    assert.match(inbox, /Review inbox marks 3 bookmarks New/);
+    assert.equal(inbox.includes('includes 2 bookmarks, 2 marked New'), true);
+    assert.match(inbox, /1 bookmark is in another folder/);
+    assert.match(inbox, /Organize lists 0 suggestions now, 0 from this import/);
+    assert.match(inbox, /Duplicate groups: 1\. 1 of them includes a new bookmark from this import, 1 in all/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Kept page/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Fresh page/);
+    assert.doesNotMatch(await page.locator('#inbox-list').innerText(), /Side page/);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('This import still has 3 bookmarks'));
+    const organize = await page.locator('#organize-count').innerText();
+    assert.match(organize, /0 suggestions/);
+    assert.match(organize, /Organize lists 0 suggestions now, 0 from this import/);
+    assert.match(organize, /Duplicate groups: 1/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    await page.locator('[data-view="duplicates"]').click();
+    const duplicates = await page.locator('.import-journey').innerText();
+    assert.match(duplicates, /This import still has 3 bookmarks/);
+    assert.match(duplicates, /Review inbox marks 3 bookmarks New/);
+    assert.match(duplicates, /Organize lists 0 suggestions now, 0 from this import/);
+    assert.match(duplicates, /Duplicate groups: 1\. 1 of them includes a new bookmark from this import, 1 in all/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /Kept page/);
+    assert.doesNotMatch(await page.locator('#duplicates-list').innerText(), /Side page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('.import-journey')?.textContent || '').includes('这次导入还在的有 3 条'));
+    const duplicatesZh = await page.locator('.import-journey').innerText();
+    assert.match(duplicatesZh, /待处理标成新书签的是 3 条/);
+    assert.match(duplicatesZh, /里有 2 条，其中 2 条标成新书签/);
+    assert.match(duplicatesZh, /另外 1 条在别的目录/);
+    assert.match(duplicatesZh, /整理建议现在 0 条，其中这次新增 0 条/);
+    assert.match(duplicatesZh, /重复组现在 1 组，其中 1 组含这次的新书签，一共 1 条/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForTimeout(500);
+    await page.waitForFunction(() => (document.querySelector('.import-journey')?.textContent || '').includes('里有 1 条，其中 1 条标成新书签'));
+    const drawerZh = await page.locator('.import-journey').innerText();
+    assert.match(drawerZh, /另外 2 条在别的目录/);
+    assert.match(drawerZh, /整理建议现在 2 条，其中这次新增 1 条/);
+    assert.match(drawerZh, /重复组现在 0 组，其中 0 组含这次的新书签，一共 0 条/);
+    assert.doesNotMatch(await page.locator('#duplicates-list').innerText(), /Kept page/);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('整理建议现在 2 条'));
+    const organizeDrawer = await page.locator('#organize-count').textContent();
+    assert.match(organizeDrawer, /2 条建议/);
+    assert.match(organizeDrawer, /另外 2 条在别的目录/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('整理建议现在 2 条'));
+    const inboxDrawer = await page.locator('#inbox-count').textContent();
+    assert.match(inboxDrawer, /重复组现在 0 组/);
+    assert.match(await page.locator('#inbox-list').innerText(), /Side page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('includes 1 bookmark, 1 marked New'));
+    const inboxEn = await page.locator('#inbox-count').textContent();
+    assert.match(inboxEn, /2 bookmarks are in another folder/);
+    assert.match(inboxEn, /Organize lists 2 suggestions now, 1 from this import/);
+    assert.match(inboxEn, /Duplicate groups: 0\. 0 of them include a new bookmark from this import, 0 in all/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
