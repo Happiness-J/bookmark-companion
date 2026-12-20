@@ -16505,3 +16505,86 @@ test('grant, refuse and revoke rewrite the same scope counts in both languages',
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('install guide skip and finish name the current page in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').waitFor();
+    const card = await page.locator('#onboarding').innerText();
+    assert.match(card, /Start by allowing bookmark access/);
+    assert.match(card, /Not now/);
+    assert.match(card, /does not come back on the next open/);
+    await page.locator('#decline-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This guide is on “Library”'));
+    const skipped = await page.locator('#toast').innerText();
+    assert.match(skipped, /You can continue on this page/);
+    assert.match(skipped, /Nothing has been imported/);
+    assert.match(skipped, /The welcome card stays/);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This guide is on “Settings & privacy”'));
+    assert.match(await page.locator('#toast').innerText(), /extension data can still be exported/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('现在停在「设置与隐私」'));
+    const skippedZh = await page.locator('#toast').innerText();
+    assert.match(skippedZh, /这一页可以继续/);
+    assert.match(skippedZh, /还没有导入/);
+    assert.match(skippedZh, /欢迎卡会留着/);
+    assert.match(skippedZh, /欢迎卡还在/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This guide is on “Settings & privacy”'));
+    await page.locator('[data-view="library"]').click();
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Both guide steps are done'));
+    const done = await page.locator('#toast').innerText();
+    assert.match(done, /This page is “Library”/);
+    assert.match(done, /The welcome card is put away/);
+    assert.match(done, /This scope, “All bookmarks”, includes 1 bookmark/);
+    assert.equal(await page.locator('#onboarding').isVisible(), false);
+    await page.locator('[data-view="activity"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This page is “Activity”'));
+    assert.match(await page.locator('#welcome-rules').innerText(), /Both guide steps are done/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /This page is “Activity”/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('现在停在「操作记录」'));
+    const doneZh = await page.locator('#toast').innerText();
+    assert.match(doneZh, /引导这两步已经走完/);
+    assert.match(doneZh, /欢迎卡收起/);
+    assert.match(doneZh, /当前范围「全部书签」里有 1 条/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /引导这两步已经走完/);
+    assert.match(await page.locator('#welcome-rules').innerText(), /现在停在「操作记录」/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

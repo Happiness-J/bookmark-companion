@@ -1017,3 +1017,14 @@ test('an empty or unreadable import keeps the count in both languages', () => {
   assert.match(app, /当前范围「\$\{scopeName\}」的计数也还是这些/);
   assert.match(app, /keeps that same count/);
 });
+
+test('the install guide names the current page in both languages', () => {
+  assert.match(app, /function guidePlaceCopy/);
+  assert.match(app, /function guideDoneCopy/);
+  assert.match(app, /现在停在「\$\{page\}」。欢迎卡还在/);
+  assert.match(app, /This guide is on “\$\{page\}”/);
+  assert.match(app, /引导这两步已经走完，欢迎卡收起/);
+  assert.match(app, /Both guide steps are done, and the welcome card is put away/);
+  assert.match(app, /guidePlaceCopy\(name\)/);
+  assert.match(app, /guideDoneCopy\(\)/);
+});

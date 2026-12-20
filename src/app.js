@@ -877,6 +877,7 @@ function showView(name) {
   const toastNode = $('#toast');
   if (toastNode && !toastNode.hidden && toastNode.dataset.toastKey === 'welcomeContinue') toastNode.textContent = deniedContinueCopy();
   if (toastNode && !toastNode.hidden && (toastNode.dataset.toastKey === 'accessBaseline' || toastNode.dataset.toastKey === 'accessBaselineKept')) toastNode.textContent = accessRestoreCopy(null, toastNode.dataset.toastKey === 'accessBaselineKept');
+  showWelcomeRules();
 }
 
 
@@ -2103,14 +2104,15 @@ function welcomeStepCopy() {
       ? `还在第 1 步：先允许访问书签。这次导入新增 ${addedPhrase}，现在一共 ${totalPhrase}，书签还列不出来。已保存的目录规则 ${rulePhrase}，和导入前一样。允许之后仍是这 ${rulePhrase}，新增计数也还是这 ${addedPhrase}。`
       : `Step 1 of 2: allow bookmark access first. This import added ${addedPhrase}, and the library now has ${totalPhrase}, but the bookmarks are not listed yet. Saved folder rules are still ${rulePhrase}, the same as before this import. After you allow access, the rule count is still ${rulePhrase} and the added count is still ${addedPhrase}.`;
   }
+  const place = guideDoneCopy();
   if (!facts) {
     return language === 'zh'
-      ? `第 2 步已经完成：欢迎卡收起。还没有导入，所以没有新增计数。已保存的目录规则仍是 ${rulePhrase}，和允许之前一样。`
-      : `Step 2 of 2 is done: the welcome card is put away. Nothing has been imported, so there is no added count. Saved folder rules are still ${rulePhrase}, the same count as before access was allowed.`;
+      ? `第 2 步已经完成：欢迎卡收起。还没有导入，所以没有新增计数。已保存的目录规则仍是 ${rulePhrase}，和允许之前一样。${place}`
+      : `Step 2 of 2 is done: the welcome card is put away. Nothing has been imported, so there is no added count. Saved folder rules are still ${rulePhrase}, the same count as before access was allowed. ${place}`;
   }
   return language === 'zh'
-    ? `第 2 步已经完成：欢迎卡收起。这次导入新增 ${addedPhrase}，现在一共 ${totalPhrase}，和允许之前写下的一样。已保存的目录规则仍是 ${rulePhrase}。`
-    : `Step 2 of 2 is done: the welcome card is put away. This import added ${addedPhrase}, and the library now has ${totalPhrase}, the same counts written before access was allowed. Saved folder rules are still ${rulePhrase}.`;
+    ? `第 2 步已经完成：欢迎卡收起。这次导入新增 ${addedPhrase}，现在一共 ${totalPhrase}，和允许之前写下的一样。已保存的目录规则仍是 ${rulePhrase}。${place}`
+    : `Step 2 of 2 is done: the welcome card is put away. This import added ${addedPhrase}, and the library now has ${totalPhrase}, the same counts written before access was allowed. Saved folder rules are still ${rulePhrase}. ${place}`;
 }
 function welcomeRuleCopy() {
   return welcomeStepCopy();
@@ -2156,8 +2158,8 @@ function showDeniedProtection() {
     const phrase = language === 'zh' ? `${count} 条` : englishCount(count, 'folder rule');
     line.hidden = false;
     line.textContent = language === 'zh'
-      ? `欢迎卡已经收起。目录可以选了。已保存的目录规则仍是 ${phrase}，和允许之前一样。`
-      : `The welcome card is put away. Folders can be chosen now. Saved folder rules are still ${phrase}, the same count as before access was allowed.`;
+      ? `欢迎卡已经收起。目录可以选了。已保存的目录规则仍是 ${phrase}，和允许之前一样。${guideDoneCopy('settings')}`
+      : `The welcome card is put away. Folders can be chosen now. Saved folder rules are still ${phrase}, the same count as before access was allowed. ${guideDoneCopy('settings')}`;
     return;
   }
   save.disabled = true;
@@ -3364,7 +3366,7 @@ function accessRestoreCopy(facts, again) {
   const ask = again
     ? (zh ? '又允许访问了。上次记下的起点还在，已经在这里的仍不算新添加。待处理和分析重新按那个起点数新书签。欢迎卡已经收起。切页面或切语言时按这个范围重写。没有移动或删除。' : 'Access is allowed again. The earlier start still stands, so bookmarks already here are not new. Review inbox and analysis count new bookmarks from that start again. The welcome card is put away. Changing page or language rewrites this scope. Nothing was moved or deleted.')
     : (zh ? '从这次允许开始记。已经在这里的不算新添加。欢迎卡已经收起。已经保存的目录规则条数还是刚才那一份。切页面或切语言时按这个范围重写。没有移动或删除。' : 'Access starts here. Bookmarks already here are not new. The welcome card is put away. Folder rules already saved are still the same count. Changing page or language rewrites this scope. Nothing was moved or deleted.');
-  return `${pages} ${ask}`;
+  return `${pages} ${ask} ${guideDoneCopy()}`;
 }
 function deniedContinueCopy(name = view) {
   const rules = welcomeRuleCount();
@@ -3407,7 +3409,32 @@ function deniedContinueCopy(name = view) {
   const ask = zh
     ? '还要看书签的话，再点欢迎卡上的同一个按钮。欢迎卡会留着。'
     : 'To read bookmarks, use the same button on the welcome card. The welcome card stays.';
-  return `${page} ${imported} ${ask}`;
+  return `${page} ${imported} ${ask} ${guidePlaceCopy(name)}`;
+}
+function guidePageName(name = view) {
+  const zh = language === 'zh';
+  const names = {
+    library: zh ? '书签库' : 'Library',
+    organize: zh ? '整理建议' : 'Organize',
+    duplicates: zh ? '重复书签' : 'Duplicates',
+    health: zh ? '链接检查' : 'Link check',
+    inbox: zh ? '待处理' : 'Review inbox',
+    activity: zh ? '操作记录' : 'Activity',
+    settings: zh ? '设置与隐私' : 'Settings & privacy',
+  };
+  return names[name] || names.library;
+}
+function guidePlaceCopy(name = view) {
+  const page = guidePageName(name);
+  return language === 'zh'
+    ? `现在停在「${page}」。欢迎卡还在，切页面或切语言时按这一页重写。`
+    : `This guide is on “${page}”. The welcome card stays. Changing page or language rewrites this page.`;
+}
+function guideDoneCopy(name = view) {
+  const page = guidePageName(name);
+  return language === 'zh'
+    ? `引导这两步已经走完，欢迎卡收起。现在停在「${page}」。切页面或切语言时按这一页重写。`
+    : `Both guide steps are done, and the welcome card is put away. This page is “${page}”. Changing page or language rewrites this page.`;
 }
 function deniedPageLine() {
   if (hasBookmarkPermission) return '';
