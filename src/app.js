@@ -387,10 +387,19 @@ function syncBookmarkDenial() {
   if (toastNode.dataset.toastKey === 'batchSkipShownDone' && args) {
     args = { ...args, count: language === 'zh' ? args.count : englishCount(args.count, 'suggestion'), left: language === 'zh' ? args.left : englishCount(args.left, 'bookmark') };
   }
+  if (toastNode.dataset.toastKey === 'batchSuggestionTags') {
+    const keptIds = batchMoveResult?.appliedIds || [];
+    const movedLine = batchMoveResult?.uncertain
+      ? t('batchMoveResult', { moved: batchMoveResult.applied, skipped: batchMoveResult.skipped, stopped: batchMoveResult.stopped })
+      : t('batchMoveDone', { moved: batchMoveResult?.applied || 0, skipped: batchMoveResult?.skipped || 0 });
+    toastNode.textContent = [movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(keptIds))].filter(Boolean).join(' ');
+    return;
+  }
   if (toastNode.dataset.toastKey === 'batchUndoDone' && args) {
     const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
     const lead = t('batchUndoDone', { moved: phrase(args.moved), done: phrase(args.done), left: phrase(args.left), protected: phrase(args.protected) });
-    toastNode.textContent = [lead, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts)].filter(Boolean).join(' ');
+    const undoKept = (batchMoveResult?.placements || []).map(item => item.bookmarkId);
+    toastNode.textContent = [lead, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'batchCancelLeft' && args && Number.isInteger(args.left)) {
@@ -3146,6 +3155,12 @@ function showBatchResult() {
   const suggestionLine = el('p', 'small batch-suggestion-recount', batchSuggestionCopy(batchMoveResult.suggestionFacts));
   suggestionLine.dataset.batchSuggestion = '1';
   node.append(suggestionLine);
+  const keptIds = batchMoveResult.undone
+    ? (batchMoveResult.placements || []).map(item => item.bookmarkId)
+    : (batchMoveResult.appliedIds || []);
+  const tagLine = el('p', 'small batch-tag-keep', batchTagKeepCopy(suggestionTagFacts(keptIds)));
+  tagLine.dataset.batchTagKeep = '1';
+  node.append(tagLine);
   const storedLeft = batchMoveResult.leftSelected;
   const leftover = Number.isInteger(storedLeft)
     ? storedLeft
@@ -4882,6 +4897,48 @@ function entryHasNote(entry) {
 function entryHasTags(entry) {
   return Array.isArray(entry?.tags) && entry.tags.some(tag => typeof tag === 'string' && tag.trim());
 }
+
+function suggestionTagFacts(ids) {
+  const list = [...new Set((ids || []).filter(id => typeof id === 'string' && id))];
+  let notes = 0;
+  let tags = 0;
+  for (const id of list) {
+    const entry = metadata[id];
+    if (entryHasNote(entry)) notes += 1;
+    if (entryHasTags(entry)) tags += 1;
+  }
+  return { moved: list.length, notes, tags, both: list.filter(id => entryHasNote(metadata[id]) && entryHasTags(metadata[id])).length };
+}
+function batchTagKeepCopy(facts) {
+  const counts = facts || { moved: 0, notes: 0, tags: 0, both: 0 };
+  const moved = Number(counts.moved) || 0;
+  const notes = Number(counts.notes) || 0;
+  const tags = Number(counts.tags) || 0;
+  const both = Number(counts.both) || 0;
+  if (!moved) return '';
+  const zh = language === 'zh';
+  const undone = batchMoveResult?.undone === true;
+  if (undone) {
+    if (!notes && !tags) return zh
+      ? `放回去的 ${moved} 条本来就没有笔记或标签。没有另存一份。`
+      : `${englishCount(moved, 'bookmark')} put back had no note or tags. Nothing was copied.`;
+    const bothLine = both
+      ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
+      : '';
+    return zh
+      ? `放回去的 ${moved} 条里，有笔记 ${notes} 条，有标签 ${tags} 条。${bothLine}笔记和标签还在原来的编号上，没有另存一份。`
+      : `Of the ${englishCount(moved, 'bookmark')} put back, ${englishCount(notes, 'bookmark')} ${notes === 1 ? 'has' : 'have'} a note and ${englishCount(tags, 'bookmark')} ${tags === 1 ? 'has' : 'have'} tags. ${bothLine}The note and tags stay on the same bookmark. Nothing was copied.`;
+  }
+  if (!notes && !tags) return zh
+    ? `接受的 ${moved} 条本来就没有笔记或标签。没有另存一份。`
+    : `The accepted ${englishCount(moved, 'bookmark')} had no note or tags. Nothing was copied.`;
+  const bothLine = both
+    ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
+    : '';
+  return zh
+    ? `接受的 ${moved} 条里，有笔记 ${notes} 条，有标签 ${tags} 条。${bothLine}笔记和标签还在原来的编号上，跟着这条去了新目录，没有另存一份。`
+    : `Of the accepted ${englishCount(moved, 'bookmark')}, ${englishCount(notes, 'bookmark')} ${notes === 1 ? 'has' : 'have'} a note and ${englishCount(tags, 'bookmark')} ${tags === 1 ? 'has' : 'have'} tags. ${bothLine}The note and tags stay on the same bookmark and went with it to the new folder. Nothing was copied.`;
+}
 function inboxItemsNow() {
   const looking = $('#scope-select')?.value || 'all';
   const inboxScope = looking === 'all' ? allBookmarks : scopedBookmarks;
@@ -5487,7 +5544,8 @@ async function undoBatchMoves(button) {
       batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements || []);
       batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements || []);
     }
-    const undoLine = done ? [t('batchUndoDone', { moved: phrase(undoCounts.moved), done: phrase(undoCounts.done), left: phrase(undoCounts.left), protected: phrase(undoCounts.protected) }), batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts)].filter(Boolean).join(' ') : t('batchUndoNone');
+    const undoKept = (batchMoveResult?.placements || []).map(item => item.bookmarkId);
+    const undoLine = done ? [t('batchUndoDone', { moved: phrase(undoCounts.moved), done: phrase(undoCounts.done), left: phrase(undoCounts.left), protected: phrase(undoCounts.protected) }), batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ') : t('batchUndoNone');
     toast(undoLine, done ? { key: 'batchUndoDone', args: undoCounts } : undefined);
     if (view === 'organize') showBatchResult();
   } finally { operationActive = false; }
@@ -5618,7 +5676,8 @@ async function applySelectedSuggestions() {
     const movedLine = result.uncertain
       ? t('batchMoveResult', { moved: result.applied, skipped: result.skipped, stopped: stoppedCount })
       : t('batchMoveDone', { moved: result.applied, skipped: result.skipped });
-    toast([movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts)].filter(Boolean).join(' '));
+    const keptIds = (batchMoveResult?.appliedIds || []);
+    toast([movedLine, batchDuplicateMoveCopy(batchMoveResult?.duplicateFacts), batchSuggestionCopy(batchMoveResult?.suggestionFacts), batchTagKeepCopy(suggestionTagFacts(keptIds))].filter(Boolean).join(' '), { key: 'batchSuggestionTags' });
     showBatchResult();
     await noteIndexAfterChange('move', result.applied, '#organize-result');
     });

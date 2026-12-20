@@ -15832,3 +15832,129 @@ test('an empty library names the same next step on every page, in both languages
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('accepted analysis suggestions keep the note and tags, in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'noted', title: 'Noted page', url: 'https://pair.example/noted', parentId: 'shelf', index: 0 },
+        { id: 'tagged', title: 'Tagged page', url: 'https://pair.example/tagged', parentId: 'shelf', index: 1 },
+        { id: 'plain', title: 'Plain page', url: 'https://pair.example/plain', parentId: 'shelf', index: 2 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 3 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'anchor', title: 'Anchor page', url: 'https://pair.example/anchor', parentId: 'drawer', index: 0 },
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        noted: { note: 'Keep this note', tags: ['guide', 'local'], suggestedFolderId: 'drawer' },
+        tagged: { tags: ['guide'], suggestedFolderId: 'drawer' },
+        plain: { suggestedFolderId: 'drawer' },
+        held: { note: 'Stay note', tags: ['held'], suggestedFolderId: 'drawer' },
+        aside: { note: 'Other note', tags: ['aside'] },
+      };
+      window.testData.protectionRules = { held: { protect: true } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('3 suggestion'));
+    const before = await page.locator('#organize-count').textContent();
+    assert.match(before, /3 suggestions/);
+    for (const title of ['Noted page', 'Tagged page', 'Plain page']) {
+      await page.locator('#organize-list .bookmark-row', { hasText: title }).locator('input[type="checkbox"]').check();
+    }
+    assert.equal(await page.locator('#organize-list').getByText('Held page').count(), 0);
+    await page.locator('#apply-suggestions').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('The note and tags stay on the same bookmark'));
+    const result = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
+    assert.match(result, /Moved 3/);
+    assert.match(result, /Recounted for this scope: 0 folder suggestions now/);
+    assert.match(result, /this scope has 3 fewer suggestions/);
+    assert.match(result, /Of the accepted 3 bookmarks, 1 bookmark has a note and 2 bookmarks have tags/);
+    assert.match(result, /1 bookmark has both a note and tags/);
+    assert.match(result, /went with it to the new folder/);
+    assert.match(result, /Nothing was copied/);
+    assert.doesNotMatch(result, /Keep this note|guide|local|Stay note/);
+    const toast = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
+    assert.match(toast, /Of the accepted 3 bookmarks/);
+    const stored = await page.evaluate(() => ({
+      noted: window.testData.metadata.noted,
+      tagged: window.testData.metadata.tagged,
+      plain: window.testData.metadata.plain,
+      held: window.testData.metadata.held,
+      parents: {
+        noted: window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'noted'),
+        tagged: window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'tagged'),
+        plain: window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'plain'),
+        held: window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'held'),
+      },
+    }));
+    assert.equal(stored.noted.note, 'Keep this note');
+    assert.deepEqual(stored.noted.tags, ['guide', 'local']);
+    assert.deepEqual(stored.tagged.tags, ['guide']);
+    assert.equal(stored.plain.note, undefined);
+    assert.equal(stored.held.note, 'Stay note');
+    assert.equal(stored.parents.noted, true);
+    assert.equal(stored.parents.tagged, true);
+    assert.equal(stored.parents.plain, true);
+    assert.equal(stored.parents.held, true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const chinese = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
+    assert.match(chinese, /已移动 3 条/);
+    assert.match(chinese, /目录建议现在 0 条/);
+    assert.match(chinese, /少了 3 条建议/);
+    assert.match(chinese, /接受的 3 条里，有笔记 1 条，有标签 2 条/);
+    assert.match(chinese, /其中 1 条笔记和标签都有/);
+    assert.match(chinese, /还在原来的编号上/);
+    assert.match(chinese, /没有另存一份/);
+    assert.doesNotMatch(chinese, /Keep this note|guide/);
+    const chineseToast = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
+    assert.match(chineseToast, /有笔记 1 条，有标签 2 条/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await page.locator('#organize-result').innerText(), /The note and tags stay on the same bookmark/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('accepted 3 bookmarks'));
+    const drawerResult = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
+    assert.match(drawerResult, /Of the accepted 3 bookmarks, 1 bookmark has a note and 2 bookmarks have tags/);
+    assert.match(drawerResult, /went with it to the new folder/);
+    assert.doesNotMatch(drawerResult, /Keep this note|guide|local/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
