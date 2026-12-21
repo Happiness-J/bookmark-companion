@@ -207,6 +207,14 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.match(await page.locator('#toast').textContent(), /You can continue on this page/);
     assert.match(await page.locator('#toast').textContent(), /same button on the welcome card/);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
+    // The refusal stays until the next action, so switching language still rewrites it.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 4200)));
+    assert.equal(await page.locator('#toast').isVisible(), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这一页可以继续'));
+    assert.match(await page.locator('#toast').textContent(), /同一个按钮/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
     assert.equal(await page.locator('#grant-bookmarks').isVisible(), true);
     assert.match(await page.locator('#library-list').textContent(), /cannot read titles/);
     await page.evaluate(() => { window.permissionDecision = false; });

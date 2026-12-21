@@ -374,7 +374,10 @@ function toast(message, options = {}) {
   clearTimeout(toastTimer);
   const stamp = toastShownAt;
   node.dataset.toastStamp = String(stamp);
-  if (!node.dataset.storageFailure) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) node.hidden = true; }, 4000);
+  // A permission choice stays up so a later language switch can rewrite it.
+  // The next toast replaces it. Other notices still leave after a few seconds.
+  const hold = options.key === 'welcomeContinue' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept';
+  if (!node.dataset.storageFailure && !hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) node.hidden = true; }, 4000);
   return node;
 }
 function syncBookmarkDenial() {
