@@ -3316,14 +3316,29 @@ function booksInScope(folderId, placements) {
   const folderIds = scopeIdsFor(folderId);
   return folderIds ? books.filter(item => folderIds.has(item.parentId)) : books;
 }
-function duplicatePeers(books, id) {
-  const groups = findDuplicateGroups(books);
-  return [...groups.exact, ...groups.possible]
-    .filter(group => group.some(item => item.id === id))
-    .flatMap(group => group.map(item => item.id))
-    .filter(peer => peer !== id)
-    .sort()
-    .join('|');
+function duplicatePeerIndex(books) {
+  const found = findDuplicateGroups(books);
+  const groups = [...found.exact, ...found.possible];
+  const membership = new Map();
+  groups.forEach((group, index) => {
+    for (const item of group) {
+      const indexes = membership.get(item.id);
+      if (indexes) indexes.push(index);
+      else membership.set(item.id, [index]);
+    }
+  });
+  const peers = new Map();
+  for (const [id, indexes] of membership) {
+    peers.set(id, indexes
+      .flatMap(index => groups[index].map(item => item.id))
+      .filter(peer => peer !== id)
+      .sort()
+      .join('|'));
+  }
+  return peers;
+}
+function duplicatePeers(books, id, index = duplicatePeerIndex(books)) {
+  return index.get(id) || '';
 }
 function scopeHolds(folderId, parentId) {
   const folderIds = scopeIdsFor(folderId);
@@ -3340,14 +3355,16 @@ function batchDuplicateFacts(moves) {
   };
   const beforeBooks = booksInScope(looking, applied.map(move => ({ id: move.bookmarkId, parentId: previousParent(move) })));
   const afterBooks = booksInScope(looking);
+  const beforePeers = duplicatePeerIndex(beforeBooks);
+  const afterPeers = duplicatePeerIndex(afterBooks);
   let entered = 0;
   let left = 0;
   let split = 0;
   for (const move of applied) {
     const wasHere = scopeHolds(looking, previousParent(move));
     const nowHere = scopeHolds(looking, currentParent(move));
-    const oldPeers = duplicatePeers(beforeBooks, move.bookmarkId);
-    const newPeers = duplicatePeers(afterBooks, move.bookmarkId);
+    const oldPeers = duplicatePeers(beforeBooks, move.bookmarkId, beforePeers);
+    const newPeers = duplicatePeers(afterBooks, move.bookmarkId, afterPeers);
     if (wasHere === nowHere) {
       if (!oldPeers && newPeers) entered += 1;
       else if (oldPeers && !newPeers) left += 1;
