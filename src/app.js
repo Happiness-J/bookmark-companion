@@ -3239,9 +3239,10 @@ function showBatchResult() {
   const sameKind = item => readableCheck(checks[item.id]) && (checks[item.id].kind || checks[item.id].status || '') === item.kind;
   const followed = (batchMoveResult.followed || []).filter(sameKind);
   const stayed = (batchMoveResult.stayed || []).filter(sameKind);
+  const peerIndex = followed.length ? null : duplicatePeerIndex(allBookmarks);
   const movedWithResult = followed.length
     ? followed
-    : (batchMoveResult.appliedIds || []).filter(id => readableCheck(checks[id]) || duplicatePeer(id)).map(id => ({ id }));
+    : (batchMoveResult.appliedIds || []).filter(id => readableCheck(checks[id]) || duplicatePeer(id, peerIndex)).map(id => ({ id }));
   if (movedWithResult.length) node.append(el('p','small pending-after-move', t('pendingAfterMove', { count: movedWithResult.length })));
   if (stayed.length) node.append(el('p','small link-result-unchanged', t('linkResultUnchanged')));
   const duplicateLine = el('p', 'small batch-duplicate-move', batchDuplicateMoveCopy(batchMoveResult.duplicateFacts));
@@ -3285,11 +3286,8 @@ function showBatchResult() {
 function readableCheck(check) {
   return Boolean(check) && typeof check === 'object' && typeof (check.kind || check.status) === 'string';
 }
-function duplicatePeer(id) {
-  const bookmark = allBookmarks.find(item => item.id === id);
-  if (!bookmark) return false;
-  const groups = findDuplicateGroups(allBookmarks);
-  return [...groups.exact, ...groups.possible].some(group => group.some(item => item.id === id) && group.length > 1);
+function duplicatePeer(id, index = duplicatePeerIndex(allBookmarks)) {
+  return Boolean(index.get(id));
 }
 function duplicateGroupCountFor(bookmarks) {
   const groups = findDuplicateGroups(bookmarks);
