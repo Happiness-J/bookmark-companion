@@ -14716,7 +14716,12 @@ test('undoing accepted suggestions recounts the folder suggestions in both langu
     const drawer = await page.locator('#organize-result .batch-suggestion-recount').innerText();
     assert.match(drawer, /This scope “Drawer” has 0 folder suggestions now/);
     assert.match(drawer, /0 skipped folder suggestions in all/);
+    assert.match(drawer, /This scope now has 5 bookmarks/);
+    assert.match(drawer, /0 bookmarks put back are in this scope/);
+    assert.match(drawer, /another folder/);
+    assert.doesNotMatch(drawer, /This scope now has 6/);
     assert.match(await page.locator('#toast').innerText(), /This scope “Drawer” has 0 folder suggestions now/);
+    assert.match(await page.locator('#toast').innerText(), /This scope now has 5 bookmarks/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {

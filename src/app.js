@@ -3434,8 +3434,9 @@ function suggestionJourneyCopy() {
   const movedBefore = Number(batchMoveResult?.applied) || acted;
   const leftBehind = Number(batchMoveResult?.undoLeft) || 0;
   const protectedKept = batchProtectedSkipped();
+  const looking = $('#scope-select')?.value || 'all';
   const hereNow = scopedBookmarks.length;
-  const seenHere = scopedBookmarks.filter(item => (batchMoveResult?.placements || []).some(row => row.bookmarkId === item.id)).length;
+  const seenHere = scopedBookmarks.filter(item => (batchMoveResult?.placements || []).some(row => row.bookmarkId === item.id && scopeHolds(looking, item.parentId))).length;
   const backHere = Math.min(acted, seenHere);
   const elsewhere = Math.max(0, acted - backHere);
   const lead = kind === 'accepted'
