@@ -1171,6 +1171,8 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   const baseline = reportImport ? bookmarkImportBaseline() : null;
   const beforeBookmarks = baseline ? baseline.bookmarks : null;
   const beforeFolders = baseline ? baseline.folders : null;
+  const importBeganAt = reportImport ? importBeganAtStamp : 0;
+  if (reportImport) importBeganAtStamp = 0;
   const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] });
   hasBookmarkPermission = allowed;
   $('#onboarding').hidden = allowed;
@@ -1219,12 +1221,20 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
       try { tree = await chrome.bookmarks.getTree(); } catch { tree = []; }
       const flat = flattenBookmarks(tree);
       const seen = importNotice?.addedIds || [];
-      const previous = flat.bookmarks.filter(item => !seen.includes(item.id) && item.dateAdded && Date.now() - item.dateAdded > 60000);
-      const previousFolders = flat.folders.filter(item => !(importNotice?.addedFolderIds || []).includes(item.id));
-      if (!previous.length && flat.bookmarks.length) {
+      const started = importBeganAt || Date.now();
+      const recent = item => {
+        if (seen.includes(item.id)) return false;
+        const added = Number(item.dateAdded) || 0;
+        if (!added) return false;
+        if (added >= started - 1000) return false;
+        return Date.now() - added > 60000;
+      };
+      const previous = flat.bookmarks.filter(recent);
+      const previousFolders = flat.folders.filter(item => !(importNotice?.addedFolderIds || []).includes(item.id) && recent(item));
+      if (!previous.length && flat.bookmarks.length && !importBeganAt) {
         reportBookmarkImport([], [], flat.bookmarks, flat.folders);
       } else {
-        reportBookmarkImport(previous, previousFolders.length ? previousFolders : flat.folders, flat.bookmarks, flat.folders);
+        reportBookmarkImport(previous, previousFolders, flat.bookmarks, flat.folders);
       }
     } else if (reportImport) {
       let tree = [];
@@ -8619,6 +8629,7 @@ function subscribeBookmarkChanges() {
   }
 }
 function onBookmarkImportBegan() {
+  importBeganAtStamp = Date.now();
   importSnapshot = {
     bookmarks: (allBookmarks || []).map(item => ({ id: item.id, url: item.url })),
     folders: (allFolders || []).map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' })),
@@ -8637,6 +8648,7 @@ function onBookmarkImportEnded() {
   refresh({ reportImport: true }).catch(()=>toast(t('permissionMissing')));
 }
 let bookmarkImportRefresh = false;
+let importBeganAtStamp = 0;
 let importSnapshot = null;
 let importReportStamp = 0;
 let importSourceText = '';

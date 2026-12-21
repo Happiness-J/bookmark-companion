@@ -16639,6 +16639,85 @@ test('grant, refuse and revoke rewrite the same scope counts in both languages',
   }
 });
 
+test('an import before access still counts after the welcome card is put away', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [
+      { id: '1', title: 'Bookmarks bar', parentId: '0', children: [] },
+      { id: '2', title: 'Other bookmarks', parentId: '0', children: [] },
+    ] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    await page.evaluate(() => window.emitBookmark('import-began'));
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children.push({ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://example.com/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() },
+        { id: 'aside', title: 'Aside page', url: 'https://example.com/aside', parentId: 'shelf', index: 1, dateAdded: Date.now() },
+      ] });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('added 2 bookmarks'));
+    const before = await page.locator('#welcome-rules').innerText();
+    assert.match(before, /Step 1 of 2/);
+    assert.match(before, /the library now has 2 bookmarks/);
+    assert.match(await page.locator('#import-notice').innerText(), /2 added/);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
+    await page.locator('#import-notice').waitFor();
+    const done = await page.locator('#welcome-rules').innerText();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(done, /Step 2 of 2 is done/);
+    assert.match(done, /added 2 bookmarks/);
+    assert.match(done, /the library now has 2 bookmarks/);
+    assert.match(notice, /2 added/);
+    assert.match(notice, /The library now has 2 bookmarks/);
+    assert.match(notice, /dates are before this access/);
+    assert.doesNotMatch(notice, /Nothing has been imported/);
+    assert.match(await page.locator('#library-list').innerText(), /Kept page/);
+    assert.match(await page.locator('#library-list').innerText(), /Aside page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#welcome-rules')?.textContent || '').includes('新增 2 条'));
+    const zh = await page.locator('#welcome-rules').innerText();
+    const zhNotice = await page.locator('#import-notice').innerText();
+    assert.match(zh, /第 2 步已经完成/);
+    assert.match(zh, /现在一共 2 条/);
+    assert.match(zhNotice, /新增 2 条/);
+    assert.match(zhNotice, /现在一共 2 条/);
+    assert.match(zhNotice, /早于这次允许访问/);
+    assert.doesNotMatch(zhNotice, /还没有导入/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.length), 2);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('install guide skip and finish name the current page in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
