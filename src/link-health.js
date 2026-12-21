@@ -29,7 +29,8 @@ function previousHistory(history) {
     .slice(-MAX_CHECKS).map(item => ({
       status: item.status,
       checkedAt: item.checkedAt,
-      ...(Number.isInteger(item.httpStatus) && item.httpStatus >= 100 && item.httpStatus <= 599 ? { httpStatus: item.httpStatus } : {})
+      ...(Number.isInteger(item.httpStatus) && item.httpStatus >= 100 && item.httpStatus <= 599 ? { httpStatus: item.httpStatus } : {}),
+      ...(item.status === 'unreachable' && ['timeout', 'certificate', 'protocol', 'network'].includes(item.reason) ? { reason: item.reason } : {})
     }));
   const lastSuccessAt = typeof previous.lastSuccessAt === 'number' && Number.isFinite(previous.lastSuccessAt) && previous.lastSuccessAt >= 0
     ? previous.lastSuccessAt : validChecks.filter(item => item.status === 'online').at(-1)?.checkedAt ?? null;
@@ -63,12 +64,17 @@ function classify(response) {
   return { status, httpStatus: code };
 }
 
+function keptReason(observation) {
+  return observation?.status === 'unreachable' && ['timeout', 'certificate', 'protocol', 'network'].includes(observation.reason)
+    ? observation.reason : '';
+}
 function record(history, observation) {
   const checkedAt = Date.now();
-  const checked = [...history.checked, { ...observation, checkedAt }].slice(-MAX_CHECKS);
+  const reason = keptReason(observation);
+  const entry = { ...observation, checkedAt, ...(reason ? { reason } : {}) };
+  const checked = [...history.checked, entry].slice(-MAX_CHECKS);
   return {
-    ...observation,
-    checkedAt,
+    ...entry,
     lastSuccessAt: observation.status === 'online' ? checkedAt : history.lastSuccessAt,
     // Only these observed failures increment the streak; other HTTP outcomes
     // break it. A cancelled or skipped check never alters the history.
@@ -113,11 +119,14 @@ export async function checkLink(bookmark, { signal, history } = {}) {
   const interrupted = new Promise(resolve => { interrupt = resolve; });
   const abort = () => { controller.abort(); interrupt(); };
   signal?.addEventListener('abort', abort, { once: true });
-  const timer = setTimeout(() => {
+  const timeOut = () => {
     timedOut = true;
     controller.abort();
     interrupt();
-  }, TIMEOUT_MS);
+  };
+  const timer = setTimeout(timeOut, TIMEOUT_MS);
+  const holdTimeout = globalThis.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ || globalThis.window?.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__;
+  if (typeof holdTimeout === 'function') holdTimeout(timeOut);
   try {
     const request = fetch(url, {
       method: 'HEAD', credentials: 'omit', redirect: 'manual', cache: 'no-store',

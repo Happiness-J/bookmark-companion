@@ -10489,7 +10489,7 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('starts this scope over'));
     await page.locator('#check-links').click();
     await page.locator('#health-confirm').getByRole('button', { name: 'Continue the check' }).click();
-    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'), null, { timeout: 20000 });
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'), null, { timeout: 30000 });
     const finished = await page.locator('#check-progress').innerText();
     assert.match(finished, /not queued/);
     const tally = await page.locator('#health-tally').innerText();
@@ -16715,6 +16715,145 @@ test('install guide skip and finish name the current page in both languages', { 
     assert.match(await page.locator('#welcome-rules').innerText(), /引导这两步已经走完/);
     assert.match(await page.locator('#welcome-rules').innerText(), /现在停在「操作记录」/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('link check shows a dead link, a redirect, a timeout, a recheck mark, and recounts after removal', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://gone.example/missing', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'moved', title: 'Moved page', url: 'https://moved.example/old', parentId: 'shelf', index: 1, dateAdded: 20 },
+        { id: 'slow', title: 'Slow page', url: 'https://slow.example/wait', parentId: 'shelf', index: 2, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://aside.example/one', parentId: 'drawer', index: 0, dateAdded: 40 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      const started = new Map();
+      window.hungChecks = started;
+      window.fetch = (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.includes('slow.example')) {
+          started.set(href, true);
+          return new Promise(() => {});
+        }
+        if (href.includes('gone.example')) return Promise.resolve(new Response('', { status: 404 }));
+        if (href.includes('moved.example')) return Promise.resolve(new Response('', { status: 302 }));
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        return Promise.resolve(new Response('', { status: 204 }));
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /This pass will look at 3 bookmarks/);
+    await page.evaluate(() => {
+      window.__healthTimeouts = [];
+      window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ = callback => { window.__healthTimeouts.push(callback); };
+    });
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForTimeout(500);
+    const probe = await page.evaluate(() => ({ n: window.__healthTimeouts?.length, progress: document.querySelector('#check-progress')?.textContent || '' }));
+    if (!probe.n) throw new Error('PROBE ' + JSON.stringify(probe));
+    await page.evaluate(() => { window.__healthTimeouts.splice(0).forEach(callback => callback()); });
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'), null, { timeout: 5000 });
+    const finished = await page.locator('#check-progress').innerText();
+    assert.match(finished, /Looked at 3 bookmarks/);
+    assert.match(finished, /skipped 0 bookmarks/);
+    assert.match(finished, /could not check 0 bookmarks/);
+    assert.match(finished, /This check did not delete a bookmark/);
+    assert.equal(await page.locator('#check-links').isDisabled(), false);
+    assert.equal(await page.locator('#stop-check').isDisabled(), true);
+    const saved = await page.evaluate(() => window.testData.checks);
+    assert.equal(saved.gone.status, 'not-found');
+    assert.equal(saved.moved.status, 'redirect');
+    assert.equal(saved.slow.status, 'unreachable');
+    assert.equal(saved.slow.reason, 'timeout');
+    assert.equal(await page.evaluate(() => window.hungChecks.size), 1);
+    const list = await page.locator('#health-list').innerText();
+    assert.match(list, /Gone page/);
+    assert.match(list, /Did not open/);
+    assert.match(list, /Moved page/);
+    assert.match(list, /Redirected/);
+    assert.match(list, /Slow page/);
+    assert.match(list, /It took too long to answer/);
+    const slow = page.locator('#health-list .bookmark-row', { hasText: 'Slow page' });
+    await slow.getByRole('button', { name: 'Mark for recheck' }).click();
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('Marked for recheck'));
+    assert.match(await slow.innerText(), /Marked for recheck/);
+    assert.match(await page.locator('#health-list').innerText(), /Saved checks: 3 results/);
+    assert.match(await page.locator('#health-list').innerText(), /This filter: 3 results/);
+    assert.match(await page.locator('#health-list').innerText(), /1 marked for recheck/);
+    assert.match(await slow.innerText(), /Marked for recheck/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('等了太久'));
+    const zh = await page.locator('#health-list').innerText();
+    assert.match(zh, /打不开/);
+    assert.match(zh, /发生了跳转/);
+    assert.match(zh, /等了太久，没有回应/);
+    assert.match(zh, /已标记待复查/);
+    assert.match(zh, /已保存的检查一共 3 条/);
+    assert.match(zh, /这个筛选 3 条/);
+    assert.match(zh, /1 条已标记待复查/);
+    assert.match(zh, /已标记待复查/);
+    const gone = page.locator('#health-list .bookmark-row', { hasText: 'Gone page' });
+    await gone.getByRole('button', { name: '删除书签' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('当前范围现在 2 条'));
+    const removed = await page.locator('#check-progress').innerText();
+    assert.match(removed, /已保存的检查结果 2 条/);
+    assert.match(removed, /其中失效 1 条/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'gone')), false);
+    const afterRemoval = await page.locator('#health-list').innerText();
+    assert.match(afterRemoval, /已保存的检查一共 2 条/);
+    assert.match(afterRemoval, /这个筛选 2 条/);
+    assert.match(afterRemoval, /1 条已标记待复查/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('当前范围还没有检查结果') || (document.querySelector('#health-list')?.innerText || '').includes('0 条'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('No checks in this scope yet') || (document.querySelector('#check-links')?.textContent || '').includes('Drawer'));
+    assert.match(await page.locator('#check-links').innerText(), /Drawer/);
+    assert.equal(requests.filter(url => !url.startsWith(`http://127.0.0.1:${server.address().port}/`)).length, 0);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

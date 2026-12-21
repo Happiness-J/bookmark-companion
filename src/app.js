@@ -850,6 +850,12 @@ function rewriteHealthHold(text) {
       ? '这条已经删掉或移走了，这里没有再删。其余结果留着。没有再打开别的地址。'
       : 'This one was deleted or moved, so nothing was removed from here. The other results stay. No other address was opened.';
   }
+  if (/^检查结束|^检查已停下|^Check finished|^Check stopped/.test(text)) {
+    const node = $('#check-progress');
+    let detail = null;
+    try { detail = JSON.parse(node?.dataset.healthProgress || 'null'); } catch { detail = null; }
+    if (detail) return healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+  }
   return text;
 }
 function showView(name) {
@@ -991,6 +997,10 @@ async function updateScope({reset = true} = {}) {
   const progress = $('#check-progress');
   if (progress && controller) {
     rewriteRunningHealth();
+  } else if (progress && !healthRetryActive && progress.dataset.healthHold === '1' && progress.dataset.healthScope && progress.dataset.healthScope !== id) {
+    delete progress.dataset.healthHold;
+    delete progress.dataset.healthScope;
+    progress.textContent = '';
   } else if (progress && !healthRetryActive && progress.dataset.healthHold !== '1') progress.textContent = '';
   if (!analysisController) {
     const progress = $('#analysis-progress');
@@ -7106,6 +7116,12 @@ async function checkLinks() {
   });
   await Promise.all(workers);
   const stopped = run.signal.aborted;
+  const progressHold = $('#check-progress');
+  const finishScope = $('#scope-select')?.value || 'all';
+  if (progressHold) {
+    progressHold.dataset.healthHold = '1';
+    progressHold.dataset.healthScope = finishScope;
+  }
   const storedNow = await chrome.storage.local.get({ checks: {} });
   const storedChecks = storedNow.checks && typeof storedNow.checks === 'object' ? storedNow.checks : {};
   for (const bookmark of items) {
@@ -7120,7 +7136,13 @@ async function checkLinks() {
   } else checks = storedChecks;
   await chrome.storage.local.set({ checks });
   if (controller === run) controller = null;
-  $('#check-links').disabled = false; $('#stop-check').disabled = true; paintProgress(stopped); runningHealth = null; renderHealth();
+  $('#check-links').disabled = false; $('#stop-check').disabled = true; paintProgress(stopped); runningHealth = null;
+  const finishLine = $('#check-progress');
+  if (finishLine) {
+    finishLine.dataset.healthHold = '1';
+    finishLine.dataset.healthScope = finishScope;
+  }
+  renderHealth();
   if (bookmarkImportRefresh) scheduleBookmarkRefresh(false);
 }
 async function retryHealthCheck(bookmark, button) {
