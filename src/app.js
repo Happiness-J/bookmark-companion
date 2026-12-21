@@ -6943,8 +6943,9 @@ function healthInboxFacts() {
     ancestorsOf: ancestorIdsOf,
   });
   const fresh = items.filter(item => newBookmarkSet.has(item.id));
-  const inCheck = scopedBookmarks.filter(item => newBookmarkSet.has(item.id) && !hasRule(item, 'noCheck'));
-  const older = scopedBookmarks.filter(item => !newBookmarkSet.has(item.id) && !hasRule(item, 'noCheck') && !(readableHealthCheck(checks[item.id]) && checks[item.id].status !== 'not-checked'));
+  const needsCheck = item => !hasRule(item, 'noCheck') && !(readableHealthCheck(checks[item.id]) && checks[item.id].status !== 'not-checked');
+  const inCheck = scopedBookmarks.filter(item => newBookmarkSet.has(item.id) && needsCheck(item));
+  const older = scopedBookmarks.filter(item => !newBookmarkSet.has(item.id) && needsCheck(item));
   return { fresh: fresh.length, inCheck: inCheck.length, older: older.length };
 }
 function healthPlannedCount() {
@@ -6972,8 +6973,8 @@ function healthConfirmCopy() {
     : '';
   const inbox = healthInboxFacts();
   const inboxNote = language === 'zh'
-    ? `待处理里的新书签有 ${inbox.fresh} 条。这次范围里会打开的新书签有 ${inbox.inCheck} 条。同一范围里更早、还没有结果的书签有 ${inbox.older} 条，这次也会打开。授权后新添加只筛书签库，不缩小这次检查。`
-    : `Review inbox has ${englishCount(inbox.fresh, 'new bookmark')}. This scope opens ${englishCount(inbox.inCheck, 'new bookmark')}. ${englishCount(inbox.older, 'older bookmark')} in the same scope ${inbox.older === 1 ? 'has' : 'have'} no result yet and ${inbox.older === 1 ? 'is' : 'are'} opened too. Added since access filters the library only. It does not narrow this check.`;
+    ? `待处理里的新书签有 ${inbox.fresh} 条。这次范围里会打开、还没有结果的新书签有 ${inbox.inCheck} 条。同一范围里更早、还没有结果的书签有 ${inbox.older} 条，这次也会打开。授权后新添加只筛书签库，不缩小这次检查。`
+    : `Review inbox has ${englishCount(inbox.fresh, 'new bookmark')}. This scope opens ${englishCount(inbox.inCheck, 'new bookmark')} that ${inbox.inCheck === 1 ? 'has' : 'have'} no result yet. ${englishCount(inbox.older, 'older bookmark')} in the same scope ${inbox.older === 1 ? 'has' : 'have'} no result yet and ${inbox.older === 1 ? 'is' : 'are'} opened too. Added since access filters the library only. It does not narrow this check.`;
   const searchQuery = $('#search-input')?.value.trim() || '';
   const searchHits = searchQuery ? libraryListedPool().length : 0;
   const searchNote = searchQuery

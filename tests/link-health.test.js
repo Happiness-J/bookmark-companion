@@ -495,6 +495,8 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.doesNotMatch(moving, /Checking 3 \/ 12/);
   assert.match(healthResumeLine(7, 'zh'), /不会接着上次没查完的请求/);
   assert.match(healthResumeLine(7, 'en'), /does not continue the requests/);
+  assert.match(healthResumeLine(1, 'en'), /1 bookmark was not checked this time/);
+  assert.doesNotMatch(healthResumeLine(1, 'en'), /1 were not checked/);
   assert.equal(healthResumeLine(0, 'en'), '');
   assert.equal(HEALTH_CHECK_CONCURRENCY, 4);
 });

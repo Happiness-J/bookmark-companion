@@ -191,7 +191,10 @@ export function healthResumeLine(notChecked, language = 'en') {
   if (language === 'zh') {
     return `上次检查停在这里。还有 ${waiting} 条这次没查到，已经查完的留着。再点一次会重新检查这个范围，不会接着上次没查完的请求。这次检查没有删除书签。`;
   }
-  return `The last check stopped here. ${waiting} were not checked this time. Finished results stay. Checking again starts this scope over. It does not continue the requests that were still open. This check did not delete a bookmark.`;
+  const waitingLine = waiting === 1
+    ? '1 bookmark was not checked this time.'
+    : `${waiting} were not checked this time.`;
+  return `The last check stopped here. ${waitingLine} Finished results stay. Checking again starts this scope over. It does not continue the requests that were still open. This check did not delete a bookmark.`;
 }
 
 export const HEALTH_CHECK_LIMIT = 500;
