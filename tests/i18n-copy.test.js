@@ -688,11 +688,11 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /不含留下哪一条/ : /not which duplicate you chose to keep/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /导出后重复组不变/ : /does not change duplicate groups/);
-    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /两种文件都没有语言、排序和搜索引擎/ : /Neither file has language, sort or search engines/);
-    assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /也不会改语言、排序和搜索引擎/ : /does not change language, sort or search engines/);
-    assert.match(shown(language, 'metaExport'), language === 'zh' ? /再导入 HTML 书签也不会改语言、排序和搜索引擎/ : /importing an HTML bookmark file does not change language, sort or search engines/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /两种文件都没有语言、排序、抓取网页正文和搜索引擎/ : /Neither file has language, sort, fetch page content or search engines/);
+    assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /也不会改语言、排序、抓取网页正文和搜索引擎/ : /does not change language, sort, fetch page content or search engines/);
+    assert.match(shown(language, 'metaExport'), language === 'zh' ? /再导入 HTML 书签也不会改语言、排序、抓取网页正文和搜索引擎/ : /importing an HTML bookmark file does not change language, sort, fetch page content or search engines/);
     assert.match(shown(language, 'dataText'), language === 'zh' ? /两种文件都不写入/ : /are not written in either file/);
-    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /语言、排序和搜索引擎仍是原来的/ : /Language, sort and search engines stayed as they were/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /语言、排序、抓取网页正文和搜索引擎仍是原来的/ : /Language, sort, fetch page content and search engines stayed as they were/);
     assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);
     assert.match(shown(language, 'metaBookmarkExport'), language === 'zh' ? /再导入这个文件后/ : /Importing the file again/);
     assert.match(shown(language, 'metaExport'), language === 'zh' ? /不含留下哪一条、勾了哪些组/ : /which duplicate you chose to keep, or which groups you selected/);

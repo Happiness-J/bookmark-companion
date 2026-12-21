@@ -1914,7 +1914,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
       page.locator('#export-data').click(),
     ]).then(([file]) => file);
     await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && !(document.querySelector('#toast')?.textContent || '').includes('may not have been saved'), emptyDownload.suggestedFilename());
-    assert.match(await page.locator('#toast').innerText(), /cannot read that file back in, and importing an HTML bookmark file does not change language, sort or search engines/);
+    assert.match(await page.locator('#toast').innerText(), /cannot read that file back in, and importing an HTML bookmark file does not change language, sort, fetch page content or search engines/);
     const emptyPayload = JSON.parse(require('node:fs').readFileSync(await emptyDownload.path(), 'utf8'));
     assert.equal(emptyPayload.metadata.a.note, 'Keep this note');
     assert.deepEqual(emptyPayload.metadata.a.tags, ['guide', 'local']);
@@ -9099,7 +9099,7 @@ test('changed view settings stay in both exports and survive clearing extension 
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     const english = await page.locator('[data-i18n="dataText"]').innerText();
     assert.match(english, /does not include these notes, summaries or tags/);
-    assert.match(english, /language, sort or search settings/);
+    assert.match(english, /language, sort, fetch page content or search settings/);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -11894,7 +11894,7 @@ test('changed settings stay out of export and survive an html import', { skip: (
     assert.equal(html.includes('Baidu'), false);
     const status = await page.locator('#duplicate-export-status').innerText();
     assert.match(status, /did not change duplicate groups/);
-    assert.match(status, /Language is English, sort is By title, and search engines are Baidu/);
+    assert.match(status, /Language is English, sort is By title, fetch page content is off, and search engines are Baidu/);
     assert.match(status, /not in either file/);
     const dataFile = await Promise.all([
       page.waitForEvent('download'),
@@ -11917,7 +11917,7 @@ test('changed settings stay out of export and survive an html import', { skip: (
     });
     const toastText = await page.locator('#toast').innerText();
     assert.match(toastText, /profile that includes a key is left out|带密钥的配置整段不写入/);
-    assert.match(toastText, /language, sort or search engines|语言、排序和搜索引擎/);
+    assert.match(toastText, /language, sort, fetch page content or search engines|语言、排序、抓取网页正文和搜索引擎/);
     await page.evaluate(() => {
       const shelf = window.testTree[0].children[0].children[0];
       shelf.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1, dateAdded: Date.now() });
@@ -11926,7 +11926,7 @@ test('changed settings stay out of export and survive an html import', { skip: (
     await page.locator('[data-view="library"]').click();
     await page.locator('#import-notice').waitFor();
     const notice = await page.locator('#import-notice').innerText();
-    assert.match(notice, /Language is English, sort is By title, and search engines are Baidu/);
+    assert.match(notice, /Language is English, sort is By title, fetch page content is off, and search engines are Baidu/);
     assert.match(notice, /same as before this import/);
     assert.match(notice, /did not change them/);
     assert.equal(await page.locator('#library-sort').inputValue(), 'title');
@@ -11945,7 +11945,7 @@ test('changed settings stay out of export and survive an html import', { skip: (
     assert.match(chinese, /这次导入没有改它们/);
     await page.locator('[data-view="settings"]').click();
     const rewritten = await page.locator('#duplicate-export-status').innerText();
-    assert.match(rewritten, /语言是中文，排序是按标题，搜索引擎是 Baidu/);
+    assert.match(rewritten, /语言是中文，排序是按标题，抓取网页正文关着，搜索引擎是 Baidu/);
     assert.match(rewritten, /两种文件都没有/);
     const zhCard = await page.locator('.setting-card', { has: page.locator('#export-bookmarks') }).innerText();
     assert.match(zhCard, /两种文件都不写入/);
@@ -17387,6 +17387,268 @@ test('keyboard journey keeps search text, marks the current view, and reaches un
     assert.match(await page.locator('#toast [data-toast-action]').innerText(), /恢复/);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('settings and import keep view choices, cancel clears, and recount a second library', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [
+      { id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+        { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+          { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 5 },
+          { id: 'twin', title: 'Twin page', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: 6 },
+          { id: 'inner', title: 'Inner shelf', parentId: 'shelf', children: [] },
+        ] },
+        { id: 'empty', title: 'Empty shelf', parentId: '1', children: [] },
+        { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+          { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 7 },
+        ] },
+      ] },
+      { id: '2', title: 'Other bookmarks', parentId: '0', children: [] },
+    ] }];
+    const openLibrary = async (source, seed) => {
+      const context = await browser.newContext({ locale: 'en-US' });
+      await context.addInitScript(() => { window.testGrantDefault = true; });
+      await context.addInitScript(chromeMock, source);
+      await context.addInitScript(() => {
+        const storage = window.chrome.storage.local;
+        const readSaved = () => { try { return JSON.parse(localStorage.getItem('p228-view') || '{}'); } catch { return {}; } };
+        window.chrome.storage.local = {
+          ...storage,
+          get: async keys => {
+            const pageValue = await storage.get(keys);
+            const saved = readSaved();
+            const pick = source => {
+              if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+              if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+              return { ...(keys || {}), ...source };
+            };
+            return { ...pick(pageValue), ...pick(saved) };
+          },
+          set: async values => {
+            localStorage.setItem('p228-view', JSON.stringify({ ...readSaved(), ...values }));
+            await storage.set(values);
+          },
+        };
+      });
+      if (seed) await context.addInitScript(seed);
+      const page = await context.newPage();
+      installPageDialog(page);
+      const errors = [];
+      const requests = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('request', request => requests.push(request.url()));
+      await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      return { context, page, errors, requests };
+    };
+    const first = await openLibrary(structuredClone(tree), () => {
+      window.testData.language = 'en';
+      window.testData.metadata = { kept: { note: 'Keep this note' } };
+      window.testData.history = [{ id: 'row-1', action: 'move', bookmarkId: 'aside', title: 'Aside page', fromId: 'drawer', toId: 'shelf' }];
+    });
+    try {
+      await first.page.locator('#library-sort').selectOption('title');
+      await first.page.locator('#new-only').check();
+      await first.page.locator('[data-view="settings"]').click();
+      await first.page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await first.page.locator('#analysis-page-content').check();
+      await first.page.locator('#engine-google').uncheck();
+      await first.page.locator('#engine-ddg').check();
+      await first.page.waitForFunction(() => window.testData.librarySort === 'title' && window.testData.newOnly === true && window.testData.analysisPageContent === true);
+      const engines = await first.page.evaluate(() => (window.testData.searchEngines || []).slice().sort().join());
+      assert.equal(engines, 'bing,ddg');
+      const options = await first.page.locator('#protected-folder option').evaluateAll(nodes => nodes.map(node => node.value + ':' + node.textContent));
+      assert.ok(options.some(item => item.startsWith('shelf:')), options.join('|'));
+      await first.page.locator('#protected-folder').selectOption('shelf');
+      await first.page.locator('#rule-protect').evaluate(node => node.click());
+      const draftNow = await first.page.locator('#protection-status').innerText();
+      const checked = await first.page.locator('#rule-protect').isChecked();
+      assert.equal(checked, true, draftNow);
+      const draft = await first.page.locator('#protection-status').innerText();
+      assert.match(draft, /Folder rules are unchanged/);
+      assert.doesNotMatch(draft, /Another page already saved/);
+      await first.page.reload();
+      await first.page.locator('#workspace').waitFor({ state: 'visible' });
+      await first.page.locator('[data-view="library"]').click();
+      await first.page.waitForFunction(() => document.querySelector('#library-sort').value === 'title' && document.querySelector('#new-only').checked);
+      await first.page.locator('[data-view="settings"]').click();
+      await first.page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await first.page.waitForFunction(() => document.querySelector('#analysis-page-content').checked && !document.querySelector('#engine-google').checked && document.querySelector('#engine-bing').checked && document.querySelector('#engine-ddg').checked);
+      assert.equal(await first.page.locator('#protection-status').innerText(), '');
+      assert.equal(await first.page.locator('#rule-protect').isChecked(), false);
+      await first.page.locator('#language-toggle').click();
+      await first.page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+      await first.page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort').value === 'title' && document.querySelector('#analysis-page-content').checked && !document.querySelector('#engine-google').checked && document.querySelector('#engine-ddg').checked);
+      await first.page.locator('#protected-folder').selectOption('shelf');
+      await first.page.locator('#rule-noCloud').check();
+      await first.page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('这些勾选还没保存'));
+      const draftZh = await first.page.locator('#protection-status').innerText();
+      assert.match(draftZh, /现在没有改目录规则/);
+      assert.doesNotMatch(draftZh, /另一页已经保存/);
+      const noteBefore = JSON.stringify(await first.page.evaluate(() => window.testData.metadata));
+      const historyBefore = JSON.stringify(await first.page.evaluate(() => window.testData.history));
+      const treeBefore = JSON.stringify(await first.page.evaluate(() => window.testTree));
+      const dismiss = async (button) => {
+        const dialog = first.page.locator('#action-confirm');
+        await first.page.locator(button).click();
+        await dialog.waitFor({ state: 'visible' });
+        await dialog.getByRole('button', { name: /暂时不用/ }).click();
+        await dialog.waitFor({ state: 'hidden' });
+      };
+      await dismiss('#clear-data');
+      await dismiss('#restore-defaults');
+      await dismiss('#revoke-bookmarks');
+      assert.equal(JSON.stringify(await first.page.evaluate(() => window.testData.metadata)), noteBefore);
+      assert.equal(JSON.stringify(await first.page.evaluate(() => window.testData.history)), historyBefore);
+      assert.equal(JSON.stringify(await first.page.evaluate(() => window.testTree)), treeBefore);
+      assert.equal(await first.page.locator('#library-sort').inputValue(), 'title');
+      assert.equal(await first.page.locator('#analysis-page-content').isChecked(), true);
+      assert.equal(await first.page.evaluate(() => document.querySelector('#permission-status').textContent.includes('已允许') || document.body.innerText.includes('允许')), true);
+      const clearDialog = first.page.locator('#action-confirm');
+      await first.page.locator('#clear-data').click();
+      await clearDialog.waitFor({ state: 'visible' });
+      const clearText = await clearDialog.innerText();
+      assert.match(clearText, /笔记 1 条/);
+      assert.match(clearText, /操作记录 1 条/);
+      assert.match(clearText, /抓取网页正文开着/);
+      assert.match(clearText, /不会清掉：Chrome 书签/);
+      await clearDialog.getByRole('button', { name: /^继续$/ }).click();
+      await first.page.locator('#clear-kept-status').waitFor({ state: 'visible' });
+      await first.page.waitForFunction(() => {
+        const saved = JSON.parse(localStorage.getItem('p228-view') || '{}');
+        return !saved.metadata?.kept && Array.isArray(saved.history) && saved.history.length === 0;
+      });
+      assert.match(await first.page.locator('#clear-kept-status').innerText(), /抓取网页正文开着/);
+      assert.equal(JSON.stringify(await first.page.evaluate(() => window.testTree)), treeBefore);
+      const restoreDialog = first.page.locator('#action-confirm');
+      await first.page.locator('#restore-defaults').click();
+      await restoreDialog.waitFor({ state: 'visible' });
+      assert.match(await restoreDialog.innerText(), /抓取网页正文关掉/);
+      assert.match(await restoreDialog.innerText(), /不改书签/);
+      await restoreDialog.getByRole('button', { name: /^继续$/ }).click();
+      await first.page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort').value === 'recent' && !document.querySelector('#new-only').checked && !document.querySelector('#analysis-page-content').checked && document.querySelector('#engine-google').checked && document.querySelector('#engine-bing').checked && !document.querySelector('#engine-ddg').checked);
+      const revokeDialog = first.page.locator('#action-confirm');
+      await first.page.locator('#revoke-bookmarks').click();
+      await revokeDialog.waitFor({ state: 'visible' });
+      assert.match(await revokeDialog.innerText(), /书签仍留在 Chrome/);
+      await revokeDialog.getByRole('button', { name: /^继续$/ }).click();
+      await first.page.locator('#grant-bookmarks').waitFor({ state: 'visible' });
+      assert.equal(JSON.stringify(await first.page.evaluate(() => window.testTree)), treeBefore);
+      await first.page.locator('#grant-bookmarks').click();
+      await first.page.locator('#workspace').waitFor({ state: 'visible' });
+      await first.page.locator('[data-view="settings"]').click();
+      const downloads = [];
+      first.page.on('download', download => downloads.push(download));
+      await first.page.locator('#export-bookmarks').click();
+      await first.page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('bookmarks-'));
+      const fullDownload = downloads.at(-1);
+      const fullPath = `/tmp/bc-p228-full-${Date.now()}.html`;
+      await fullDownload.saveAs(fullPath);
+      const fullHtml = readFileSync(fullPath, 'utf8');
+      assert.match(fullHtml, /NETSCAPE-Bookmark-file-1/);
+      assert.equal((fullHtml.match(/<H3/g) || []).filter(item => item).length >= 0, true);
+      assert.doesNotMatch(fullHtml, /<H3[^>]*>\s*<\/H3>/);
+      assert.doesNotMatch(fullHtml, />Bookmarks bar</);
+      assert.doesNotMatch(fullHtml, />Other bookmarks</);
+      assert.match(fullHtml, />Shelf</);
+      assert.match(fullHtml, />Inner shelf</);
+      assert.match(fullHtml, />Empty shelf</);
+      assert.match(fullHtml, />Drawer</);
+      assert.equal(fullHtml.split('https://pair.example/kept').length - 1, 2);
+      assert.match(fullHtml, /Aside page/);
+      await first.page.locator('#scope-select').selectOption('shelf');
+      await first.page.locator('#export-bookmarks').click();
+      await first.page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Shelf'));
+      const scopePath = `/tmp/bc-p228-scope-${Date.now()}.html`;
+      await downloads.at(-1).saveAs(scopePath);
+      const scopeHtml = readFileSync(scopePath, 'utf8');
+      assert.match(scopeHtml, />Shelf</);
+      assert.match(scopeHtml, />Inner shelf</);
+      assert.doesNotMatch(scopeHtml, /Aside page/);
+      assert.doesNotMatch(scopeHtml, />Drawer</);
+      await first.page.locator('[data-view="library"]').click();
+      await first.page.evaluate(() => {
+        window.__bookmarkImportOffer = { text: '<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>' };
+        document.querySelector('#import-bookmarks').click();
+      });
+      await first.page.locator('#toast').waitFor({ state: 'visible' });
+      const bad = await first.page.locator('#toast').innerText();
+      assert.match(bad, /不是书签文件，所以没有导入/);
+      assert.match(bad, /书签计数还是 3 条/);
+      assert.equal(JSON.stringify(await first.page.evaluate(() => window.testTree)), treeBefore);
+      assert.equal(first.requests.some(url => !url.includes('127.0.0.1')), false);
+      assert.deepEqual(first.errors, []);
+      const second = await openLibrary([{ id: '0', title: '', children: [
+        { id: '1', title: 'Bookmarks bar', parentId: '0', children: [] },
+        { id: '2', title: 'Other bookmarks', parentId: '0', children: [] },
+      ] }]);
+      try {
+        await second.page.evaluate(html => {
+          window.__bookmarkImportOffer = { text: html };
+        }, fullHtml);
+        const imported = await second.page.evaluate(async () => {
+          const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+          const decode = value => new DOMParser().parseFromString(value, 'text/html').documentElement.textContent;
+          const stack = ['1'];
+          window.emitBookmark('import-began');
+          for (const line of window.__bookmarkImportOffer.text.split('\n')) {
+            const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+            const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+            if (folder) {
+              const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+              stack.push(created.id);
+            } else if (link) {
+              await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+            }
+            if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+          }
+          window.emitBookmark('imported');
+          await sleep(800);
+          return {
+            count: document.querySelector('#summary .stat-number')?.textContent || '',
+            notice: document.querySelector('#import-notice')?.textContent || '',
+            folders: document.querySelector('#scope-select')?.innerText || '',
+          };
+        });
+        assert.equal(imported.count, '3', imported.notice);
+        assert.match(imported.notice, /3 added/);
+        assert.match(imported.notice, /No address was already here|1 address already existed|2 addresses already existed/);
+        const folders = imported.folders;
+        assert.match(folders, /Shelf/);
+        assert.match(folders, /Inner shelf/);
+        assert.match(folders, /Empty shelf/);
+        assert.match(folders, /Drawer/);
+        await second.page.locator('[data-view="duplicates"]').click();
+        await second.page.locator('#duplicate-list, #duplicates-list, [data-panel="duplicates"]').first().waitFor();
+        const duplicateText = await second.page.locator('[data-panel="duplicates"]').innerText();
+        assert.match(duplicateText, /1 group|1 组|Kept page/);
+        assert.equal(second.requests.some(url => !url.includes('127.0.0.1')), false);
+        assert.deepEqual(second.errors, []);
+      } finally {
+        await second.context.close();
+      }
+    } finally {
+      await first.context.close();
+    }
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

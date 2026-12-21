@@ -7,7 +7,7 @@
 // clear wipes the local semantic index and resets notes, checks, activity,
 // the analysis job, dismissed empty-folder rows, saved review views and
 // custom local presets. It never touches Chrome bookmarks, protection rules,
-// saved provider profiles, language, sort or search settings.
+// saved provider profiles, language, sort, fetch page content or search settings.
 export const EXPORT_KEYS = ['metadata', 'checks', 'history', 'protectionRules', 'profiles', 'analysisJob'];
 
 // Exact storage patch applied by "Delete extension data".
