@@ -3,7 +3,7 @@ import { getCheckUrl } from './core.js';
 const TIMEOUT_MS = 12_000;
 const MAX_CHECKS = 30;
 const STATUSES = new Set(['online', 'auth', 'blocked', 'not-found', 'gone', 'redirect', 'uncertain', 'unreachable', 'skipped']);
-const FAILURES = new Set(['not-found', 'gone', 'unreachable']);
+const FAILURES = new Set(['not-found', 'gone', 'unreachable', 'offline']);
 
 // Hostname filtering is only a heuristic: DNS may resolve an apparently public
 // name to a private address or change between checks. The caller must obtain
@@ -248,6 +248,9 @@ export function describeHealthCheck(check, language = 'en') {
           : (zh ? '这次连不上。这只是提示，不会删除书签。可以再试一次。' : 'It could not be reached this time. This is only a hint. Nothing is deleted. You can try this one again.');
     return { tone: 'error', label: zh ? '打不开' : 'Did not open', why };
   }
+  if (state === 'offline') {
+    return { tone: 'error', label: zh ? '打不开' : 'Did not open', why: zh ? '上次检查没有打开。这只是提示，不会删除书签。' : 'The last check did not open it. This is only a hint. Nothing is deleted.' };
+  }
   if (state === 'auth') return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '这个页面要登录，自动检查看不出来。书签还在。' : 'This page asks you to sign in, so an automatic check cannot tell. The bookmark stays.' };
   if (state === 'blocked') return { tone: '', label: zh ? '待复查' : 'Check again yourself', why: zh ? '网站拦住了这次检查，不代表页面没了。书签还在。' : 'The site blocked this check. That does not mean the page is gone. The bookmark stays.' };
   if (state === 'redirect') return { tone: '', label: zh ? '发生了跳转' : 'Redirected', why: zh ? '打开时发生了跳转，没有跟着走。书签还在。' : 'It redirected, and this check did not follow. The bookmark stays.' };
@@ -263,7 +266,7 @@ export function healthFilterKey(check) {
   if (state === 'not-checked') return 'not-checked';
   if (state === 'redirect') return 'redirect';
   if (state === 'skipped') return 'skipped';
-  if (['not-found', 'gone', 'unreachable'].includes(state)) return 'failed';
+  if (['not-found', 'gone', 'unreachable', 'offline'].includes(state)) return 'failed';
   if (['online', 'reachable'].includes(state)) return 'ok';
   return 'review';
 }

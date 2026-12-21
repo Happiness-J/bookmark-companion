@@ -564,6 +564,10 @@ test('a redirect says it redirected instead of looking uncertain', () => {
   assert.equal(plain.label, '发生了跳转');
   assert.match(plain.why, /没有跟着走/);
   assert.equal(describeHealthCheck({ status: 'uncertain' }, 'zh').label, '待复查');
+  assert.equal(healthFilterKey({ status: 'offline' }), 'failed');
+  assert.equal(describeHealthCheck({ status: 'offline' }, 'en').label, 'Did not open');
+  assert.equal(describeHealthCheck({ status: 'offline' }, 'zh').label, '打不开');
+
 });
 
 test('a certificate or unsupported protocol is unreachable, not a missing page', async t => {

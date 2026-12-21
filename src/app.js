@@ -3709,11 +3709,12 @@ function duplicateLinkResultCopy(bookmark) {
   const plain = healthPlain(check);
   const zh = language === 'zh';
   if (key === 'failed') {
+    const tag = zh ? '打不开' : 'Did not open';
     return {
-      tag: zh ? '打不开' : 'Did not open',
+      tag,
       note: zh
-        ? `链接检查：${plain.label}。这只是这一条上的失效标记，不是打不开的证明，也不会单独删掉这一组。留下或删掉其余的，仍要先确认。`
-        : `Link check: ${plain.label}. This is only a broken mark on this bookmark. It is not proof the page is gone, and it does not remove the group by itself. Keeping one and removing the others still asks first.`,
+        ? `链接检查：${tag}。这只是这一条上的失效标记，不是打不开的证明，也不会单独删掉这一组。留下或删掉其余的，仍要先确认。`
+        : `Link check: ${tag}. This is only a broken mark on this bookmark. It is not proof the page is gone, and it does not remove the group by itself. Keeping one and removing the others still asks first.`,
     };
   }
   const label = plain?.label || (zh ? '有结果' : 'Has a result');
@@ -3864,7 +3865,7 @@ function duplicateHealthCopy(facts) {
   }
   const markLine = zh
     ? `其中 ${counts.marked} 条标了再查。`
-    : `${englishCount(counts.marked, 'of them')} ${counts.marked === 1 ? 'is' : 'are'} marked to look at again.`;
+    : (counts.marked === 1 ? '1 is marked to look at again.' : `${counts.marked} are marked to look at again.`);
   return zh
     ? `这个范围的重复组 ${counts.groups} 组里，${counts.withResult} 组已有链接结果，其中 ${counts.brokenGroups} 组含失效，一共 ${counts.broken} 条失效。${markLine}已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效不是打不开的证明，也不会单独删掉这一组。`
     : `Of ${englishCount(counts.groups, 'duplicate group')} in this scope, ${counts.withResult} already ${counts.withResult === 1 ? 'has' : 'have'} a link result. ${counts.brokenGroups} of them ${counts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${counts.broken} in all. ${markLine} Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark is not proof the page is gone, and it does not remove the group by itself.`;
@@ -3906,7 +3907,7 @@ function duplicateGroupPlan(group, type) {
   const key = duplicateGroupKey(group, type);
   const removable = group.filter(item => !hasRule(item, 'protect'));
   const pool = removable.length ? removable : group;
-  if (!confirmInFlight && (!duplicateKeep.has(key) || !pool.some(item => item.id === duplicateKeep.get(key)))) duplicateKeep.set(key, pool[0].id);
+  if (!duplicateKeep.has(key) || !pool.some(item => item.id === duplicateKeep.get(key))) duplicateKeep.set(key, pool[0].id);
   const keepId = duplicateKeep.get(key);
   const keep = group.find(item => item.id === keepId);
   const extras = group.filter(item => item.id !== keepId);
@@ -3937,7 +3938,11 @@ function renderDuplicates() {
   const visibleKeys = new Set(visible.map(item => duplicateGroupKey(item.group, item.type)));
   duplicateSelected = new Set([...duplicateSelected].filter(key => visibleKeys.has(key)));
   for (const key of [...duplicateKeep.keys()]) if (!visibleKeys.has(key)) duplicateKeep.delete(key);
-  container.append(el('div','small', t('duplicateGroupCount', { shown: shownCount, total: language === 'zh' ? total : englishCount(total, 'group') })));
+  if (total) {
+    const countNode = el('div','small', t('duplicateGroupCount', { shown: shownCount, total: language === 'zh' ? total : englishCount(total, 'group') }));
+    countNode.dataset.duplicateCount = '1';
+    container.append(countNode);
+  }
   const journey = importJourneyCopy(importJourneyFacts());
   if (journey) container.append(el('div', 'small import-journey', journey));
   const cross = el('div', 'small duplicate-inbox-cross', inboxNewDuplicateCopy(inboxNewDuplicateFacts()));
@@ -3960,14 +3965,16 @@ function renderDuplicates() {
   container.append(el('div','bookmark-description', t('duplicateOneAtATime')));
   if (!total) appendEmptyLibraryGuide(container);
   if (total > shownCount) container.append(el('div','small', t('duplicateMore', { rest: language === 'zh' ? (total - shownCount) : englishCount(total - shownCount, 'more group') })));
-  const bar = el('div','button-row duplicate-actions');
-  const selectedCount = el('div','small', t('duplicateSelectedCount', { selected: duplicateSelected.size, shown: language === 'zh' ? shownCount : englishCount(shownCount, 'group') }));
-  const processSelected = el('button','button primary small-button', t('duplicateProcessSelected', { count: duplicateSelected.size }));
-  processSelected.type = 'button';
-  processSelected.disabled = duplicateSelected.size === 0;
-  processSelected.addEventListener('click', () => removeSelectedDuplicates(ordered, processSelected));
-  bar.append(selectedCount, processSelected);
-  container.append(bar);
+  if (total) {
+    const bar = el('div','button-row duplicate-actions');
+    const selectedCount = el('div','small', t('duplicateSelectedCount', { selected: duplicateSelected.size, shown: language === 'zh' ? shownCount : englishCount(shownCount, 'group') }));
+    const processSelected = el('button','button primary small-button', t('duplicateProcessSelected', { count: duplicateSelected.size }));
+    processSelected.type = 'button';
+    processSelected.disabled = duplicateSelected.size === 0;
+    processSelected.addEventListener('click', () => removeSelectedDuplicates(ordered, processSelected));
+    bar.append(selectedCount, processSelected);
+    container.append(bar);
+  }
   const exactWhy = language === 'zh'
     ? '这几条网址完全一样。标题和目录可以不同。只差 # 后面的内容也算完全一样。路径里的大小写、尾斜杠、协议或问号后面的内容不同，就不算。网站名的大小写仍算一样。同标题、不同网址不会进这一组。默认勾的是这一组里先出现的那条，不是最早添加的。选一条留下，确认后才会删掉其余的。'
     : 'These addresses are exactly the same. Titles and folders can differ. Only the part after # is ignored. A different capital letter in the path, a trailing slash, a different protocol, or a query does not count. Capital letters in the site name still match. The same title with a different address is not in this group. The first one in this group is checked, not the earliest one saved. Choose one to keep. The others are removed only after you confirm.';
@@ -4048,7 +4055,7 @@ function renderDuplicates() {
     card.append(actions);
     container.append(card);
   });
-  if (!shownCount) container.append(el('div','empty',language === 'zh' ? '这个范围里没有重复书签。' : 'No duplicates in this view.'));
+  if (!shownCount) container.append(el('div','empty',language === 'zh' ? '这个范围里没有重复书签。' : 'No duplicate groups in this scope.'));
   if (total > shownCount) {
     const button = el('button','load-more', `${t('loadMore')} (${shownCount} / ${total})`);
     button.addEventListener('click', () => { duplicateLimit += 100; renderDuplicates(); });
@@ -4266,7 +4273,7 @@ let healthRetryActive = false;
 const healthSelection = new Set();
 function healthActions(bookmark, check, row) {
   const state = check.kind || check.status;
-  const failed = ['not-found', 'gone', 'unreachable'].includes(state);
+  const failed = healthFilterKey(check) === 'failed';
   const waiting = state === 'not-checked';
   if (!failed && !waiting) return;
   const actions = el('div', 'bookmark-actions');
@@ -4326,7 +4333,7 @@ function healthSelectionCopy() {
 function healthDeleteCandidates(pool = scopedBookmarks) {
   return pool.filter(item => {
     const state = checks[item.id]?.kind || checks[item.id]?.status;
-    return healthSelection.has(item.id) && ['not-found', 'gone', 'unreachable'].includes(state);
+    return healthSelection.has(item.id) && healthFilterKey(checks[item.id]) === 'failed';
   });
 }
 function healthDeleteSplit() {
@@ -4437,7 +4444,7 @@ function renderHealth() {
     searchLine.id = 'health-search-failed';
     container.append(searchLine);
   }
-  const failedItems = items.filter(item => ['not-found', 'gone', 'unreachable'].includes(checks[item.id]?.kind || checks[item.id]?.status));
+  const failedItems = items.filter(item => healthFilterKey(checks[item.id]) === 'failed');
   if (failedItems.length) {
     container.append(el('div', 'small', t('healthDeleteCap', { max: HEALTH_DELETE_LIMIT })));
     const tools = el('div', 'button-row');
@@ -5374,9 +5381,12 @@ function inboxPageDuplicateLine(facts) {
   const hidden = Math.max(0, matched - onPage);
   const zh = language === 'zh';
   if (page >= total) {
+    const matchedLine = matched === 0
+      ? 'none of them are also in those groups'
+      : `${matched} of them ${matched === 1 ? 'is' : 'are'} also in those groups`;
     return zh
       ? `待处理里现在有 ${total} 条，这一页都列出来了，其中 ${matched} 条也在这些重复组里。`
-      : `Review inbox lists ${englishCount(total, 'item')} now, all on this page, and ${matched} of them ${matched === 1 ? 'is' : 'are'} also in those groups.`;
+      : `Review inbox lists ${englishCount(total, 'item')} now, all on this page, and ${matchedLine}.`;
   }
   return zh
     ? `待处理里现在有 ${total} 条，这一页列出 ${page} 条，其中 ${onPage} 条也在这些重复组里。还有 ${hidden} 条也在这些重复组里，要再点一次才列出来。`
@@ -5389,6 +5399,12 @@ function inboxNewDuplicateCopy(facts) {
   const fresh = facts.freshInGroups;
   const scope = facts.scope;
   const pageLine = inboxPageDuplicateLine(facts);
+  if (!facts.groups) {
+    const none = zh
+      ? `「${scope}」里现在没有重复组。`
+      : `“${scope}” has no duplicate groups now.`;
+    return `${none}${zh ? '' : ' '}${pageLine}`;
+  }
   if (!freshGroups) {
     const none = zh
       ? `「${scope}」里的重复组现在是 ${facts.groups} 组。这些组里没有新书签。`
@@ -5417,9 +5433,16 @@ function duplicateUndoStatus(detail) {
   const again = zh
     ? '再删一次会再问一次，留下的那条还在。'
     : 'Removing it again asks again. The one you kept stays.';
+  const scopeThen = detail.batchScope || '';
+  const scopeNow = libraryScopePath();
+  const moved = scopeThen && scopeThen !== scopeNow;
   const lead = zh
-    ? `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
-    : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`;
+    ? (moved
+      ? `已撤销这次删除。这句是「${scopeThen}」的撤销。当前范围「${scopeNow}」现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
+      : `已撤销这次删除。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`)
+    : (moved
+      ? `Undid this removal. This line is the undo from “${scopeThen}”. This scope, “${scopeNow}”, now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`
+      : `Undid this removal. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`);
   return [lead, meta, duplicateTagRecountCopy(detail.tagFacts), duplicateHealthUndoCopy(detail), again].filter(Boolean).join(' ');
 }
 function duplicateRemovalStatus(detail) {
@@ -5429,16 +5452,24 @@ function duplicateRemovalStatus(detail) {
   const count = Number.isInteger(detail.count) ? detail.count : 0;
   const bookmarks = Number.isInteger(detail.bookmarks) ? detail.bookmarks : duplicateScopeCounts().bookmarks;
   const groups = Number.isInteger(detail.groups) ? detail.groups : duplicateScopeCounts().groups;
+  const scopeThen = detail.batchScope || '';
+  const scopeNow = libraryScopePath();
+  const moved = scopeThen && scopeThen !== scopeNow;
   const lead = zh
-    ? `已删除 ${count} 条。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。${detail.cross ? ' ' + detail.cross : ''}`
-    : `Removed ${count}. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.${detail.cross ? ' ' + detail.cross : ''}`;
+    ? (moved
+      ? `已删除 ${count} 条。这句是「${scopeThen}」的删除。当前范围「${scopeNow}」现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。`
+      : `已删除 ${count} 条。当前范围现在 ${bookmarks} 条，重复组重算后是 ${groups} 组。`)
+    : (moved
+      ? `Removed ${count}. This line is the removal from “${scopeThen}”. This scope, “${scopeNow}”, now has ${bookmarks}. Duplicate groups were counted again: ${groups}.`
+      : `Removed ${count}. This scope now has ${bookmarks}. Duplicate groups were counted again: ${groups}.`);
+  const cross = detail.cross ? (zh ? detail.cross : ' ' + detail.cross) : '';
   const lines = (Array.isArray(detail.groupNotes) ? detail.groupNotes : []).flatMap(item => duplicateRemovalLinesFromCounts(item.kept, item.removed));
   const again = zh
     ? '撤销后会按这个范围再数一次。再删仍要先确认。'
     : 'Undo counts this scope again. Removing them again asks first.';
   const tags = duplicateTagRecountCopy(detail.tagFacts);
   const steps = duplicateBatchStepCopy(detail.batchSteps, detail.batchScope);
-  return [lead, steps, tags, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
+  return [lead + cross, steps, tags, duplicateHealthRemovalCopy(detail), ...lines, again].filter(Boolean).join(' ');
 }
 function showDuplicateRemovalStatus(detail) {
   const node = duplicateRemovalStatusNode();
@@ -5501,9 +5532,9 @@ function removeSelectedDuplicates(ordered, button) {
   return removeDuplicateGroups(chosen, button);
 }
 function duplicateKeepFromCard(key, fallback) {
-  if (confirmInFlight) return fallback;
+  if (confirmInFlight) return duplicateKeep.get(key) || fallback;
   const picked = document.querySelector(`[data-group-key="${CSS.escape(key)}"] input[type="radio"]:checked`);
-  return picked?.value || fallback;
+  return picked?.value || duplicateKeep.get(key) || fallback;
 }
 async function removeDuplicateGroups(plans, button) {
   const prepared = plans.map(item => {
@@ -5597,7 +5628,9 @@ async function removeDuplicateGroups(plans, button) {
         await chrome.storage.local.set({ history });
         for (const entry of entries) {
           const [current] = await chrome.bookmarks.get(entry.bookmarkId);
-          if (!current || current.unmodifiable || current.url !== entry.url || (current.title || current.url) !== entry.title || current.parentId !== entry.fromId || current.index !== entry.fromIndex) throw new Error(finishedGroups || removed ? 'changed-later' : 'changed after journal');
+          const removedBefore = entries.slice(0, entries.indexOf(entry)).filter(earlier => earlier.fromId === entry.fromId && earlier.fromIndex < entry.fromIndex).length;
+          const expectedIndex = entry.fromIndex - removedBefore;
+          if (!current || current.unmodifiable || current.url !== entry.url || (current.title || current.url) !== entry.title || current.parentId !== entry.fromId || current.index !== expectedIndex) throw new Error(finishedGroups || removed ? 'changed-later' : 'changed after journal');
           await chrome.bookmarks.remove(entry.bookmarkId);
           removed++;
           delete checks[entry.bookmarkId];
@@ -5612,7 +5645,7 @@ async function removeDuplicateGroups(plans, button) {
         recentActivityId = entries[0]?.id || recentActivityId;
       }
       const batchSteps = duplicateBatchSteps(prepared);
-      const batchScope = libraryScopeName();
+      const batchScope = libraryScopePath();
       await refresh();
       const node = $('#check-progress');
       const removalDetail = { count: removed, groups: removalFollowUp.groups, removedResults, keptResult, healthFacts: duplicateHealthFacts() };
@@ -5717,7 +5750,7 @@ async function undoRemoval(entry, button) {
       const restoredKey = restoredNote && restoredTags ? 'duplicateRestoredMeta' : restoredNote ? 'duplicateRestoredNote' : restoredTags ? 'duplicateRestoredTags' : '';
       await refresh();
       const counts = duplicateScopeCounts();
-      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts(), importId: restoredId };
+      const undoDetail = { kind: 'undo', note: restoredNote, tags: restoredTags, checkFollowed: Boolean(keptCheck), search: backToSearch, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts(), importId: restoredId, batchScope: libraryScopePath() };
       showDuplicateRemovalStatus(undoDetail);
       const undoLine = duplicateUndoStatus(undoDetail);
       const undoLead = backToSearch ? t('healthSearchRestored') : (restoredKey ? `${t('restored')} ${t(restoredKey)}` : t('restored'));
@@ -7165,7 +7198,7 @@ async function checkLinks() {
     inFlight = Math.max(0, inFlight - 1);
     openIds.delete(bookmark.id);
     counts = tallyHealthCheck(counts, healthCheckOutcome(result));
-    if (['not-found', 'gone', 'unreachable'].includes(result.status)) broken += 1;
+    if (healthFilterKey(result) === 'failed') broken += 1;
     if (!checks[bookmark.id] || checks[bookmark.id].status === 'not-checked') checks[bookmark.id] = result;
     paintProgress();
     const handled = counts.looked + counts.skipped + counts.failed;
@@ -8253,6 +8286,7 @@ function switchLanguage() {
   if (heldFailure && $('#toast')) $('#toast').dataset.storageFailure = heldFailure;
   if (view === 'organize') showBatchResult();
   if (view === 'inbox') renderInbox();
+  if (view === 'duplicates') renderDuplicates();
   const journeyToast = $('#toast');
   if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'batchSkipShownDone') journeyToast.textContent = suggestionJourneyCopy();
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
