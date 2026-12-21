@@ -8524,7 +8524,7 @@ test('an import enters link check and a confirmed removal can be restored', { sk
     assert.match(dup, /Twin page/);
     assert.match(dup, /Duplicate groups here: 1/);
     await page.locator('[data-view="activity"]').click();
-    await page.getByRole('button', { name: 'Restore' }).click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
     await page.locator('[data-view="health"]').click();
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Restored this one'));
@@ -9186,7 +9186,7 @@ test('a link that did not open stays beside its folder suggestion, then both ret
     assert.match(refreshedHop, /not a link that did not open/);
     assert.doesNotMatch(refreshedHop, /Did not open/);
     await page.locator('[data-view="activity"]').click();
-    await page.getByRole('button', { name: 'Restore' }).click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('The earlier link result stays with it'));
     assert.match(await page.locator('#check-progress').innerText(), /Folder suggestions: 3/);
     assert.match(await page.locator('#check-progress').innerText(), /This one is suggested again/);

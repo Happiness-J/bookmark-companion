@@ -403,13 +403,11 @@ function toast(message, options = {}) {
 }
 function syncBookmarkDenial() {
   const note = $('#bookmark-permission-note');
-  if (!note) placeToastAction(toastNode, { keep: true });
-    return;
+  if (!note) return;
   note.hidden = !bookmarkAccessDenied;
   note.textContent = bookmarkAccessDenied ? t('permissionDeniedNote') : '';
   const toastNode = $('#toast');
-  if (!toastNode || toastNode.hidden || !toastNode.dataset.toastKey) placeToastAction(toastNode, { keep: true });
-    return;
+  if (!toastNode || toastNode.hidden || !toastNode.dataset.toastKey) return;
   let args;
   try { args = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { args = undefined; }
   if (toastNode.dataset.toastKey === 'batchSkipShownDone') {
