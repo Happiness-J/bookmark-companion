@@ -2067,7 +2067,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.match(sites, /this check does not start/);
     assert.match(sites, /This scope has 1 bookmark/);
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('不启动'));
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('当前范围有 1 条'));
     const zhProgress = await page.locator('#check-progress').innerText();
     assert.match(zhProgress, /当前范围有 1 条/);
     assert.match(zhProgress, /没有打开任何网址/);
@@ -17270,6 +17270,99 @@ test('duplicate scopes recount, a saved failure stays broken, and an empty scope
     assert.match(back, /Reachable/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('keyboard journey keeps search text, marks the current view, and reaches undo from the toast', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Shelf',parentId:'1',children:[
+      {id:'a',title:'Kept page',url:'https://pair.example/kept',parentId:'2',index:0,dateAdded:3},
+      {id:'b',title:'Fresh page',url:'https://pair.example/fresh',parentId:'2',index:1,dateAdded:2}
+    ]},
+    {id:'3',title:'Drawer',parentId:'1',children:[
+      {id:'d',title:'Kept page copy',url:'https://pair.example/kept',parentId:'3',index:0,dateAdded:4},
+      {id:'e',title:'Held page',url:'https://pair.example/held',parentId:'3',index:1,dateAdded:1}
+    ]},
+    {id:'4',title:'Locked',parentId:'1',children:[]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-view="library"]').getAttribute('aria-current'), 'page');
+    for (const name of ['organize', 'inbox', 'duplicates', 'health', 'activity', 'settings', 'library']) {
+      await page.locator(`[data-view="${name}"]`).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(view => document.querySelector(`[data-view="${view}"]`)?.getAttribute('aria-current') === 'page', name);
+      const current = await page.locator('.nav-item[aria-current="page"]').evaluateAll(nodes => nodes.map(node => node.dataset.view));
+      assert.deepEqual(current, [name]);
+    }
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('Kept');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#search-input').inputValue(), 'Kept');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.equal(await page.locator('#search-input').getAttribute('role'), 'combobox');
+    assert.equal(await page.locator('#library-list').getAttribute('role'), 'listbox');
+    const remove = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page copy' }).getByRole('button', { name: 'Remove bookmark' });
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.equal(await dialog.getAttribute('role'), 'dialog');
+    assert.equal(await dialog.getAttribute('aria-modal'), 'true');
+    assert.equal(await dialog.getAttribute('aria-labelledby'), 'action-confirm-title');
+    assert.equal(await dialog.getAttribute('aria-describedby'), 'action-confirm-body');
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await remove.evaluate(node => document.activeElement === node), true);
+    const parentBefore = await page.evaluate(() => (function find(node){ if (node.id === 'd') return node.parentId; for (const child of node.children || []) { const found = find(child); if (found) return found; } })(window.testTree[0]));
+    assert.equal(parentBefore, '3');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Continue' }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#toast [data-toast-action]'));
+    const action = page.locator('#toast [data-toast-action]');
+    assert.match(await action.innerText(), /Restore/);
+    assert.equal(await page.evaluate(() => (function find(node){ if (node.id === 'd') return 'still'; for (const child of node.children || []) { const found = find(child); if (found) return found; } })(window.testTree[0]) || 'gone'), 'gone');
+    await action.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('[data-view="activity"]')?.getAttribute('aria-current') === 'page');
+    assert.equal(await page.locator('#activity-list .bookmark-row button').first().evaluate(node => document.activeElement === node), true);
+    await page.locator('#language-toggle').focus();
+    await page.keyboard.press(' ');
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('nav').getAttribute('aria-label'), '主要页面');
+    assert.equal(await page.locator('[data-view="activity"]').getAttribute('aria-current'), 'page');
+    assert.match(await page.locator('#toast [data-toast-action]').innerText(), /恢复/);
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

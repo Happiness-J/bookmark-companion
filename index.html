@@ -10,8 +10,8 @@
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand"><div class="brand-icon" aria-hidden="true">✦</div><div><strong>Bookmark<br>Companion</strong><span data-i18n="brandTag">BOOKMARKS, KEPT SIMPLE</span></div></div>
-      <nav aria-label="Navigation">
-        <button class="nav-item active" data-view="library"><span aria-hidden="true">◫</span><span data-i18n="navLibrary">Library</span></button>
+      <nav aria-label="Navigation" data-i18n="navLabel" data-i18n-attr="aria-label">
+        <button class="nav-item active" data-view="library" aria-current="page"><span aria-hidden="true">◫</span><span data-i18n="navLibrary">Library</span></button>
         <button class="nav-item" data-view="organize"><span aria-hidden="true">✧</span><span data-i18n="navOrganize">Organize</span><span class="nav-count" id="suggestion-count" aria-hidden="true">0</span></button>
         <button class="nav-item" data-view="inbox"><span aria-hidden="true">☷</span><span data-i18n="navInbox">Review inbox</span></button>
         <button class="nav-item" data-view="duplicates"><span aria-hidden="true">≋</span><span data-i18n="navDuplicates">Duplicates</span></button>
@@ -193,7 +193,7 @@
       <footer class="main-footer"><span data-i18n="footerLeft">Made for the things worth saving.</span><span>✦</span></footer>
     </main>
   </div>
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script type="module" src="src/app.js"></script>
 </body>
 </html>
