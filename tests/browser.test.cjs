@@ -6585,8 +6585,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(mismatch, /这里不能撤销/);
     assert.match(mismatch, /书签没有改动/);
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: '恢复', exact: true }).click();
-    await page.waitForFunction(() => /无法撤销：书签已经不在这一行写的位置/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').textContent(), /没有移动/);
+    await page.waitForFunction(() => /无法撤销这次删除/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /没有放回/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('[data-view="activity"]').click();
@@ -6596,8 +6596,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForFunction(() => /Cannot undo: the bookmark is not where this row says/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').textContent(), /Nothing was moved/);
+    await page.waitForFunction(() => /Cannot undo this removal/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /Nothing was restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
@@ -6942,8 +6942,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(mismatch, /这里不能撤销/);
     assert.match(mismatch, /书签没有改动/);
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: '恢复', exact: true }).click();
-    await page.waitForFunction(() => /无法撤销：书签已经不在这一行写的位置/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').textContent(), /没有移动/);
+    await page.waitForFunction(() => /无法撤销这次删除/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /没有放回/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('[data-view="activity"]').click();
@@ -6953,8 +6953,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForFunction(() => /Cannot undo: the bookmark is not where this row says/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').textContent(), /Nothing was moved/);
+    await page.waitForFunction(() => /Cannot undo this removal/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /Nothing was restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
@@ -12374,7 +12374,14 @@ test('undoing a batch recounts the moved rows and the protected ones that stayed
     assert.match(english, /Put 2 bookmarks back/);
     assert.match(english, /Left 0 bookmarks where they are/);
     assert.match(english, /0 bookmarks cannot be moved or removed and stayed/);
+    assert.match(english, /This scope now has/);
+    assert.match(english, /put back .* in this scope/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => /in another folder/.test(document.querySelector('#organize-result')?.textContent || '') || /in this scope/.test(document.querySelector('#organize-result')?.textContent || ''));
+    const narrowed = await page.locator('#organize-result').innerText();
+    assert.match(narrowed, /This scope now has/);
     const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /This scope now has/);
     assert.match(toast, /This batch moved 2 bookmarks/);
     assert.match(toast, /Put 2 bookmarks back/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
@@ -16934,6 +16941,168 @@ test('link check shows a dead link, a redirect, a timeout, a recheck mark, and r
     assert.match(await page.locator('#check-links').innerText(), /Drawer/);
     assert.equal(requests.filter(url => !url.startsWith(`http://127.0.0.1:${server.address().port}/`)).length, 0);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('undo after a move, a removal, and an import names the scope and a mismatch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const requests = [];
+  server.on('request', req => requests.push(req.url));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 5 },
+        { id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1, dateAdded: 6 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 4 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('Fresh page');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' }).locator('select.move-select').waitFor();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' }).locator('select.move-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').length > 0);
+    const movedToast = await page.locator('#toast').innerText();
+    if (!/Bookmark moved|书签已移动/.test(movedToast)) throw new Error('MOVE1:' + movedToast);
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Undone'));
+    const movedBack = await page.locator('#activity-undo-scope').innerText();
+    assert.match(movedBack, /This folder now has 2 bookmarks/);
+    assert.match(movedBack, /This page lists 0 rows that can be undone/);
+    assert.match(movedBack, /No older row can still be undone/);
+    const imported = await page.evaluate(async () => {
+      const listeners = {
+        began: window.chrome.bookmarks.onImportBegan.hasListener.length,
+        ended: window.chrome.bookmarks.onImportEnded.hasListener.length,
+      };
+      window.emitBookmark('import-began');
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      shelf.children.push({ id: 'added', title: 'Added page', url: 'https://pair.example/added', parentId: 'shelf', index: shelf.children.length, dateAdded: Date.now() });
+      window.emitBookmark('created');
+      window.emitBookmark('imported');
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      return {
+        listeners,
+        notice: document.querySelector('#import-notice')?.textContent || '',
+        toast: document.querySelector('#toast')?.textContent || '',
+        library: document.querySelector('#library-list')?.textContent || '',
+      };
+    });
+    if (!/1 added|新增 1 条/.test(imported.toast) && !imported.library.includes('Added page')) throw new Error('IMPORT:' + JSON.stringify({ listeners: imported.listeners, toast: imported.toast.slice(0, 180), library: imported.library.slice(0, 180) }));
+    await page.locator('#search-input').fill('');
+    await page.locator('#search-input').fill('Added page');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Added page' }).locator('select.move-select').waitFor();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Added page' }).locator('select.move-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    const importedMove = page.locator('#activity-list .bookmark-row', { hasText: 'Added page' });
+    await importedMove.waitFor();
+    await importedMove.getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => /cannot be undone here|不能在这里撤销/.test(document.querySelector('#toast')?.textContent || ''));
+    const importUndo = await page.locator('#toast').innerText();
+    assert.match(importUndo, /back in the folder from the import|已放回导入时的目录/);
+    assert.match(importUndo, /cannot be undone here|仍不能在这里撤销/);
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    await page.evaluate(() => {
+      const find = (node, id) => node.id === id ? node : (node.children || []).map(child => find(child, id)).find(Boolean);
+      find(window.testTree[0], 'added').title = 'Added page renamed';
+    });
+    await page.locator('#refresh-button').evaluate(node => node.click());
+    await page.locator('#search-input').fill('Added page renamed');
+    const renamedOptions = await page.locator('#library-list .bookmark-row', { hasText: 'Added page renamed' }).locator('select.move-select option').allTextContents();
+    if (!renamedOptions.some(item => item.includes('Drawer'))) throw new Error('OPTIONS:' + renamedOptions.join(' | '));
+    await page.locator('#library-list .bookmark-row', { hasText: 'Added page renamed' }).locator('select.move-select').selectOption({ label: renamedOptions.find(item => item.includes('Drawer')) });
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    const mismatchRow = page.locator('#activity-list .bookmark-row', { hasText: 'Added page renamed' });
+    await mismatchRow.waitFor();
+    await page.evaluate(() => {
+      const find = (node, id) => node.id === id ? node : (node.children || []).map(child => find(child, id)).find(Boolean);
+      find(window.testTree[0], 'added').title = 'Added page drifted';
+    });
+    await mismatchRow.getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved'));
+    const mismatch = await page.locator('#toast').innerText();
+    assert.match(mismatch, /Cannot undo: the bookmark is not where this row says/);
+    assert.match(mismatch, /Nothing was moved/);
+    assert.match(mismatch, /This folder now has/);
+    assert.match(mismatch, /This page lists/);
+    assert.match(mismatch, /that can be undone/);
+    assert.match(mismatch, /This import still cannot be undone as a batch/);
+    assert.doesNotMatch(mismatch, /Nothing was restored/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动'));
+    const mismatchZh = await page.locator('#toast').innerText();
+    assert.match(mismatchZh, /无法撤销：书签已经不在这一行写的位置/);
+    assert.match(mismatchZh, /没有移动/);
+    assert.match(mismatchZh, /当前范围现在/);
+    assert.match(mismatchZh, /这一页列出的可以撤销/);
+    assert.match(mismatchZh, /这次导入仍不能整批撤销/);
+    assert.doesNotMatch(mismatchZh, /没有放回/);
+    const scopeZh = await page.locator('#activity-undo-scope').innerText();
+    assert.match(scopeZh, /当前范围现在/);
+    assert.match(scopeZh, /这一页列出的可以撤销/);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      shelf.children = shelf.children.filter(item => item.id !== 'kept');
+      window.testData.history = [{
+        id: 'removed-kept', action: 'remove', bookmarkId: 'kept', title: 'Kept page', url: 'https://pair.example/kept',
+        fromId: 'missing-folder', fromPath: 'Bookmarks bar / Shelf', fromIndex: 0, state: 'applied', undone: false, at: Date.now(),
+      }, ...(window.testData.history || [])];
+    });
+    await page.locator('#refresh-button').evaluate(node => node.click());
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept page' }).getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有放回'));
+    const restoreMismatch = await page.locator('#toast').innerText();
+    assert.match(restoreMismatch, /无法撤销这次删除/);
+    assert.match(restoreMismatch, /没有放回/);
+    assert.match(restoreMismatch, /当前范围现在/);
+    assert.match(restoreMismatch, /这一页列出的可以撤销/);
+    assert.match(restoreMismatch, /这次导入仍不能整批撤销/);
+    assert.doesNotMatch(restoreMismatch, /没有移动/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was restored'));
+    const restoreEn = await page.locator('#toast').innerText();
+    assert.match(restoreEn, /Cannot undo this removal/);
+    assert.match(restoreEn, /Nothing was restored/);
+    assert.match(restoreEn, /This folder now has/);
+    assert.match(restoreEn, /This import still cannot be undone as a batch/);
+    assert.doesNotMatch(restoreEn, /Nothing was moved/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.filter(url => url.startsWith('http')).every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
