@@ -929,8 +929,12 @@ test('a refused site permission says the link check does not start, in both lang
   assert.equal(strings.zh.healthPermissionDenied.includes('没有打开任何网址'), true);
   assert.equal(strings.zh.healthPermissionDenied.includes('也没有删除'), true);
   assert.equal(strings.zh.healthPermissionDenied.includes('同一个检查按钮'), true);
-  assert.equal(strings.en.permissionSitesOff.includes('does not start'), true);
-  assert.equal(strings.zh.permissionSitesOff.includes('不启动'), true);
+  assert.equal(strings.en.permissionSitesOff.includes('not allowed yet'), true);
+  assert.equal(strings.en.permissionSitesOff.includes('asks before'), true);
+  assert.equal(strings.en.permissionSitesOff.includes('does not start'), false);
+  assert.equal(strings.zh.permissionSitesOff.includes('还没允许'), true);
+  assert.equal(strings.zh.permissionSitesOff.includes('先问'), true);
+  assert.equal(strings.zh.permissionSitesOff.includes('不启动'), false);
   assert.equal(strings.en.grantError.includes('Nothing started'), true);
   assert.equal(strings.zh.grantError.includes('没有开始'), true);
   assert.match(app, /rememberHealthNotStarted/);

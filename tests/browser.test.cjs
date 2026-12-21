@@ -2054,7 +2054,9 @@ test('link check asks on the confirm click and stays put when site access is dec
     await page.locator('[data-view="settings"]').click();
     await page.waitForFunction(() => (document.querySelector('#permission-status')?.innerText || '').includes('Websites: not allowed'));
     const sites = await page.locator('#permission-status').innerText();
-    assert.match(sites, /Link check does not start until this is allowed/);
+    assert.match(sites, /not allowed yet/);
+    assert.match(sites, /asks before/);
+    assert.match(sites, /this check does not start/);
     assert.match(sites, /This scope has 1 bookmark/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('不启动'));
@@ -2062,7 +2064,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.match(zhProgress, /当前范围有 1 条/);
     assert.match(zhProgress, /没有打开任何网址/);
     assert.match(await page.locator('#toast').innerText(), /当前范围有 1 条/);
-    assert.match(await page.locator('#permission-status').innerText(), /网站：未允许/);
+    assert.match(await page.locator('#permission-status').innerText(), /网站：还没允许/);
     assert.match(await page.locator('#permission-status').innerText(), /当前范围有 1 条/);
     await page.locator('#language-toggle').click();
     await page.locator('[data-view="health"]').click();
@@ -2287,6 +2289,29 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
     await page.locator('#new-only').check();
     await page.locator('[data-view="settings"]').click();
     await page.locator('#advanced-settings').click();
+    await page.locator('#rule-protect').check();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('not saved yet'));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('Another page'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('还没保存'));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('另一页'), false);
+    await page.locator('#rule-protect').uncheck();
+    await page.waitForFunction(() => !(document.querySelector('#protection-status')?.textContent || '').trim());
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').uncheck();
+    await page.locator('#scope-select').selectOption('1');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').startsWith('2 bookmarks'));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#library-count')?.textContent || '').includes('2 条书签'), null, { timeout: 8000 });
+    assert.equal((await page.locator('#library-count').innerText()).includes('Showing'), false);
+    assert.equal((await page.locator('#library-count').innerText()).includes('bookmarks'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && (document.querySelector('#library-count')?.textContent || '').startsWith('2 bookmarks'), null, { timeout: 8000 });
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#new-only').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
     await page.locator('#engine-google').uncheck();
     await page.locator('#engine-ddg').check();
     await page.evaluate(() => { window.permissionDecision = true; });
@@ -3905,7 +3930,7 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     await pageA.locator('#protected-folder').selectOption('2');
     await pageA.locator('#rule-protect').check();
     await pageA.locator('#save-protection').click();
-    await pageB.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('没保存的勾选'));
+    await pageB.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('另一页已经保存'));
     assert.equal(await pageB.locator('#rule-noCloud').isChecked(), true);
     assert.equal(await pageB.locator('#rule-protect').isChecked(), false);
     await pageB.locator('[data-view="library"]').click();
@@ -7736,7 +7761,8 @@ test('revoking access keeps language and sort, and clearing data does not turn a
     const english = await page.locator('#permission-status').innerText();
     assert.match(english, /Bookmarks: allowed/);
     assert.match(english, /Search pages: not allowed/);
-    assert.equal(english.includes('not allowed yet'), false);
+    assert.match(english, /not allowed yet/);
+    assert.equal(english.includes('does not start'), false);
     assert.equal(await page.locator('#engine-ddg').isChecked(), true);
     assert.deepEqual(errors, []);
   } finally {
@@ -7847,7 +7873,7 @@ test('one page clearing data updates the other page, and both clears do not doub
     assert.match(englishConfirm, /1 tag set/);
     assert.match(englishConfirm, /Leaves Chrome bookmarks/);
     assert.equal(await pageB.locator('#rule-noCloud').isChecked(), true);
-    assert.match(await pageB.locator('#protection-status').innerText(), /not saved|unsaved|Another page/i);
+    assert.match(await pageB.locator('#protection-status').innerText(), /Another page saved the folder rules/);
     await pageB.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
     await pageA.locator('#language-toggle').click();
     await pageB.waitForFunction(() => document.documentElement.lang === 'zh-CN');
