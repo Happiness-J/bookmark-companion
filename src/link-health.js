@@ -340,9 +340,13 @@ export function healthOutcomeSentence(looked = 0, skipped = 0, failed = 0, langu
     : `Looked at ${lookedAt}, skipped ${skippedCount}, could not check ${failedCount}`;
 }
 
-export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, broken = 0, inFlight = 0, notChecked = 0, beyondLimit = 0, scopeTotal = 0, stopped } = {}) {
+export function healthProgressLine({ language = 'en', handled = 0, planned = 0, looked = 0, skipped = 0, failed = 0, broken = 0, inFlight = 0, notChecked = 0, beyondLimit = 0, scopeTotal = 0, scopeName = '', stopped } = {}) {
   const zh = language === 'zh';
   const counts = healthOutcomeSentence(looked, skipped, failed, language, broken);
+  const named = String(scopeName || '').trim();
+  const namedLine = named
+    ? (zh ? `这句是「${named}」的检查。` : `This line is for “${named}”. `)
+    : '';
   if (stopped === true) {
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
@@ -350,14 +354,14 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     const again = zh
       ? '再点一次会重新检查这个范围，不会接着这次没查完的请求。这次检查没有删除书签。'
       : 'Checking again starts this scope over. It does not continue the requests that were still open. This check did not delete a bookmark.';
-    return zh ? `检查已停下。${counts}。${waiting}${again}` : `Check stopped. ${counts}. ${waiting} ${again}`;
+    return zh ? `${namedLine}检查已停下。${counts}。${waiting}${again}` : `${namedLine}Check stopped. ${counts}. ${waiting} ${again}`;
   }
   if (stopped === false) {
     const rest = beyondLimit
       ? (zh ? `还有 ${beyondLimit} 条这次没排上，没有发出检查。` : `${englishHealthCount(beyondLimit, 'bookmark')} ${beyondLimit === 1 ? 'was' : 'were'} not queued this time, so ${beyondLimit === 1 ? 'it was' : 'they were'} not opened. `)
       : '';
     const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
-    return zh ? `检查结束。${counts}。${rest}${again}` : `Check finished. ${counts}. ${rest}${again}`;
+    return zh ? `${namedLine}检查结束。${counts}。${rest}${again}` : `${namedLine}Check finished. ${counts}. ${rest}${again}`;
   }
   const open = Math.max(0, Number(inFlight) || 0);
   const waiting = zh
@@ -368,8 +372,8 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     ? (zh ? `这次范围一共 ${scope} 条。` : `This scope has ${englishHealthCount(scope, 'bookmark')}. `)
     : '';
   return zh
-    ? `${scopeLine}正在检查 ${handled} / ${planned}。${counts}。${waiting}`
-    : `${scopeLine}Checking ${handled} / ${planned}. ${counts}. ${waiting}`.trim();
+    ? `${namedLine}${scopeLine}正在检查 ${handled} / ${planned}。${counts}。${waiting}`
+    : `${namedLine}${scopeLine}Checking ${handled} / ${planned}. ${counts}. ${waiting}`.trim();
 }
 
 export function healthTallyLine(summary, filterCount, language = 'en') {

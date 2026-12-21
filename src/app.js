@@ -693,7 +693,8 @@ async function translate() {
   } else if (progress?.dataset.healthProgress && !controller) {
     try {
       const detail = JSON.parse(progress.dataset.healthProgress);
-      progress.textContent = healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+      const place = healthLineScope(detail);
+      progress.textContent = healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
     } catch { /* keep the line already shown */ }
   }
   document.querySelectorAll('.confirm-dialog').forEach(dialog => {
@@ -740,7 +741,8 @@ async function translate() {
       }
       const lead = node.dataset.confirmBody ? t(node.dataset.confirmBody, args || undefined) : '';
       let rest = node.dataset.confirmRest || '';
-      if (rest === 'protected-delete-scope') rest = protectedDeleteBlockCopy();
+      if (rest === 'protected-delete-scope') rest = protectedDeleteBlockCopy(protectedDeleteFacts(), false);
+      if (rest === 'protected-delete-blocked') rest = protectedDeleteBlockCopy();
       if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
         rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
       }
@@ -795,13 +797,16 @@ function protectedDeleteFacts() {
   const undoable = history.filter(entry => entry && !entry.undone && activitySettled(entry) && (entry.action === 'remove' || (entry.fromPath && entry.toPath && entry.action !== 'remove-folder'))).length;
   return { scope, held, undoable };
 }
-function protectedDeleteBlockCopy(facts = protectedDeleteFacts()) {
+function protectedDeleteBlockCopy(facts = protectedDeleteFacts(), heldBack = true) {
   const scope = language === 'zh' ? facts.scope : englishCount(facts.scope, 'bookmark');
   const held = language === 'zh' ? facts.held : englishCount(facts.held, 'bookmark');
   const undoable = language === 'zh' ? facts.undoable : englishCount(facts.undoable, 'row');
+  const lead = heldBack
+    ? (language === 'zh' ? '这一条不能移动或删除，所以没有删。其余结果留着。' : 'This one cannot be moved or removed, so it was not deleted. The other results stay.')
+    : (language === 'zh' ? '这一条可以删除。确认后才会删。' : 'This one can be removed. It is removed only after you continue.');
   return language === 'zh'
-    ? `这一条不能移动或删除，所以没有删。其余结果留着。当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除，都留着。操作记录里可以撤销的还有 ${undoable} 条。这次没有撤销它们，也没有再打开地址。`
-    : `This one cannot be moved or removed, so it was not deleted. The other results stay. This folder now has ${scope}. ${held} cannot be moved or removed and stay. Activity still has ${undoable} that can be undone. This did not undo them, and no address was opened.`;
+    ? `${lead}当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除，都留着。操作记录里可以撤销的还有 ${undoable} 条。这次没有撤销它们，也没有再打开地址。`
+    : `${lead} This folder now has ${scope}. ${held} cannot be moved or removed and stay. Activity still has ${undoable} that can be undone. This did not undo them, and no address was opened.`;
 }
 function removedBookmarkProgress(searchQuery) {
   const left = scopedBookmarks;
@@ -855,11 +860,14 @@ function rewriteHealthHold(text) {
       ? '这条已经删掉或移走了，这里没有再删。其余结果留着。没有再打开别的地址。'
       : 'This one was deleted or moved, so nothing was removed from here. The other results stay. No other address was opened.';
   }
-  if (/^检查结束|^检查已停下|^Check finished|^Check stopped/.test(text)) {
+  if (/检查结束|检查已停下|Check finished|Check stopped/.test(text)) {
     const node = $('#check-progress');
     let detail = null;
     try { detail = JSON.parse(node?.dataset.healthProgress || 'null'); } catch { detail = null; }
-    if (detail) return healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+    if (detail) {
+      const place = healthLineScope(detail);
+      return healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+    }
   }
   return text;
 }
@@ -944,19 +952,28 @@ function updateScopeOptions() {
   renderProtection();
 }
 
+function healthLineScope(detail) {
+  const id = detail?.scopeId || $('#check-progress')?.dataset.healthScope || '';
+  const current = $('#scope-select')?.value || 'all';
+  const name = detail?.scopeName || '';
+  if (!name || !id || id === current) return { scopeName: '', scopeMoved: false };
+  return { scopeName: name, scopeMoved: true };
+}
 function rememberRunningHealth(detail) {
   if (!detail) return;
   runningHealth = detail;
   const node = $('#check-progress');
   if (!node) return;
   node.dataset.healthProgress = JSON.stringify(detail);
-  node.textContent = healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+  const place = healthLineScope(detail);
+  node.textContent = healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
 }
 function rewriteRunningHealth() {
   const node = $('#check-progress');
   if (!node || !controller || !runningHealth) return;
   node.dataset.healthProgress = JSON.stringify(runningHealth);
-  node.textContent = healthProgressLine({ ...runningHealth, language, stopped: runningHealth.stopped === null ? undefined : runningHealth.stopped });
+  const place = healthLineScope(runningHealth);
+  node.textContent = healthProgressLine({ ...runningHealth, ...place, language, stopped: runningHealth.stopped === null ? undefined : runningHealth.stopped });
 }
 function scopeFromLoadedTree(id) {
   if (!id || id === 'all') return { bookmarks: allBookmarks, folders: allFolders };
@@ -1003,9 +1020,12 @@ async function updateScope({reset = true} = {}) {
   if (progress && controller) {
     rewriteRunningHealth();
   } else if (progress && !healthRetryActive && progress.dataset.healthHold === '1' && progress.dataset.healthScope && progress.dataset.healthScope !== id) {
-    delete progress.dataset.healthHold;
-    delete progress.dataset.healthScope;
-    progress.textContent = '';
+    let detail = null;
+    try { detail = JSON.parse(progress.dataset.healthProgress || 'null'); } catch { detail = null; }
+    if (detail) {
+      const place = healthLineScope({ ...detail, scopeId: progress.dataset.healthScope });
+      progress.textContent = healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+    } else progress.textContent = '';
   } else if (progress && !healthRetryActive && progress.dataset.healthHold !== '1') progress.textContent = '';
   if (!analysisController) {
     const progress = $('#analysis-progress');
@@ -7107,6 +7127,7 @@ async function checkLinks() {
     handled: counts.looked + counts.skipped + counts.failed, planned: items.length,
     looked: counts.looked, skipped: counts.skipped, failed: counts.failed, broken,
     inFlight, notChecked, beyondLimit: plan.beyondLimit, scopeTotal: scopedBookmarks.length,
+    scopeId: $('#scope-select')?.value || 'all', scopeName: libraryScopeName(),
     stopped: stopped === undefined ? null : stopped
   });
   const progressLine = (stopped) => {
@@ -7401,13 +7422,13 @@ async function removeCheckedBookmark(bookmark, button) {
     { label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title || '' },
     { label: t('from'), labelKey: 'from', value: bookmark.path || '' }
   ];
-  const removeBody = [t(fromSearch ? 'healthSearchRemove' : 'healthRemoveBody'), protectedDeleteBlockCopy()].join('\n\n');
+  const removeBody = [t(fromSearch ? 'healthSearchRemove' : 'healthRemoveBody'), protectedDeleteBlockCopy(protectedDeleteFacts(), hasRule(bookmark, 'protect'))].join('\n\n');
   if (!(await confirmAction({
     title: t('healthRemoveTitle'),
     titleKey: 'healthRemoveTitle',
     body: removeBody,
     bodyKey: fromSearch ? 'healthSearchRemove' : 'healthRemoveBody',
-    bodyRest: 'protected-delete-scope',
+    bodyRest: hasRule(bookmark, 'protect') ? 'protected-delete-blocked' : 'protected-delete-scope',
     rows,
   }))) return toast(t('canceled'));
   if (operationActive) return;
