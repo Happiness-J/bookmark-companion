@@ -151,3 +151,21 @@ test('an empty file and a non-bookmark file are not a finished import', () => {
   assert.equal(classifyBookmarkImportText(html), 'netscape');
   assert.equal(classifyBookmarkImportText(html.toLowerCase()), 'netscape');
 });
+
+test('the chrome root is not exported as a blank folder', () => {
+  const html = buildBookmarkHtml({
+    bookmarks,
+    folders: [
+      { id: '0', parentId: undefined, title: '', index: 0, dateAdded: 1699999999000 },
+      ...folders,
+    ],
+    scopeId: 'all',
+  });
+  assert.equal(html.includes('<DT><H3 ADD_DATE="1699999999"></H3>'), false);
+  assert.equal((html.match(/<H3/g) || []).length, 3);
+  assert.equal(html.includes('Docs &amp; notes'), true);
+  assert.equal(html.includes('https://example.com/bar'), true);
+  const docs = html.indexOf('Docs &amp; notes');
+  const bar = html.indexOf('https://example.com/bar');
+  assert.ok(docs >= 0 && docs < bar);
+});

@@ -85,16 +85,14 @@ export function buildBookmarkHtml({ bookmarks = [], folders = [], scopeId = 'all
   ];
   const roots = scopeFolders(folders, scopeId);
   const folderIds = new Set((folders || []).map(folder => String(folder.id)));
-  const chromeRoots = new Set(['1', '2', '3']);
+  const chromeRoots = new Set(['0', '1', '2', '3']);
   for (const folder of roots) {
-    if (!scopeId || scopeId === 'all') {
-      if (chromeRoots.has(String(folder.id))) {
-        for (const child of childrenOf(folder.id, folders, bookmarks)) {
-          if (child.kind === 'folder') writeFolder(lines, child.item, folders, bookmarks, 1);
-          else writeBookmark(lines, child.item, 1);
-        }
-        continue;
+    if ((!scopeId || scopeId === 'all') && chromeRoots.has(String(folder.id))) {
+      for (const child of childrenOf(folder.id, folders, bookmarks)) {
+        if (child.kind === 'folder') writeFolder(lines, child.item, folders, bookmarks, 1);
+        else writeBookmark(lines, child.item, 1);
       }
+      continue;
     }
     writeFolder(lines, folder, folders, bookmarks, 1);
   }

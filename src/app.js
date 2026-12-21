@@ -461,7 +461,7 @@ function syncBookmarkDenial() {
     const searchQuery = $('#search-input')?.value.trim() || args.query || '';
     const recount = searchMoveRecountCopy(searchQuery, args);
     const lead = args.undone ? t('undone') : t('searchMoveDone', { moved: args.moved, left: language === 'zh' ? args.stayed : englishCount(args.stayed, 'bookmark') });
-    toastNode.textContent = [lead, recount].filter(Boolean).join(' ');
+    toastNode.textContent = [lead, recount, args.importLine].filter(Boolean).join(' ');
     return;
   }
   if (toastNode.dataset.toastKey === 'tagSearchRecount') {
@@ -2745,8 +2745,8 @@ function renderLibrary() {
       ? ` · 其中打不开 ${failedFacts.failed} 条，标了再查 ${failedFacts.marked} 条。失效筛选按当前范围重数，不是这个搜索条数。当前范围现在 ${failedFacts.scopeFailed} 条失效，其中 ${failedFacts.scopeMarked} 条标了再查。`
       : ` · ${englishCount(failedFacts.failed, 'result')} did not open, ${failedFacts.marked} marked to look at again. The broken filter recounts the current folder, not this search. This folder now has ${englishCount(failedFacts.scopeFailed, 'broken mark')}, ${failedFacts.scopeMarked} marked to look at again.`)
     : '';
-  const duplicateInSearch = query ? searchDuplicateFacts(list) : null;
-  const duplicateCount = duplicateInSearch
+  const duplicateInSearch = query && list.length ? searchDuplicateFacts(list) : null;
+  const duplicateCount = duplicateInSearch && duplicateInSearch.groups
     ? (language === 'zh'
       ? ` · 搜索结果里有 ${duplicateInSearch.groups} 组重复。重复页按当前范围重数，不是这个搜索条数。`
       : ` · ${englishCount(duplicateInSearch.groups, 'duplicate group')} in these results. The duplicate page recounts the current folder, not this search.`)
@@ -4588,6 +4588,8 @@ function renderHistory() {
     if (line.where) main.append(el('div','bookmark-path',line.where));
     main.append(el('div','bookmark-url',line.when));
     main.append(el('div','bookmark-description',line.undo));
+    const importLine = entry.undone && entry.bookmarkId ? importActionLine(entry.action === 'remove' ? 'undo-remove' : 'undo-move', entry.bookmarkId) : '';
+    if (importLine) main.append(el('div','bookmark-description import-undo-line', importLine));
     row.append(main);
     const settled = activitySettled(entry);
     if (line.folderOnly && settled) {
@@ -5779,7 +5781,8 @@ async function undoMove(entry, button) {
     const searchQuery = $('#search-input')?.value.trim() || '';
     const recount = backToSearch ? searchMoveRecountCopy(searchQuery, { moved: 1, stayed: 0, undone: true }) : '';
     if (!backToSearch) suggestionJourney = null;
-    toast([restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), recount, importLine].filter(Boolean).join(' '), backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery } } : undefined);
+    const undoText = [restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), recount, importLine].filter(Boolean).join(' ');
+    toast(undoText, backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : undefined);
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? protectedDeleteBlockCopy() : undoMismatchCopy('move'), error?.message === 'protected' && !moveAttempted ? { key: 'protectedDeleteBlock' } : { key: moveAttempted ? '' : 'undoMismatch', args: { kind: 'move' } }); await refresh(); }

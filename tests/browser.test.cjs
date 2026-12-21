@@ -13285,6 +13285,12 @@ test('search results mark duplicate groups, and removing one recounts the search
     const port = server.address().port;
     await page.goto(`http://127.0.0.1:${port}/index.html`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('solo');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 5'));
+    assert.doesNotMatch(await page.locator('#library-count').innerText(), /duplicate group/);
+    await page.locator('#search-input').fill('missing-word');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('No bookmarks match'));
+    assert.doesNotMatch(await page.locator('#library-count').innerText(), /duplicate group/);
     await page.locator('#search-input').fill('pair.example');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 duplicate groups in these results'));
     const count = await page.locator('#library-count').innerText();
@@ -17028,12 +17034,15 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     await page.locator('[data-view="activity"]').evaluate(node => node.click());
     const importedMove = page.locator('#activity-list .bookmark-row', { hasText: 'Added page' });
     await importedMove.waitFor();
-    await importedMove.getByRole('button', { name: 'Undo' }).click();
-    await page.waitForFunction(() => /cannot be undone here|不能在这里撤销/.test(document.querySelector('#toast')?.textContent || ''));
-    const importUndo = await page.locator('#toast').innerText();
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    const importedUndo = page.locator('#activity-list .bookmark-row', { hasText: 'Added page' }).getByRole('button', { name: 'Undo' });
+    await importedUndo.evaluate(node => node.click());
+    await page.waitForFunction(() => /Already undone|已经撤销/.test([...document.querySelectorAll('#activity-list .bookmark-row')].find(row => row.textContent.includes('Added page'))?.innerText || ''));
+    const importUndo = await page.locator('#activity-list .bookmark-row', { hasText: 'Added page' }).innerText();
     assert.match(importUndo, /back in the folder from the import|已放回导入时的目录/);
     assert.match(importUndo, /cannot be undone here|仍不能在这里撤销/);
     await page.locator('[data-view="library"]').evaluate(node => node.click());
+    await page.locator('#search-input').fill('');
     await page.evaluate(() => {
       const find = (node, id) => node.id === id ? node : (node.children || []).map(child => find(child, id)).find(Boolean);
       find(window.testTree[0], 'added').title = 'Added page renamed';
