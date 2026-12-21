@@ -3582,7 +3582,7 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     await page.locator('#search-input').fill('Kept page');
     await page.locator('#library-list .move-select').first().selectOption('inner');
     await page.clickConfirm(true);
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('note and tags still follow'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('still follow'));
     assert.equal(await page.evaluate(() => window.testData.metadata.kept.note), 'pond note');
     assert.equal(await page.evaluate(() => window.testData.metadata.kept.summary), 'hand brief about ponds');
     await page.evaluate(() => {
@@ -5064,7 +5064,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').waitFor();
     await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').selectOption('3');
     await page.clickConfirm(true);
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('note and tags still follow'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('still follow'));
     assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['maple', 'cedar']);
     assert.equal((await page.evaluate(() => window.testData.metadata.t1.note)), 'handwritten oak-note');
     await page.evaluate(() => {
@@ -5087,7 +5087,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     assert.equal(keptSummary.filter(item => item.title === 'Plain title').length, 1);
     assert.equal(keptSummary.some(item => item.summary === 'hand brief about ponds'), true);
     assert.match(await page.locator('#toast').innerText(), /The one you kept stays where it was/);
-    assert.match(await page.locator('#toast').innerText(), /note and tags on the one you kept|summary on the one you kept/);
+    assert.match(await page.locator('#toast').innerText(), /stay on the one you kept/);
     await page.locator('[data-view="activity"]').click();
     await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
@@ -9282,12 +9282,12 @@ test('a noted bookmark stays in review, follows a move, and leaves with cleared 
     assert.doesNotMatch(fresh, /笔记/);
     await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).getByRole('button', { name: '移到这里' }).click();
     await page.clickConfirm(true);
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记和标签还跟着这条'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('摘要和标签还跟着这条'));
     const followed = await page.locator('#inbox-list .bookmark-row', { hasText: 'Kept page' }).innerText();
     assert.match(followed, /笔记: violet shelf note/);
     assert.match(followed, /Drawer/);
     assert.match(followed, /violet/);
-    assert.match(followed, /笔记和标签还跟着这条/);
+    assert.match(followed, /笔记、摘要和标签还跟着这条/);
     assert.doesNotMatch(followed, /目录建议/);
     const moved = await page.evaluate(() => {
       const bar = window.testTree[0].children[0];
@@ -10398,12 +10398,12 @@ test('duplicate removal says where notes and tags go, then undo brings them back
     assert.match(englishToast, /已删除 2 条|Removed 2/);
     const englishProgress = await page.locator('#check-progress').innerText();
     assert.match(englishProgress, /Removed 2 duplicates/);
-    assert.match(englishProgress, /The note and tags on the one you kept stay with it/);
-    assert.match(englishProgress, /The note and tags on the removed 1 stay with that bookmark/);
-    assert.match(englishProgress, /The tags on the one you kept stay with it/);
-    assert.match(englishProgress, /The tags on the removed 1 stay with that bookmark/);
-    assert.equal((englishProgress.match(/The tags on the removed 1/g) || []).length, 1);
-    assert.match(englishProgress, /The note and tags on the removed 1/);
+    assert.match(englishProgress, /stay on the one you kept/);
+    assert.match(englishProgress, /On the 1 removed, the note and the tags stay with that bookmark/);
+    assert.match(englishProgress, /The tags stay on the one you kept/);
+    assert.match(englishProgress, /On the 1 removed, the tags stay with that bookmark/);
+    assert.equal((englishProgress.match(/On the 1 removed, the tags stay/g) || []).length, 1);
+    assert.match(englishProgress, /On the 1 removed, the note and the tags/);
     assert.equal(await page.evaluate(() => window.testData.metadata['keep-a'].note), 'pond note');
     assert.deepEqual(await page.evaluate(() => window.testData.metadata['keep-a'].tags), ['maple']);
     const afterRemove = await page.evaluate(() => ({
@@ -10417,7 +10417,7 @@ test('duplicate removal says where notes and tags go, then undo brings them back
     await page.locator('[data-view="activity"]').click();
     const notedRow = page.locator('#activity-list .bookmark-row', { hasText: 'Noted page' });
     await notedRow.getByRole('button', { name: '恢复' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记和标签回到了这条上'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记和标签回到了这一条上'));
     const restored = await page.evaluate(() => {
       const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
       const back = shelf.children.find(item => item.title === 'Noted page');
@@ -11637,7 +11637,7 @@ test('undoing a duplicate removal recounts the group and says where notes and ta
     const removed = await page.locator('[data-duplicate-status]').innerText();
     assert.match(removed, /Removed 1/);
     assert.match(removed, /This scope now has 2/);
-    assert.match(removed, /note and tags on the one you kept stay with it/);
+    assert.match(removed, /stay on the one you kept/);
     assert.match(removed, /come back only if you restore it/);
     assert.match(removed, /Undo counts this scope again/);
     assert.match(await page.locator('#duplicates-list').innerText(), /Showing 1 of 1 group/);
@@ -11657,7 +11657,7 @@ test('undoing a duplicate removal recounts the group and says where notes and ta
     const undone = await page.locator('[data-duplicate-status]').innerText();
     assert.match(undone, /Undid this removal/);
     assert.match(undone, /This scope now has 3/);
-    assert.match(undone, /The note and tags are back on this one/);
+    assert.match(undone, /are back on this one/);
     assert.match(undone, /Removing it again asks again/);
     const afterUndo = await page.locator('#duplicates-list').innerText();
     assert.match(afterUndo, /Showing 1 of 1 group/);
@@ -11695,7 +11695,7 @@ test('undoing a duplicate removal recounts the group and says where notes and ta
     const afterSecond = await page.locator('[data-duplicate-status]').innerText();
     assert.match(afterSecond, /Removed 2/);
     assert.match(afterSecond, /This scope now has 1/);
-    assert.match(afterSecond, /note and tags on the one you kept stay with it/);
+    assert.match(afterSecond, /stay on the one you kept/);
     assert.match(await page.locator('#duplicates-list').innerText(), /No duplicate groups in this scope/);
     assert.equal(await page.evaluate(() => {
       const walk = node => (node.url ? 1 : 0) + (node.children || []).reduce((sum, child) => sum + walk(child), 0);
@@ -13115,20 +13115,20 @@ test('accepting or ignoring one suggestion says where the note and tags go, then
     await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Accepted 1 folder suggestion'));
     const accepted = await page.locator('#inbox-count').textContent();
     assert.match(accepted, /2 items to review/);
-    assert.match(accepted, /The note and tags went with it to the new folder/);
+    assert.match(accepted, /The note and the tags went with it to the new folder/);
     assert.match(accepted, /Nothing was copied/);
     assert.match(accepted, /Review recounts the current view/);
     assert.match(accepted, /Same saved view/);
     assert.doesNotMatch(accepted, /Carry this note|Leave this note|guide/);
     const toast = await page.locator('#toast').innerText();
-    assert.match(toast, /The note and tags still follow this bookmark/);
+    assert.match(toast, /still follow this bookmark/);
     assert.match(toast, /went with it to the new folder/);
     const quiet = page.locator('#inbox-list .bookmark-row', { hasText: 'Quiet page' });
     await quiet.getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Ignored 1 folder suggestion'));
     const ignored = await page.locator('#inbox-count').textContent();
     assert.match(ignored, /2 items to review/);
-    assert.match(ignored, /The note and tags stay where this bookmark is/);
+    assert.match(ignored, /The note and the tags stay where this bookmark is/);
     assert.match(ignored, /did not follow the suggestion/);
     assert.match(ignored, /still new/);
     assert.match(ignored, /no longer offers a move/);
@@ -13141,13 +13141,13 @@ test('accepting or ignoring one suggestion says where the note and tags go, then
     const chinese = await page.locator('#inbox-count').textContent();
     assert.match(chinese, /2 条待处理/);
     assert.match(chinese, /刚忽略 1 条目录建议/);
-    assert.match(chinese, /笔记和标签还在原地/);
+    assert.match(chinese, /笔记和标签还在原地，没有跟着建议换目录/);
     assert.match(chinese, /待处理按现在的筛选重数/);
     assert.match(chinese, /还是这个筛选/);
     assert.doesNotMatch(chinese, /Leave this note|guide/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
-    assert.match(await page.locator('#inbox-count').textContent(), /The note and tags stay where this bookmark is/);
+    assert.match(await page.locator('#inbox-count').textContent(), /The note and the tags stay where this bookmark is/);
     const stored = await page.evaluate(() => window.testData.metadata.fresh);
     assert.equal(stored.note, 'Carry this note');
     assert.deepEqual(stored.tags, ['guide']);
@@ -15008,8 +15008,8 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
     assert.match(english, /2 bookmarks still have a note/);
     assert.match(english, /A removed tag is not counted again/);
     assert.match(english, /not copied onto the one you kept/);
-    assert.match(english, /The note and tags on the one you kept stay with it/);
-    assert.match(english, /The tags on the removed 1 stay with that bookmark/);
+    assert.match(english, /stay on the one you kept/);
+    assert.match(english, /On the 1 removed, the tags stay with that bookmark/);
     await page.locator('#scope-select').selectOption('drawer');
     await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('1 bookmark still has tags'));
     const drawer = await page.locator('[data-duplicate-status]').innerText();
