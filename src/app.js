@@ -4603,6 +4603,9 @@ function activityLine(entry) {
       : moved
         ? (zh ? '移动结果还要对一下，所以这里先不撤销。书签可能已经移走，也可能还在原地。请先看书签。' : 'The move still needs a look, so undo waits. The bookmark may already have moved, or it may still be where it was. Look at the bookmark first.')
         : (zh ? '结果还要对一下，所以这里先不撤销。书签没有因为这条记录被改动。' : 'The result still needs a look, so undo waits. This record did not change a bookmark.');
+  else if (entry.undoBlocked) undo = removed
+    ? (zh ? '书签已经不在这一行写的位置，或原来的文件夹不在了，所以不能再恢复。刚才没有放回。' : 'This bookmark is not where this row says, or that folder is gone, so it cannot be restored again. Nothing was put back.')
+    : (zh ? '书签已经不在这一行写的位置，或目录改过了，所以不能再撤销。刚才没有移动。' : 'This bookmark is not where this row says, or the folder changed, so it cannot be undone again. Nothing was moved.');
   else if (folderOnly) undo = t('emptyFolderUndo');
   else if (removed) undo = zh ? '如果原来的文件夹还在，可以恢复这一条。目录改名了也可以。这里不会把删掉的目录建回来。搜索还留着的话，恢复后这条会重新出现在结果里。' : 'You can restore this bookmark if that folder is still there, even after a rename. This does not recreate a deleted folder. If a search is still showing, restoring lists this bookmark there again.';
   else if (moved) undo = zh ? '如果这条书签之后没被改过，可以撤销。目录改名后，原来的文件夹还在，也可以撤销。' : 'You can undo this if the bookmark has not changed since. A renamed folder can still take it back.';
@@ -4613,7 +4616,7 @@ function activityLine(entry) {
 }
 
 function activityUndoFacts() {
-  const undoableEntry = entry => entry && !entry.undone && activitySettled(entry) && (entry.action === 'remove' || (entry.fromPath && entry.toPath && entry.action !== 'remove-folder'));
+  const undoableEntry = entry => entry && !entry.undone && !entry.undoBlocked && activitySettled(entry) && (entry.action === 'remove' || (entry.fromPath && entry.toPath && entry.action !== 'remove-folder'));
   const listed = history.slice(0, historyLimit);
   return {
     listed: listed.filter(undoableEntry).length,
@@ -4699,7 +4702,7 @@ function renderHistory() {
     const importLine = entry.undone && entry.bookmarkId ? importActionLine(entry.action === 'remove' ? 'undo-remove' : 'undo-move', entry.bookmarkId) : '';
     if (importLine) main.append(el('div','bookmark-description import-undo-line', importLine));
     row.append(main);
-    const settled = activitySettled(entry);
+    const settled = activitySettled(entry) && !entry.undoBlocked;
     if (line.folderOnly && settled) {
       const button = el('button','button subtle small-button', t(entry.undone ? 'alreadyUndone' : 'putFolderBack'));
       button.disabled = Boolean(entry.undone);
@@ -5766,10 +5769,20 @@ async function removeDuplicateGroups(plans, button) {
 async function removeDuplicateGroup(group, keepId, button) {
   return removeDuplicateGroups([{ type: 'exact', group, keepId }], button);
 }
+
+async function markUndoBlocked(entry) {
+  if (!entry?.id || entry.undoBlocked) return;
+  entry.undoBlocked = true;
+  const stored = await chrome.storage.local.get({ history: [] });
+  const next = (Array.isArray(stored.history) ? stored.history : []).map(item => item?.id === entry.id ? { ...item, undoBlocked: true } : item);
+  await chrome.storage.local.set({ history: next });
+  history = storedHistory(next);
+  if (view === 'activity') renderHistory();
+}
 async function undoRemoval(entry, button) {
   if (operationActive || entry.action !== 'remove') return;
   const folder = folderMap.get(entry.fromId);
-  if (!folder) return toast(undoMismatchCopy('remove'), { key: 'undoMismatch', args: { kind: 'remove' } });
+  if (!folder) { await markUndoBlocked(entry); return toast(undoMismatchCopy('remove'), { key: 'undoMismatch', args: { kind: 'remove' } }); }
   if (hasRule(folder, 'protect')) return toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
   button.disabled = true;
   operationActive = true;
@@ -5873,6 +5886,7 @@ async function undoRemoval(entry, button) {
     });
   } catch (error) {
     button.disabled = false;
+    if (!created && error?.message !== 'protected') await markUndoBlocked(entry);
     toast(created
       ? (language === 'zh' ? '书签已放回，但操作记录更新失败；请手动核对。' : 'Restored, but the change log could not be updated. Please review manually.')
       : error?.message === 'protected'
@@ -5884,8 +5898,12 @@ async function undoRemoval(entry, button) {
 async function undoMove(entry, button) {
   if (operationActive) return;
   const sourceFolder = folderMap.get(entry.toId), destinationFolder = folderMap.get(entry.fromId);
-  const bookmark = allBookmarks.find(item => item.id === entry.bookmarkId);
-  if (!bookmark || bookmark.parentId !== entry.toId || bookmark.url !== entry.url || (bookmark.title || bookmark.url) !== entry.title || !sourceFolder || !destinationFolder || sourceFolder.id !== entry.toId || destinationFolder.id !== entry.fromId) return toast(undoMismatchCopy('move'), { key: 'undoMismatch', args: { kind: 'move' } });
+  let bookmark = allBookmarks.find(item => item.id === entry.bookmarkId);
+  try {
+    const live = flattenBookmarks(await chrome.bookmarks.getTree());
+    bookmark = live.bookmarks.find(item => item.id === entry.bookmarkId) || null;
+  } catch { bookmark = null; }
+  if (!bookmark || bookmark.parentId !== entry.toId || bookmark.url !== entry.url || (bookmark.title || bookmark.url) !== entry.title || !sourceFolder || !destinationFolder || sourceFolder.id !== entry.toId || destinationFolder.id !== entry.fromId) { await markUndoBlocked(entry); return toast(undoMismatchCopy('move'), { key: 'undoMismatch', args: { kind: 'move' } }); }
   if (hasRule(bookmark,'protect') || hasRule(destinationFolder,'protect')) return toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
   button.disabled = true; operationActive = true;
   let moveAttempted = false;

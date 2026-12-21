@@ -4460,12 +4460,17 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     assert.match(await page.locator('#activity-list').innerText(), /不会把删掉的目录建回来/);
     await page.locator('#activity-list').getByRole('button', { name:'恢复' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('无法撤销'));
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('#activity-list .bookmark-row')].find(item => item.textContent.includes('目录里的一条'));
+      return row && !row.querySelector('button') && row.textContent.includes('不能再恢复');
+    });
 
     await page.evaluate(() => document.querySelector('#language-toggle').click());
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('[data-view="activity"]').click();
     const activity = await page.locator('#activity-list').innerText();
-    assert.match(activity, /does not recreate a deleted folder/);
+    assert.match(activity, /cannot be restored again/);
+    assert.match(activity, /Nothing was put back/);
     assert.match(activity, /The folder went with it/);
     await page.locator('[data-view="library"]').click();
     await page.locator('#scope-select').selectOption('all');
@@ -6628,7 +6633,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /cannot be undone here/);
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
-    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
+    assert.match(englishLog, /cannot be restored again/);
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Gone' }).getByRole('button', { name: 'Restore', exact: true }).click();
     await page.waitForFunction(() => /Cannot undo this removal/.test(document.querySelector('#toast')?.textContent || ''));
     assert.match(await page.locator('#toast').textContent(), /Nothing was restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
@@ -6985,7 +6991,8 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /cannot be undone here/);
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
-    await page.locator('#activity-list .bookmark-row', { hasText: 'Kept two' }).getByRole('button', { name: 'Restore', exact: true }).click();
+    assert.match(englishLog, /cannot be restored again/);
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Gone' }).getByRole('button', { name: 'Restore', exact: true }).click();
     await page.waitForFunction(() => /Cannot undo this removal/.test(document.querySelector('#toast')?.textContent || ''));
     assert.match(await page.locator('#toast').textContent(), /Nothing was restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
@@ -17102,6 +17109,10 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     });
     await mismatchRow.getByRole('button', { name: 'Undo' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved'));
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('#activity-list .bookmark-row')].find(item => item.textContent.includes('Added page renamed'));
+      return row && !row.querySelector('button') && row.textContent.includes('cannot be undone again');
+    });
     const mismatch = await page.locator('#toast').innerText();
     assert.match(mismatch, /Cannot undo: the bookmark is not where this row says/);
     assert.match(mismatch, /Nothing was moved/);
@@ -17122,6 +17133,10 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     const scopeZh = await page.locator('#activity-undo-scope').innerText();
     assert.match(scopeZh, /当前范围现在/);
     assert.match(scopeZh, /这一页列出的可以撤销/);
+    const blockedZh = await page.locator('#activity-list .bookmark-row', { hasText: 'Added page renamed' }).innerText();
+    assert.match(blockedZh, /不能再撤销/);
+    assert.match(blockedZh, /刚才没有移动/);
+    assert.equal(await page.locator('#activity-list .bookmark-row', { hasText: 'Added page renamed' }).locator('button').count(), 0);
     await page.evaluate(() => {
       const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
       shelf.children = shelf.children.filter(item => item.id !== 'kept');
@@ -17134,6 +17149,10 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     await page.locator('[data-view="activity"]').evaluate(node => node.click());
     await page.locator('#activity-list .bookmark-row', { hasText: 'Kept page' }).getByRole('button', { name: '恢复' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有放回'));
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('#activity-list .bookmark-row')].find(item => item.textContent.includes('Kept page'));
+      return row && !row.querySelector('button') && row.textContent.includes('不能再恢复');
+    });
     const restoreMismatch = await page.locator('#toast').innerText();
     assert.match(restoreMismatch, /无法撤销这次删除/);
     assert.match(restoreMismatch, /没有放回/);
@@ -17149,6 +17168,11 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     assert.match(restoreEn, /This folder now has/);
     assert.match(restoreEn, /This import still cannot be undone as a batch/);
     assert.doesNotMatch(restoreEn, /Nothing was moved/);
+    const blockedEn = await page.locator('#activity-list .bookmark-row', { hasText: 'Kept page' }).innerText();
+    assert.match(blockedEn, /cannot be restored again/);
+    assert.match(blockedEn, /Nothing was put back/);
+    assert.equal(await page.locator('#activity-list .bookmark-row', { hasText: 'Kept page' }).locator('button').count(), 0);
+    assert.equal(await page.evaluate(() => window.testData.history.filter(item => item.undoBlocked).length), 2);
     assert.deepEqual(errors, []);
     assert.equal(requests.filter(url => url.startsWith('http')).every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
