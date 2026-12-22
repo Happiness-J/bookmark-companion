@@ -436,6 +436,10 @@ function syncBookmarkDenial() {
     if (status?.dataset.detail) {
       try { detail = JSON.parse(status.dataset.detail); } catch { detail = args; }
     }
+    if (detail && (detail.kind === 'undo' || detail.kind === 'remove')) {
+      const counts = duplicateScopeCounts();
+      detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
+    }
     const line = detail?.kind === 'undo' ? duplicateUndoStatus(detail) : duplicateRemovalStatus(detail);
     if (line && toastNode.dataset.toastKey === 'duplicateUndoStatus') {
       const searchLine = detail.search ? t('healthSearchRestored') : '';
@@ -889,9 +893,15 @@ function rewriteHealthHold(text) {
   if (/已恢复这一条|Restored this one/.test(text)) {
     if ($('#check-progress')?.dataset.healthRestore === '1') return healthDeleteRestoredCopy();
     const summary = summarizeHealthResults(scopedBookmarks, checks);
+    const suggestionCount = suggestions().length;
+    const kept = $('#check-progress')?.dataset.healthRestore === 'kept';
     return zh
-      ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。`
-      : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again.`;
+      ? (kept
+        ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。原来的链接结果跟着这条，这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`
+        : `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`)
+      : (kept
+        ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}.`
+        : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
   }
   const removed = text.match(/已删掉 (\d+) 条重复|Removed (\d+) duplicate/);
   if (removed) {
@@ -5899,13 +5909,16 @@ async function undoRemoval(entry, button) {
           delete node.dataset.healthDelete;
           node.dataset.healthRestore = '1';
           node.textContent = healthDeleteRestoredCopy();
-        } else node.textContent = language === 'zh'
+        } else {
+          node.dataset.healthRestore = keptCheck ? 'kept' : 'none';
+          node.textContent = language === 'zh'
           ? (keptCheck
             ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。原来的链接结果跟着这条，这次没有再打开地址。目录建议现在 ${suggestionCount} 条${backInSuggestions ? '，这一条也回到建议里' : ''}。`
             : `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`)
           : (keptCheck
             ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}${backInSuggestions ? '. This one is suggested again' : ''}.`
             : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
+        }
       }
     });
   } catch (error) {

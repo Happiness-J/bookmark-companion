@@ -17833,3 +17833,150 @@ test('library search and folder changes recount the scope and rewrite both langu
     await new Promise(done => server.close(done));
   }
 });
+
+test('removing a marked duplicate drops that saved result, and undo keeps it after a language switch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1400, height: 1000 } });
+    const failed = (marked) => ({ status: 'not-found', kind: 'not-found', httpStatus: 404, checkedAt: 2, checked: [{ status: 'not-found', httpStatus: 404, checkedAt: 2 }], consecutiveFailures: 1, reviewFlaggedAt: marked ? 2 : null });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: '书签栏', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://pair.example/gone', parentId: 'shelf', index: 0 },
+        { id: 'gone-copy', title: 'Gone page copy', url: 'https://pair.example/gone', parentId: 'shelf', index: 1 },
+        { id: 'moved', title: 'Moved page', url: 'https://pair.example/moved', parentId: 'shelf', index: 2 },
+        { id: 'moved-copy', title: 'Moved page copy', url: 'https://pair.example/moved', parentId: 'shelf', index: 3 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(checks => { window.testData.checks = checks; }, {
+      gone: failed(true),
+      'gone-copy': failed(false),
+      moved: { status: 'redirect', kind: 'redirect', httpStatus: 302, checkedAt: 3, checked: [{ status: 'redirect', httpStatus: 302, checkedAt: 3 }], consecutiveFailures: 0, reviewFlaggedAt: null },
+      'moved-copy': { status: 'redirect', kind: 'redirect', httpStatus: 302, checkedAt: 3, checked: [{ status: 'redirect', httpStatus: 302, checkedAt: 3 }], consecutiveFailures: 0, reviewFlaggedAt: null },
+      aside: failed(false),
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const before = await page.locator('.duplicate-health-cross').innerText();
+    assert.match(before, /2 组已有链接结果，其中 1 组含失效，一共 2 条失效/);
+    assert.match(before, /其中 1 条标了再查/);
+    assert.match(before, /已保存的检查结果 4 条，其中失效 2 条/);
+    const gone = page.locator('.duplicate-group').filter({ hasText: 'Gone page' });
+    assert.match(await gone.innerText(), /已标记待复查|标了再查|打不开/);
+    await gone.getByRole('radio', { name: '留下' }).nth(1).check();
+    await gone.getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
+    assert.match(await page.locator('.duplicate-health-cross').innerText(), /一共 2 条失效/);
+    await gone.getByRole('button', { name: '删掉其余 1 条' }).click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /删掉 1 条/);
+    assert.match(confirm, /Gone page/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('链接结果跟着离开这个范围'));
+    const removed = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(removed, /已删除 1 条/);
+    assert.match(removed, /留下的那条，链接结果还在/);
+    assert.match(removed, /当前范围的重复组 1 组/);
+    assert.match(removed, /其中 0 组含失效，一共 0 条失效/);
+    assert.match(removed, /已保存的检查结果 3 条，其中失效 1 条/);
+    assert.match(removed, /这次检查没有删除书签/);
+    const stored = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      return shelf.children.map(item => ({ title: item.title, status: window.testData.checks[item.id]?.status || '', marked: Boolean(window.testData.checks[item.id]?.reviewFlaggedAt) }));
+    });
+    assert.deepEqual(stored.map(item => item.title).sort(), ['Gone page copy', 'Moved page', 'Moved page copy']);
+    assert.equal(stored.find(item => item.title === 'Gone page copy').marked, false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.innerText || '').includes('left this scope'));
+    const english = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(english, /Removed 1/);
+    assert.match(english, /The link result on 1 removed bookmark left this scope/);
+    assert.match(english, /The link result on the one you kept stays/);
+    assert.match(english, /Saved checks: 3, including 1 link that did not open/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.innerText || '').includes('This line is the removal from'));
+    const drawer = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(drawer, /This scope, “书签栏 \/ Drawer”, now has 1/);
+    assert.match(drawer, /Duplicate groups were counted again: 0/);
+    assert.match(drawer, /Saved checks: 1, including 1 link that did not open/);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').waitFor();
+    const health = await page.locator('#health-confirm').innerText();
+    assert.match(health, /look at 1 bookmark/);
+    assert.match(health, /Kept broken duplicates: 0/);
+    assert.match(health, /Marked to look at again: 0/);
+    assert.match(health, /does not narrow to duplicate groups/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('.bookmark-row.just-confirmed').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('The earlier link result stays with it'));
+    const progress = await page.locator('#check-progress').innerText();
+    assert.match(progress, /This scope now has 4/);
+    assert.match(progress, /Saved checks: 4/);
+    assert.match(progress, /No address was opened again/);
+    assert.doesNotMatch(progress, /no new check yet/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('原来的链接结果跟着这条'));
+    const chineseProgress = await page.locator('#check-progress').innerText();
+    assert.match(chineseProgress, /现在有 4 条/);
+    assert.match(chineseProgress, /已保存的检查结果 4 条/);
+    assert.doesNotMatch(chineseProgress, /还没有新的检查结果/);
+    const chineseToast = await page.locator('#toast').innerText();
+    assert.match(chineseToast, /已撤销这次删除/);
+    assert.match(chineseToast, /原来的链接结果跟着这一条回来了/);
+    assert.match(chineseToast, /一共 2 条失效/);
+    assert.doesNotMatch(chineseToast, /duplicate group|Review inbox|new bookmark/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.waitForFunction(() => (document.querySelector('.duplicate-health-cross')?.innerText || '').includes('一共 2 条失效'));
+    const restored = await page.locator('.duplicate-health-cross').innerText();
+    assert.match(restored, /其中 1 条标了再查/);
+    assert.match(restored, /已保存的检查结果 4 条，其中失效 2 条/);
+    const back = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const item = shelf.children.find(child => child.title === 'Gone page');
+      const check = item ? window.testData.checks[item.id] : null;
+      return { status: check?.status || '', marked: Boolean(check?.reviewFlaggedAt) };
+    });
+    assert.equal(back.status, 'not-found');
+    assert.equal(back.marked, true);
+    const listed = await page.locator('#duplicates-list').innerText();
+    assert.match(listed, /一次最多 20 组/);
+    assert.match(listed, /已选 0 \/ 这一页 2 组/);
+    assert.equal(await page.getByRole('button', { name: '确认并处理所选 0 组' }).isDisabled(), true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
