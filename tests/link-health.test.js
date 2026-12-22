@@ -512,6 +512,10 @@ test('stopping marks only the bookmarks that have no finished result', () => {
   const open = markStoppedHealthItems(items, { ok:{ status:'online' } }, 5, ['slow']);
   assert.equal(open.checks.slow.reason, 'in-flight');
   assert.equal(open.checks.later.reason, 'stopped');
+  const queued = markStoppedHealthItems(items.slice(0, 2), { ok:{ status:'online' }, later:{ status:'online', checkedAt: 1 } }, 9);
+  assert.equal(queued.notChecked, 1);
+  assert.equal(queued.checks.later.status, 'online');
+  assert.equal(queued.checks.slow.reason, 'stopped');
   assert.match(describeHealthCheck(open.checks.slow, 'en').why, /still waiting/);
   assert.match(describeHealthCheck(open.checks.later, 'zh').why, /还没轮到/);
 });

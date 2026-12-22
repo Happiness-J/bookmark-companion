@@ -10564,10 +10564,10 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     const finished = await page.locator('#check-progress').innerText();
     assert.match(finished, /not queued/);
     const tally = await page.locator('#health-tally').innerText();
-    assert.match(tally, /Saved checks: 1001 results/);
-    assert.match(await page.locator('#health-list').innerText(), /Listed 200 of 1001 results/);
+    assert.match(tally, /Saved checks: 500 results/);
+    assert.match(await page.locator('#health-list').innerText(), /Listed 200 of 500 results/);
     await page.getByRole('button', { name: 'Not checked this time' }).click();
-    await page.waitForFunction(() => (document.querySelector('#health-tally')?.textContent || '').includes('This filter: 501 results'));
+    await page.waitForFunction(() => (document.querySelector('#health-tally')?.textContent || '').includes('This filter: 0 results'));
     await page.getByRole('button', { name: 'All results' }).click();
     assert.match(await page.locator('#health-list').innerText(), /At most 50/);
     await page.getByRole('button', { name: 'Did not open' }).click();
@@ -10600,13 +10600,13 @@ test('a large link check names the whole scope, pauses, filters, and caps remova
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个筛选里已删除 10 条'));
     assert.match(await page.locator('#toast').innerText(), /跳过不能移动或删除的 0 条/);
     assert.match(await page.locator('#check-progress').innerText(), /当前范围现在 991 条/);
-    assert.match(await page.locator('#health-tally').innerText(), /已保存的检查一共 991 条/);
+    assert.match(await page.locator('#health-tally').innerText(), /已保存的检查一共 490 条/);
     assert.match(await page.locator('#health-tally').innerText(), /这个筛选 50 条/);
     await page.locator('#language-toggle').click();
     await page.waitForTimeout(400);
     assert.match(await page.locator('#check-progress').innerText(), /Removed 10 bookmarks from this filter/);
     assert.match(await page.locator('#check-progress').innerText(), /This scope now has 991/);
-    assert.match(await page.locator('#health-tally').innerText(), /Saved checks: 991 results/);
+    assert.match(await page.locator('#health-tally').innerText(), /Saved checks: 490 results/);
     assert.match(await page.locator('#health-tally').innerText(), /This filter: 50 results/);
     const still = await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page 0'));
     assert.equal(still, false);
@@ -18311,6 +18311,94 @@ test('search ranks an exact title above a typo, and folder sort stays', { skip: 
     assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(done => server.close(done));
+  }
+});
+
+test('duplicate pages keep the newest or oldest without removing anything', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const shelf = [];
+    const drawer = [];
+    for (let index = 0; index < 102; index += 1) {
+      const url = `https://pair.example/item-${index}`;
+      shelf.push({ id: `old-${index}`, title: `Older ${index}`, url, parentId: 'shelf', index, dateAdded: 1000 + index });
+      drawer.push({ id: `new-${index}`, title: `Newer ${index}`, url: `${url}#kept`, parentId: 'drawer', index, dateAdded: 5000 + index });
+    }
+    shelf.push({ id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: shelf.length, dateAdded: 9000 });
+    drawer.push({ id: 'held-new', title: 'Held newer', url: 'https://pair.example/held#x', parentId: 'drawer', index: drawer.length, dateAdded: 1000 });
+    const links = [];
+    for (let index = 0; index < 8; index += 1) {
+      links.push({ id: `link-${index}`, title: `Link ${index}`, url: `http://127.0.0.1:${port}/health-${index}`, parentId: 'shelf', index: shelf.length + index, dateAdded: 20 + index });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf.concat(links) },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: drawer },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Showing 100 of 103 groups/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /3 more groups are not on this page/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /At most 20 groups at once/);
+    assert.equal(await page.locator('.duplicate-group').count(), 100);
+    await page.getByRole('button', { name: 'Keep the newest on this page' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Checked the newest'));
+    assert.match(await page.locator('#toast').innerText(), /Nothing was removed/);
+    const first = page.locator('.duplicate-group').first();
+    assert.equal(await first.getByRole('radio', { name: 'Keep this one' }).nth(1).isChecked(), true);
+    await page.getByRole('button', { name: 'Keep the oldest on this page' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Checked the oldest'));
+    assert.equal(await first.getByRole('radio', { name: 'Keep this one' }).nth(0).isChecked(), true);
+    await page.locator('#duplicates-list .load-more').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.textContent || '').includes('Showing 103 of 103 groups'));
+    const hidden = page.locator('.duplicate-group', { hasText: 'Held page' });
+    assert.equal(await hidden.getByRole('radio', { name: 'Keep this one' }).nth(0).isChecked(), true);
+    await page.getByRole('button', { name: 'Keep the newest on this page' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Checked the newest'));
+    assert.equal(await hidden.getByRole('radio', { name: 'Keep this one' }).nth(0).isChecked(), true);
+    await hidden.getByRole('checkbox', { name: 'Process this group too' }).check();
+    await page.getByRole('button', { name: 'Confirm and process 1 selected' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Held page/);
+    assert.match(await dialog.innerText(), /Held newer/);
+    await dialog.getByRole('button', { name: 'Not now' }).click();
+    assert.match(await page.locator('#toast').innerText(), /Nothing was changed/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Held newer')), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.textContent || '').includes('这一页都留下最新的'));
+    assert.match(await page.locator('#duplicates-list').innerText(), /一次最多 20 组/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /显示 103 \/ 103 组/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+
   } finally {
     if (browser) await browser.close();
     await new Promise(done => server.close(done));

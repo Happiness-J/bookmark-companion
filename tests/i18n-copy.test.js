@@ -441,6 +441,12 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.match(app, /网站名的大小写仍算一样/);
   assert.match(strings.en.duplicateOneAtATime, /At most 20 groups/);
   assert.match(strings.zh.duplicateOneAtATime, /一次最多 20 组/);
+  assert.match(strings.en.duplicateKeepNewest, /Keep the newest on this page/);
+  assert.match(strings.zh.duplicateKeepNewest, /这一页都留下最新的/);
+  assert.match(strings.en.duplicateKeepOldest, /Keep the oldest on this page/);
+  assert.match(strings.zh.duplicateKeepOldest, /这一页都留下最早的/);
+  assert.match(strings.en.duplicateKeptByAge, /Nothing was removed/);
+  assert.match(strings.zh.duplicateKeptByAge, /还没有删除/);
   assert.match(strings.en.duplicatesHow, /not its own group/);
   assert.match(strings.zh.duplicatesHow, /不会单独成组/);
   assert.match(strings.en.duplicateBatchPartial, /remaining groups were left/);
