@@ -259,6 +259,10 @@ export function createSelectionState() {
       count = Math.max(0, nextCount || 0);
       index = -1;
     },
+    clear() {
+      index = -1;
+      return index;
+    },
     move(key) {
       index = moveSelectionIndex(key, index, count);
       return index;

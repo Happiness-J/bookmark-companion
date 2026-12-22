@@ -204,6 +204,16 @@ test('selection state survives empty resets and Home/End moves', () => {
   assert.equal(state.shouldOpen('Enter'), true);
 });
 
+test('clearing a search highlight leaves the result count', () => {
+  const state = createSelectionState();
+  state.reset(4);
+  assert.equal(state.move('End'), 3);
+  assert.equal(state.clear(), -1);
+  assert.equal(state.count, 4);
+  assert.equal(state.shouldOpen('Enter'), false);
+  assert.equal(state.move('ArrowDown'), 0);
+});
+
 test('field weights are frozen with title above URL above path and notes', () => {
   assert.equal(Object.isFrozen(FIELD_WEIGHTS), true);
   assert.deepEqual({ ...FIELD_WEIGHTS }, { title: 3, url: 2, path: 1, notes: 1 });

@@ -17390,9 +17390,18 @@ test('keyboard journey keeps search text, marks the current view, and reaches un
     await page.locator('#search-input').focus();
     await page.keyboard.type('Kept');
     await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('#search-input').getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), 'Kept page copy');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#search-input').inputValue(), 'Kept');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.equal(await page.locator('#search-input').getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+    assert.equal(await page.locator('#library-list').getAttribute('aria-activedescendant'), null);
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), 'Kept page');
+    await page.keyboard.press('Escape');
     assert.equal(await page.locator('#search-input').getAttribute('role'), 'combobox');
     assert.equal(await page.locator('#library-list').getAttribute('role'), 'listbox');
     const remove = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page copy' }).getByRole('button', { name: 'Remove bookmark' });

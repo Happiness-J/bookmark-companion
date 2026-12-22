@@ -8342,6 +8342,10 @@ $('#search-input').addEventListener('keydown',event=>{
   if (event.key === 'Escape' && $('#search-input').value) {
     event.preventDefault();
     event.stopPropagation();
+    if (selectionState.index >= 0) {
+      selectionState.clear();
+      highlightLibrarySelection();
+    }
     return;
   }
   if (!$('#search-input').value.trim() || !libraryRows.length) return;
