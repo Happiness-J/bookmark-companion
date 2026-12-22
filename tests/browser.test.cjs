@@ -16076,7 +16076,7 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.evaluate(() => {
       window.testData.metadata = {
-        noted: { note: 'Keep this note', tags: ['guide', 'local'], suggestedFolderId: 'drawer' },
+        noted: { note: 'Keep this note', summary: 'Hand brief', tags: ['guide', 'local'], suggestedFolderId: 'drawer' },
         tagged: { tags: ['guide'], suggestedFolderId: 'drawer' },
         plain: { suggestedFolderId: 'drawer' },
         held: { note: 'Stay note', tags: ['held'], suggestedFolderId: 'drawer' },
@@ -16096,14 +16096,15 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
     assert.equal(await page.locator('#organize-list').getByText('Held page').count(), 0);
     await page.locator('#apply-suggestions').click();
     await page.clickConfirm(true);
-    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('The note and tags stay on the same bookmark'));
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('The note, the summary and the tags stay'));
     const result = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
     assert.match(result, /Moved 3/);
     assert.match(result, /Accepted 3 suggestions this time/);
     assert.match(result, /This scope “Shelf” has 0 folder suggestions now/);
     assert.match(result, /0 skipped folder suggestions in all/);
-    assert.match(result, /Of the accepted 3 bookmarks, 1 bookmark has a note and 2 bookmarks have tags/);
+    assert.match(result, /Of the accepted 3 bookmarks, 1 bookmark has a note, 1 bookmark has a summary and 2 bookmarks have tags/);
     assert.match(result, /1 bookmark has both a note and tags/);
+    assert.match(result, /The note, the summary and the tags stay/);
     assert.match(result, /went with it to the new folder/);
     assert.match(result, /Nothing was copied/);
     assert.doesNotMatch(result, /Keep this note|guide|local|Stay note/);
@@ -16122,6 +16123,7 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
       },
     }));
     assert.equal(stored.noted.note, 'Keep this note');
+    assert.equal(stored.noted.summary, 'Hand brief');
     assert.deepEqual(stored.noted.tags, ['guide', 'local']);
     assert.deepEqual(stored.tagged.tags, ['guide']);
     assert.equal(stored.plain.note, undefined);
@@ -16137,20 +16139,21 @@ test('accepted analysis suggestions keep the note and tags, in both languages', 
     assert.match(chinese, /这次接受了 3 条/);
     assert.match(chinese, /目录建议现在 0 条/);
     assert.match(chinese, /已跳过的目录建议一共 0 条/);
-    assert.match(chinese, /接受的 3 条里，有笔记 1 条，有标签 2 条/);
+    assert.match(chinese, /接受的 3 条里，有笔记 1 条，有摘要 1 条，有标签 2 条/);
     assert.match(chinese, /其中 1 条笔记和标签都有/);
+    assert.match(chinese, /笔记、摘要和标签还在原来的编号上/);
     assert.match(chinese, /还在原来的编号上/);
     assert.match(chinese, /没有另存一份/);
     assert.doesNotMatch(chinese, /Keep this note|guide/);
     const chineseToast = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
-    assert.match(chineseToast, /有笔记 1 条，有标签 2 条/);
+    assert.match(chineseToast, /有笔记 1 条，有摘要 1 条，有标签 2 条/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
-    assert.match(await page.locator('#organize-result').innerText(), /The note and tags stay on the same bookmark/);
+    assert.match(await page.locator('#organize-result').innerText(), /The note, the summary and the tags stay/);
     await page.locator('#scope-select').selectOption('drawer');
     await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('accepted 3 bookmarks'));
     const drawerResult = (await page.locator('#organize-result').innerText()).replace(/\s+/g, ' ');
-    assert.match(drawerResult, /Of the accepted 3 bookmarks, 1 bookmark has a note and 2 bookmarks have tags/);
+    assert.match(drawerResult, /1 bookmark has a summary/);
     assert.match(drawerResult, /went with it to the new folder/);
     assert.doesNotMatch(drawerResult, /Keep this note|guide|local/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);

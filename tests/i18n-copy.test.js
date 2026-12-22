@@ -1015,12 +1015,15 @@ test('accepted suggestions keep the note and tags in both languages', () => {
   assert.match(app, /function suggestionTagFacts/);
   assert.match(app, /function batchTagKeepCopy/);
   assert.match(app, /batch-tag-keep/);
-  assert.match(app, /笔记和标签还在原来的编号上，跟着这条去了新目录，没有另存一份/);
-  assert.match(app, /The note and tags stay on the same bookmark and went with it to the new folder/);
-  assert.match(app, /接受的 \$\{moved\} 条本来就没有笔记或标签/);
-  assert.match(app, /had no note or tags/);
-  assert.match(app, /放回去的 \$\{moved\} 条里，有笔记/);
-  assert.match(app, /put back, \$\{englishCount\(notes, 'bookmark'\)\}/);
+  assert.match(app, /还在原来的编号上，跟着这条去了新目录，没有另存一份/);
+  assert.match(app, /went with it to the new folder/);
+  assert.match(app, /function batchKeptParts/);
+  assert.match(app, /有摘要 \$\{summaries\} 条/);
+  assert.match(app, /have a summary/);
+  assert.match(app, /接受的 \$\{moved\} 条本来就没有笔记、摘要或标签/);
+  assert.match(app, /had no note, summary or tags/);
+  assert.match(app, /放回去的 \$\{moved\} 条里，\$\{kept\}/);
+  assert.match(app, /put back, \$\{kept\}/);
   assert.match(app, /batchSuggestionTags/);
 });
 

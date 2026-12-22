@@ -5355,42 +5355,78 @@ function suggestionTagFacts(ids) {
   const list = [...new Set((ids || []).filter(id => typeof id === 'string' && id))];
   let notes = 0;
   let tags = 0;
+  let summaries = 0;
   for (const id of list) {
     const entry = metadata[id];
     if (entryHasNote(entry)) notes += 1;
     if (entryHasTags(entry)) tags += 1;
+    if (entryHasWrittenSummary(entry)) summaries += 1;
   }
-  return { moved: list.length, notes, tags, both: list.filter(id => entryHasNote(metadata[id]) && entryHasTags(metadata[id])).length };
+  return {
+    moved: list.length,
+    notes,
+    tags,
+    summaries,
+    both: list.filter(id => entryHasNote(metadata[id]) && entryHasTags(metadata[id])).length,
+  };
+}
+function batchKeptParts(notes, summaries, tags, zh) {
+  const parts = [
+    notes ? (zh ? `有笔记 ${notes} 条` : `${englishCount(notes, 'bookmark')} ${notes === 1 ? 'has' : 'have'} a note`) : '',
+    summaries ? (zh ? `有摘要 ${summaries} 条` : `${englishCount(summaries, 'bookmark')} ${summaries === 1 ? 'has' : 'have'} a summary`) : '',
+    tags ? (zh ? `有标签 ${tags} 条` : `${englishCount(tags, 'bookmark')} ${tags === 1 ? 'has' : 'have'} tags`) : '',
+  ].filter(Boolean);
+  if (!parts.length) return '';
+  if (zh) return parts.join('，');
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts[0]}, ${parts[1]} and ${parts[2]}`;
+}
+function batchKeptNames(notes, summaries, tags, zh) {
+  const parts = [
+    notes ? (zh ? '笔记' : 'note') : '',
+    summaries ? (zh ? '摘要' : 'summary') : '',
+    tags ? (zh ? '标签' : 'tags') : '',
+  ].filter(Boolean);
+  if (!parts.length) return zh ? '笔记、摘要或标签' : 'note, summary or tags';
+  if (zh) return parts.length === 3 ? '笔记、摘要和标签' : parts.join('和');
+  if (parts.length === 1) return parts[0] === 'tags' ? 'tags' : `the ${parts[0]}`;
+  if (parts.length === 2) return `the ${parts[0]} and the ${parts[1]}`;
+  return 'the note, the summary and the tags';
 }
 function batchTagKeepCopy(facts) {
-  const counts = facts || { moved: 0, notes: 0, tags: 0, both: 0 };
+  const counts = facts || { moved: 0, notes: 0, tags: 0, summaries: 0, both: 0 };
   const moved = Number(counts.moved) || 0;
   const notes = Number(counts.notes) || 0;
   const tags = Number(counts.tags) || 0;
+  const summaries = Number(counts.summaries) || 0;
   const both = Number(counts.both) || 0;
   if (!moved) return '';
   const zh = language === 'zh';
   const undone = batchMoveResult?.undone === true;
+  const kept = batchKeptParts(notes, summaries, tags, zh);
+  const names = batchKeptNames(notes, summaries, tags, zh);
+  const plural = zh || [notes, summaries, tags].filter(Boolean).length !== 1 || tags > 0;
   if (undone) {
-    if (!notes && !tags) return zh
-      ? `放回去的 ${moved} 条本来就没有笔记或标签。没有另存一份。`
-      : `${englishCount(moved, 'bookmark')} put back had no note or tags. Nothing was copied.`;
+    if (!kept) return zh
+      ? `放回去的 ${moved} 条本来就没有笔记、摘要或标签。没有另存一份。`
+      : `${englishCount(moved, 'bookmark')} put back had no note, summary or tags. Nothing was copied.`;
     const bothLine = both
       ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
       : '';
     return zh
-      ? `放回去的 ${moved} 条里，有笔记 ${notes} 条，有标签 ${tags} 条。${bothLine}笔记和标签还在原来的编号上，没有另存一份。`
-      : `Of the ${englishCount(moved, 'bookmark')} put back, ${englishCount(notes, 'bookmark')} ${notes === 1 ? 'has' : 'have'} a note and ${englishCount(tags, 'bookmark')} ${tags === 1 ? 'has' : 'have'} tags. ${bothLine}The note and tags stay on the same bookmark. Nothing was copied.`;
+      ? `放回去的 ${moved} 条里，${kept}。${bothLine}${names}还在原来的编号上，没有另存一份。`
+      : `Of the ${englishCount(moved, 'bookmark')} put back, ${kept}. ${bothLine}${names[0].toUpperCase()}${names.slice(1)} ${plural ? 'stay' : 'stays'} on the same bookmark. Nothing was copied.`;
   }
-  if (!notes && !tags) return zh
-    ? `接受的 ${moved} 条本来就没有笔记或标签。没有另存一份。`
-    : `The accepted ${englishCount(moved, 'bookmark')} had no note or tags. Nothing was copied.`;
+  if (!kept) return zh
+    ? `接受的 ${moved} 条本来就没有笔记、摘要或标签。没有另存一份。`
+    : `The accepted ${englishCount(moved, 'bookmark')} had no note, summary or tags. Nothing was copied.`;
   const bothLine = both
     ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
     : '';
   return zh
-    ? `接受的 ${moved} 条里，有笔记 ${notes} 条，有标签 ${tags} 条。${bothLine}笔记和标签还在原来的编号上，跟着这条去了新目录，没有另存一份。`
-    : `Of the accepted ${englishCount(moved, 'bookmark')}, ${englishCount(notes, 'bookmark')} ${notes === 1 ? 'has' : 'have'} a note and ${englishCount(tags, 'bookmark')} ${tags === 1 ? 'has' : 'have'} tags. ${bothLine}The note and tags stay on the same bookmark and went with it to the new folder. Nothing was copied.`;
+    ? `接受的 ${moved} 条里，${kept}。${bothLine}${names}还在原来的编号上，跟着这条去了新目录，没有另存一份。`
+    : `Of the accepted ${englishCount(moved, 'bookmark')}, ${kept}. ${bothLine}${names[0].toUpperCase()}${names.slice(1)} ${plural ? 'stay' : 'stays'} on the same bookmark and went with it to the new folder. Nothing was copied.`;
 }
 function inboxItemsNow() {
   const looking = $('#scope-select')?.value || 'all';
