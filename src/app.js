@@ -356,6 +356,7 @@ function currentProviderStatus() {
       ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
       : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.';
   }
+  if (kind === 'profile-saved') return profileSavedCopy(status?.dataset.profileRenamed === '1');
   if (kind === 'profile-deleted') {
     return language === 'zh'
       ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
@@ -8128,6 +8129,23 @@ function showProtectionStatus(active) {
   node.dataset.localSave = '1';
   node.textContent = protectionStatusMessage(active);
 }
+function savedProfileId() {
+  const selected = $('#profile-select')?.value || '';
+  return (Array.isArray(profiles) ? profiles : []).some(item => item.id === selected) ? selected : '';
+}
+function profileSavedCopy(renamed) {
+  const count = Array.isArray(profiles) ? profiles.length : 0;
+  const countLine = language === 'zh'
+    ? `现在有 ${count} 个配置。`
+    : `${englishCount(count, 'profile')} saved.`;
+  return language === 'zh'
+    ? (renamed
+      ? `已改这个配置的名称、地址和模型。密钥没有保存。${countLine}这次没有发送请求，书签没有改动。`
+      : `已保存这个配置的地址和模型。密钥没有保存。${countLine}这次没有发送请求，书签没有改动。`)
+    : (renamed
+      ? `Renamed this profile and saved its address and model. The key is not saved. ${countLine} No request was sent and bookmarks were not changed.`
+      : `Saved this profile’s address and model. The key is not saved. ${countLine} No request was sent and bookmarks were not changed.`);
+}
 function protectionDraftMessage(peer = false) {
   if (peer) {
     return language === 'zh'
@@ -8202,14 +8220,25 @@ $('#save-profile').addEventListener('click',async()=>{
         : (language === 'zh' ? '这个地址或模型没法用，所以没有保存配置。密钥不会保存。' : 'That address or model cannot be used, so the setup was not saved. The key is not saved.'));
     return toast(message);
   }
-  const existing = (Array.isArray(profiles) ? profiles : []).find(item=>item.name===name);
-  const profile = {id:existing?.id || crypto.randomUUID(),name,baseUrl,model,embeddingModel:$('#embedding-model').value.trim()};
+  const list = Array.isArray(profiles) ? profiles : [];
+  const selectedId = savedProfileId();
+  const named = list.find(item => item.name === name);
+  if (named && named.id !== selectedId) {
+    return toast(language === 'zh'
+      ? '已经有同名配置。改一个没被占用的名称，或先在下拉框里选中那一个再保存。这次没有另存。密钥不会保存。'
+      : 'A profile already has that name. Use another name, or choose that profile before saving. Nothing else was saved. The key is not saved.');
+  }
+  const renamed = Boolean(selectedId && list.some(item => item.id === selectedId && item.name !== name));
+  const profile = {id:selectedId || named?.id || crypto.randomUUID(),name,baseUrl,model,embeddingModel:$('#embedding-model').value.trim()};
   const previous = profiles;
-  profiles = [profile,...profiles.filter(item=>item.id!==profile.id)].slice(0,30);
+  profiles = [profile,...list.filter(item=>item.id!==profile.id)].slice(0,30);
   try {
     await chrome.storage.local.set({profiles});
     renderProfiles();
     $('#profile-select').value = profile.id;
+    providerStatus('profile-saved', profileSavedCopy(renamed));
+    const status = $('#ai-status');
+    if (status) status.dataset.profileRenamed = renamed ? '1' : '0';
   } catch (error) {
     profiles = previous;
     renderProfiles();
