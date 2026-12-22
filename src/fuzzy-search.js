@@ -7,12 +7,13 @@
 // notes (a note the person wrote, plus the stored summary and tags).
 //
 // Matching model: every whitespace-separated token must match at least one
-// field. A token matches a field when it appears as a substring (exact) or
+// field. A token matches a field when it appears as a substring (exact),
 // as an ordered subsequence (fuzzy: characters in order, gaps allowed, so
-// omissions such as "gthb" still find "GitHub"). Subsequence matching does
-// NOT tolerate transpositions or substitutions ("githbu" does not match
-// "github"). Exact substring matches always outrank subsequence matches,
-// and title matches outrank URL matches, which outrank path/notes matches.
+// omissions such as "gthb" still find "GitHub"), or, for a Latin word of
+// four letters or more, with exactly one extra, missing, swapped, or
+// wrong letter ("githbu" still finds "GitHub"). Exact substring matches
+// always outrank subsequence matches, which outrank that one-edit typo.
+// Title matches outrank URL matches, which outrank path/notes matches.
 
 export const FIELD_WEIGHTS = Object.freeze({ title: 3, url: 2, path: 1, notes: 1 });
 
@@ -20,6 +21,7 @@ export const FIELD_WEIGHTS = Object.freeze({ title: 3, url: 2, path: 1, notes: 1
 // hit can never lose to a fuzzy one, however long the fuzzy needle is.
 const EXACT_BASE_SCORE = 10000;
 const FUZZY_MAX_SCORE = 9000;
+const TYPO_MAX_SCORE = 80;
 
 function normalizeText(value) {
   return String(value || '').trim().toLocaleLowerCase();
@@ -117,6 +119,64 @@ export function fuzzyFieldScore(needle, text) {
   return Math.min(score, FUZZY_MAX_SCORE);
 }
 
+// One wrong, extra, missing, or swapped letter. Latin words of four letters
+// or more only, so a short fragment does not pull in unrelated titles.
+// The score stays under every subsequence hit.
+function typoFieldScore(needle, text) {
+  const query = normalizeText(needle);
+  const haystack = normalizeText(text);
+  if (query.length < 4 || !haystack) return null;
+  if ([...query].some(char => !/[a-z0-9]/i.test(char))) return null;
+  let best = null;
+  const consider = (word, start) => {
+    if (!oneEditApart(query, word)) return;
+    let score = 40 + Math.max(query.length, word.length);
+    if (start === 0) score += 8;
+    if (best === null || score > best) best = score;
+  };
+  let word = '';
+  let start = 0;
+  for (let index = 0; index <= haystack.length; index += 1) {
+    const char = haystack[index] || ' ';
+    if (/[a-z0-9]/i.test(char)) {
+      if (!word) start = index;
+      word += char;
+    } else if (word) {
+      consider(word, start);
+      word = '';
+    }
+  }
+  return best === null ? null : Math.min(best, TYPO_MAX_SCORE);
+}
+
+function oneEditApart(left, right) {
+  if (left === right) return false;
+  const gap = left.length - right.length;
+  if (Math.abs(gap) > 1) return false;
+  if (gap === 0) {
+    let swapped = false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (left[index] === right[index]) continue;
+      if (swapped) return false;
+      const transposed = index + 1 < left.length && left[index] === right[index + 1] && left[index + 1] === right[index];
+      swapped = true;
+      if (transposed) index += 1;
+    }
+    return swapped;
+  }
+  const longer = gap > 0 ? left : right;
+  const shorter = gap > 0 ? right : left;
+  let offset = 0;
+  for (let index = 0; index < shorter.length; index += 1) {
+    if (shorter[index] !== longer[index + offset]) {
+      if (offset) return false;
+      offset = 1;
+      if (shorter[index] !== longer[index + offset]) return false;
+    }
+  }
+  return true;
+}
+
 function bookmarkFields(bookmark, metadataEntry = {}) {
   const tags = (Array.isArray(metadataEntry.tags) ? metadataEntry.tags : [])
     .filter(value => typeof value === 'string' && value.trim()).join(' ');
@@ -138,7 +198,10 @@ export function scoreTokenForBookmark(token, bookmark, metadataEntry = {}) {
   const fields = bookmarkFields(bookmark, metadataEntry);
   let best = null;
   for (const [field, weight] of Object.entries(FIELD_WEIGHTS)) {
-    const fieldScore = fuzzyFieldScore(token, fields[field]);
+    const fuzzyScore = fuzzyFieldScore(token, fields[field]);
+    const fieldScore = fuzzyScore !== null && fuzzyScore >= EXACT_BASE_SCORE
+      ? fuzzyScore
+      : (typoFieldScore(token, fields[field]) ?? fuzzyScore);
     if (fieldScore === null) continue;
     const weighted = fieldScore * weight;
     if (best === null || weighted > best) best = weighted;

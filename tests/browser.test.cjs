@@ -18207,3 +18207,112 @@ test('an update names kept data once, export counts round-trip, and a full store
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('search ranks an exact title above a typo, and folder sort stays', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'zeta', title:'Zeta page', url:'https://example.com/zeta', parentId:'shelf', index:0, dateAdded:100 },
+        { id:'alpha', title:'Alpha page', url:'https://example.com/alpha', parentId:'shelf', index:1, dateAdded:300 }
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'middle', title:'Middle page', url:'https://example.com/middle', parentId:'drawer', index:0, dateAdded:200 }
+      ]}
+    ]}] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent));
+    assert.deepEqual(await titles(), ['Alpha page', 'Middle page', 'Zeta page']);
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => document.querySelector('#library-list .list-label')?.textContent === 'By title');
+    assert.deepEqual(await titles(), ['Alpha page', 'Middle page', 'Zeta page']);
+    await page.locator('#library-sort').selectOption('folder');
+    await page.waitForFunction(() => document.querySelector('#library-list .list-label')?.textContent === 'By folder');
+    assert.deepEqual(await titles(), ['Middle page', 'Alpha page', 'Zeta page']);
+    await page.locator('#library-sort').selectOption('recent');
+    await page.waitForFunction(() => document.querySelector('#library-list .list-label')?.textContent === 'Recently added');
+    assert.deepEqual(await titles(), ['Alpha page', 'Middle page', 'Zeta page']);
+    await page.locator('#library-sort').selectOption('folder');
+    await page.waitForFunction(() => window.testData.librarySort === 'folder');
+    await page.evaluate(async () => {
+      const kept = await window.chrome.storage.local.get({ librarySort: 'recent' });
+      document.querySelector('#library-sort').value = 'recent';
+      document.querySelector('#library-sort').value = kept.librarySort;
+      document.querySelector('#library-sort').dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelector('#library-list .list-label')?.textContent === 'By folder');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.deepEqual(await titles(), ['Middle page', 'Alpha page', 'Zeta page']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#library-list .list-label').textContent(), '按目录');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+
+    await page.locator('#search-input').fill('Alpha');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    assert.match(await page.locator('#library-list').innerText(), /Matched title/);
+    await page.locator('#search-input').fill('Alph');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    await page.locator('#search-input').fill('Zlpha');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Alpha page') && (document.querySelector('#library-list')?.innerText || '').includes('Library only'));
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
+    assert.match(await page.locator('#library-count').textContent(), /one letter wrong/);
+    await page.locator('#search-input').fill('Axxha');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('No bookmarks match that search'));
+    assert.match(await page.locator('#library-count').textContent(), /Showing 0 of 3/);
+    await page.locator('#search-input').fill('example.com');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    assert.match(await page.locator('#library-list').innerText(), /Matched address/);
+    await page.locator('#search-input').fill('Drawer');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Matched folder'));
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('No bookmarks match that search'));
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Shelf/);
+    await page.locator('#search-input').fill('zeta');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 2 of 2'));
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Shelf/);
+    assert.deepEqual(await titles(), ['Alpha page', 'Zeta page']);
+    await page.locator('#search-input').fill('Page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    assert.equal(await page.locator('#library-sort').isDisabled(), true);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#library-list .list-label')?.textContent === 'By folder');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(done => server.close(done));
+  }
+});

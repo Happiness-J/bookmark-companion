@@ -79,9 +79,17 @@ test('title matches rank above URL-only matches for the same token', () => {
   assert.equal(results[1].id, 'd');
 });
 
-test('transpositions and substitutions do not match (subsequence only)', () => {
-  assert.deepEqual(fuzzySearchBookmarks('githbu', bookmarks, metadata), []);
-  assert.deepEqual(fuzzySearchBookmarks('githxb', bookmarks, metadata), []);
+test('one wrong, extra, missing or swapped letter still matches below a fuzzy hit', () => {
+  const swapped = fuzzySearchBookmarks('githbu', bookmarks, metadata);
+  assert.deepEqual(swapped.map(item => item.id), ['a', 'd']);
+  const fuzzy = fuzzySearchBookmarks('gthb', bookmarks, metadata);
+  assert.ok(fuzzy[0].score > swapped[0].score);
+  assert.deepEqual(fuzzySearchBookmarks('githxb', bookmarks, metadata).map(item => item.id), ['a', 'd']);
+  assert.deepEqual(fuzzySearchBookmarks('githubb', bookmarks, metadata).map(item => item.id), ['a', 'd']);
+  assert.deepEqual(fuzzySearchBookmarks('gihub', bookmarks, metadata).map(item => item.id), ['a', 'd']);
+  // Two edits, or a three-letter fragment, stay unmatched.
+  assert.deepEqual(fuzzySearchBookmarks('githxx', bookmarks, metadata), []);
+  assert.deepEqual(fuzzySearchBookmarks('mdx', bookmarks, metadata), []);
 });
 
 test('empty or blank query returns nothing, and limit is respected', () => {
@@ -94,6 +102,7 @@ test('empty or blank query returns nothing, and limit is respected', () => {
 test('field scores: exact beats fuzzy, title weight beats URL weight', () => {
   assert.ok(fuzzyFieldScore('github', 'GitHub docs') > fuzzyFieldScore('gthb', 'GitHub docs'));
   assert.equal(fuzzyFieldScore('githbu', 'GitHub docs'), null);
+  assert.ok(scoreTokenForBookmark('githbu', bookmarks[0], metadata.a) < fuzzyFieldScore('gthb', 'GitHub docs'));
   assert.equal(fuzzyFieldScore('', 'GitHub docs'), null);
   assert.equal(fuzzyFieldScore('github', ''), null);
   const titleScore = scoreTokenForBookmark('github', bookmarks[0], metadata.a);
