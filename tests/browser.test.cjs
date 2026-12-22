@@ -13596,6 +13596,8 @@ test('an import before bookmark access rewrites the welcome step and keeps the a
     assert.match(notice, /2 added/);
     assert.match(notice, /not listed yet/);
     assert.match(notice, /allow access first, then read the count/);
+    assert.doesNotMatch(notice, /were deleted|was deleted/);
+    assert.equal((await page.locator('#library-count').innerText()).trim(), '');
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     assert.doesNotMatch(await page.locator('#library-list').innerText(), /Fresh page/);
     await page.locator('#language-toggle').click();
@@ -13609,6 +13611,8 @@ test('an import before bookmark access rewrites the welcome step and keeps the a
     assert.match(zhNotice, /还在第 1 步/);
     assert.match(zhNotice, /新增 2 条/);
     assert.match(zhNotice, /先允许访问，再看计数/);
+    assert.doesNotMatch(zhNotice, /已经删掉/);
+    assert.equal((await page.locator('#library-count').innerText()).trim(), '');
     await page.evaluate(() => { window.permissionDecision = true; });
     await page.locator('#grant-bookmarks').click();
     await page.waitForFunction(() => document.querySelector('#onboarding')?.hidden === true);
@@ -14943,7 +14947,8 @@ test('onboarding permission denial keeps a continue path for the current page', 
     const library = await page.locator('#toast').innerText();
     assert.match(library, /leave search empty/);
     assert.match(library, /same button on the welcome card/);
-    assert.match(await page.locator('#library-count').innerText(), /You can continue on this page/);
+    assert.equal((await page.locator('#library-count').innerText()).trim(), '');
+    assert.match(await page.locator('#toast').innerText(), /You can continue on this page/);
     assert.match(await page.locator('#library-list').innerText(), /cannot read titles/);
     assert.equal(await page.locator('#onboarding').isVisible(), true);
     await page.locator('[data-view="organize"]').click();
@@ -14964,7 +14969,8 @@ test('onboarding permission denial keeps a continue path for the current page', 
     assert.match(await page.locator('#permission-status').innerText(), /1 条/);
     await page.locator('[data-view="library"]').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('搜索先留空'));
-    assert.match(await page.locator('#library-count').innerText(), /列不出标题、网址或目录/);
+    assert.equal((await page.locator('#library-count').innerText()).trim(), '');
+    assert.match(await page.locator('#toast').innerText(), /列不出标题、网址或目录/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('leave search empty'));
     assert.deepEqual(errors, []);

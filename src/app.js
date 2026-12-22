@@ -1613,8 +1613,9 @@ function importRollbackFacts(change) {
   const removedRows = history.filter(row => row && row.action === 'remove' && addedIds.has(row.bookmarkId) && activitySettled(row) && !row.undone).length;
   const restored = history.filter(row => row && row.action === 'remove' && addedIds.has(row.bookmarkId) && row.undone && row.restoredId && allBookmarks.some(item => item.id === row.restoredId)).length;
   const still = liveAdded.length;
-  const gone = Math.max(0, (change?.added || 0) - still);
-  return { still, moved, removed: Math.max(removedRows, gone), restored, gone };
+  // Without bookmark access the tree is unread, so an empty list is not a deletion.
+  const gone = hasBookmarkPermission ? Math.max(0, (change?.added || 0) - still) : 0;
+  return { still: hasBookmarkPermission ? still : (change?.added || 0), moved, removed: Math.max(removedRows, gone), restored, gone };
 }
 function importScopeFacts(change) {
   const addedIds = importedBookmarkIds();
@@ -2813,7 +2814,7 @@ function deniedImportLine() {
 }
 function renderLibrary() {
   if (!hasBookmarkPermission) {
-    $('#library-count').textContent = deniedPageLine(); $('#search-scope-hint').textContent = '';
+    $('#library-count').textContent = ''; $('#search-scope-hint').textContent = '';
     syncBookmarkDenial();
     deniedImportLine();
     return empty($('#library-list'), t('permissionBlockedLibrary'));

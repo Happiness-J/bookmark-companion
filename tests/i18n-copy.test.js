@@ -1039,6 +1039,13 @@ test('accepted suggestions keep the note and tags in both languages', () => {
   assert.match(app, /batchSuggestionTags/);
 });
 
+test('an import before bookmark access does not call the unread bookmarks deleted', () => {
+  assert.match(app, /Without bookmark access the tree is unread/);
+  assert.match(app, /hasBookmarkPermission \? Math.max\(0, \(change\?\.added \|\| 0\) - still\) : 0/);
+  assert.match(app, /still: hasBookmarkPermission \? still : \(change\?\.added \|\| 0\)/);
+  assert.match(app, /\$\('#library-count'\)\.textContent = ''; \$\('#search-scope-hint'\)\.textContent = ''/);
+});
+
 test('an empty or unreadable import keeps the count in both languages', () => {
   assert.match(app, /function importFaultCopy/);
   assert.match(app, /function readChosenImport/);
