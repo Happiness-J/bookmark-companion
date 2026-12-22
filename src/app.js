@@ -434,10 +434,11 @@ function syncBookmarkDenial() {
   }
   if (toastNode.dataset.toastKey === 'duplicateRemovalStatus' || toastNode.dataset.toastKey === 'duplicateUndoStatus') {
     const status = $('#duplicates-list [data-duplicate-status]');
-    let detail = args;
+    let detail = null;
     if (status?.dataset.detail) {
-      try { detail = JSON.parse(status.dataset.detail); } catch { detail = args; }
+      try { detail = JSON.parse(status.dataset.detail); } catch { detail = null; }
     }
+    if (!detail && args && (args.kind === 'undo' || args.kind === 'remove')) detail = args;
     if (detail && (detail.kind === 'undo' || detail.kind === 'remove')) {
       const counts = duplicateScopeCounts();
       detail = { ...detail, bookmarks: counts.bookmarks, groups: counts.groups, tagFacts: duplicateTagFacts(), cross: inboxNewDuplicateCopy(inboxNewDuplicateFacts()), health: duplicateHealthCopy(), healthFacts: duplicateHealthFacts() };
@@ -3992,8 +3993,8 @@ function duplicateHealthCopy(facts) {
     ? `其中 ${counts.marked} 条标了再查。`
     : (counts.marked === 1 ? '1 is marked to look at again.' : `${counts.marked} are marked to look at again.`);
   return zh
-    ? `这个范围的重复组 ${counts.groups} 组里，${counts.withResult} 组已有链接结果，其中 ${counts.brokenGroups} 组含失效，一共 ${counts.broken} 条失效。${markLine}已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效不是打不开的证明，也不会单独删掉这一组。`
-    : `Of ${englishCount(counts.groups, 'duplicate group')} in this scope, ${counts.withResult} already ${counts.withResult === 1 ? 'has' : 'have'} a link result. ${counts.brokenGroups} of them ${counts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${counts.broken} in all. ${markLine} Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark is not proof the page is gone, and it does not remove the group by itself.`;
+    ? `这个范围的重复组 ${counts.groups} 组里，${counts.withResult} 组已有链接结果，其中 ${counts.brokenGroups} 组含失效，组里一共 ${counts.broken} 条失效。${markLine}已保存的检查结果 ${counts.saved} 条，其中失效 ${counts.failed} 条。失效不是打不开的证明，也不会单独删掉这一组。`
+    : `Of ${englishCount(counts.groups, 'duplicate group')} in this scope, ${counts.withResult} already ${counts.withResult === 1 ? 'has' : 'have'} a link result. ${counts.brokenGroups} of them ${counts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${counts.broken} in those groups. ${markLine} Saved checks: ${counts.saved}, including ${englishCount(counts.failed, 'link that did not open', 'links that did not open')}. A broken mark is not proof the page is gone, and it does not remove the group by itself.`;
 }
 function duplicateHealthRemovalCopy(detail) {
   const facts = detail?.healthFacts || duplicateHealthFacts();
@@ -4005,8 +4006,8 @@ function duplicateHealthRemovalCopy(detail) {
     : (zh ? '留下的那条还没有链接结果。' : 'The one you kept has no link result yet.');
   const recount = facts.groups
     ? (zh
-      ? `当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，一共 ${facts.broken} 条失效。`
-      : `Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in all.`)
+      ? `当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，组里一共 ${facts.broken} 条失效。`
+      : `Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in those groups.`)
     : (zh
       ? '这个范围现在没有重复组。'
       : 'This scope has no duplicate groups now.');
@@ -4025,8 +4026,8 @@ function duplicateHealthUndoCopy(detail) {
     ? (zh ? '原来的链接结果跟着这一条回来了，这次没有再打开地址。' : 'The earlier link result came back with this one. No address was opened again.')
     : (zh ? '这一条还没有链接结果回来，这次没有再打开地址。' : 'No link result came back with this one. No address was opened again.');
   return zh
-    ? `${follow}当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，一共 ${facts.broken} 条失效。已保存的检查结果 ${facts.saved} 条，其中失效 ${facts.failed} 条。`
-    : `${follow} Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in all. Saved checks: ${facts.saved}, including ${englishCount(facts.failed, 'link that did not open', 'links that did not open')}.`;
+    ? `${follow}当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，组里一共 ${facts.broken} 条失效。已保存的检查结果 ${facts.saved} 条，其中失效 ${facts.failed} 条。`
+    : `${follow} Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in those groups. Saved checks: ${facts.saved}, including ${englishCount(facts.failed, 'link that did not open', 'links that did not open')}.`;
 }
 function duplicateGroupPlan(group, type) {
   const key = duplicateGroupKey(group, type);
@@ -5820,6 +5821,7 @@ async function markUndoBlocked(entry) {
   history = storedHistory(next);
   if (view === 'activity') renderHistory();
 }
+
 async function undoRemoval(entry, button) {
   if (operationActive || entry.action !== 'remove') return;
   const folder = folderMap.get(entry.fromId);
@@ -7194,7 +7196,7 @@ function healthDuplicateKeepCopy(facts = duplicateHealthFacts()) {
   }
   return zh
     ? `留下的失效重复项还在这个范围里，一共 ${facts.broken} 条，其中 ${facts.marked} 条标了再查。这次仍检查当前范围，不按重复组缩小，也不会清掉这些标记。`
-    : `${englishCount(facts.broken, 'kept broken duplicate')} ${facts.broken === 1 ? 'stays' : 'stay'} in this scope. ${englishCount(facts.marked, 'of them')} ${facts.marked === 1 ? 'is' : 'are'} marked to look at again. This pass still checks the current scope. It does not narrow to duplicate groups, and it does not clear those marks.`;
+    : `${englishCount(facts.broken, 'kept broken duplicate')} ${facts.broken === 1 ? 'stays' : 'stay'} in this scope. ${facts.marked === 1 ? '1 of them is' : `${facts.marked} of them are`} marked to look at again. This pass still checks the current scope. It does not narrow to duplicate groups, and it does not clear those marks.`;
 }
 function confirmHealthCheck() {
   const existing = $('#health-confirm');

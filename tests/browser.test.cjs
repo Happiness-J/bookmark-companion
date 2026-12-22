@@ -6634,9 +6634,10 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
     assert.match(englishLog, /cannot be restored again/);
-    await page.locator('#activity-list .bookmark-row', { hasText: 'Gone' }).getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForFunction(() => /Cannot undo this removal/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').textContent(), /Nothing was restored/);
+    await page.locator('#activity-list .bookmark-row').filter({ has: page.getByText('Removed “Gone”', { exact: true }) }).getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForFunction(() => /Undid this removal/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /The one you kept stays/);
+    assert.doesNotMatch(await page.locator('#toast').textContent(), /Nothing was restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
@@ -6992,9 +6993,10 @@ test('review inbox follows the folder you are looking at, and activity names wha
     assert.match(englishLog, /Bookmarks were not changed/);
     assert.match(englishLog, /You can restore this bookmark if that folder is still there/);
     assert.match(englishLog, /cannot be restored again/);
-    await page.locator('#activity-list .bookmark-row', { hasText: 'Gone' }).getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForFunction(() => /Cannot undo this removal/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').textContent(), /Nothing was restored/);
+    await page.locator('#activity-list .bookmark-row').filter({ has: page.getByText('Removed “Gone”', { exact: true }) }).getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForFunction(() => /Undid this removal/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').textContent(), /The one you kept stays/);
+    assert.doesNotMatch(await page.locator('#toast').textContent(), /Nothing was restored/);
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.deepEqual(errors, []);
     await context.close();
@@ -12978,7 +12980,7 @@ test('duplicate groups mark a broken link, drop that result after removal, and r
     await page.locator('[data-view="duplicates"]').click();
     await page.locator('.duplicate-group').first().waitFor();
     const before = await page.locator('#duplicates-list').innerText();
-    assert.match(before, /1 组已有链接结果，其中 1 组含失效，一共 2 条失效/);
+    assert.match(before, /1 组已有链接结果，其中 1 组含失效，组里一共 2 条失效/);
     assert.match(before, /已保存的检查结果 3 条，其中失效 2 条/);
     assert.match(before, /失效不是打不开的证明/);
     const group = page.locator('.duplicate-group').filter({ hasText: 'Kept page' });
@@ -12990,7 +12992,7 @@ test('duplicate groups mark a broken link, drop that result after removal, and r
     const englishBefore = await page.locator('.duplicate-health-cross').innerText();
     assert.match(englishBefore, /1 duplicate group/);
     assert.match(englishBefore, /1 already has a link result/);
-    assert.match(englishBefore, /includes a link that did not open, 2 in all/);
+    assert.match(englishBefore, /includes a link that did not open, 2 in those groups/);
     assert.match(englishBefore, /Saved checks: 3, including 2 links that did not open/);
     assert.match(englishBefore, /not proof the page is gone/);
     assert.match(await page.locator('.duplicate-group').innerText(), /Did not open/);
@@ -13041,7 +13043,7 @@ test('duplicate groups mark a broken link, drop that result after removal, and r
     const toast = await page.locator('#toast').innerText();
     assert.match(toast, /已撤销这次删除/);
     assert.match(toast, /重复组重算后是 1 组/);
-    assert.match(toast, /1 组含失效，一共 2 条失效/);
+    assert.match(toast, /1 组含失效，组里一共 2 条失效/);
     assert.match(toast, /这次没有再打开地址/);
     const carried = await page.evaluate(() => {
       const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
@@ -13050,14 +13052,14 @@ test('duplicate groups mark a broken link, drop that result after removal, and r
     });
     assert.equal(carried.check, 'not-found');
     await page.locator('[data-view="duplicates"]').click();
-    assert.match(await page.locator('.duplicate-health-cross').innerText(), /一共 2 条失效/);
+    assert.match(await page.locator('.duplicate-health-cross').innerText(), /组里一共 2 条失效/);
     assert.match(await page.locator('.duplicate-group').innerText(), /Gone page/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     const englishToast = await page.locator('#toast').innerText();
     assert.match(englishToast, /Undid this removal/);
     assert.match(englishToast, /The earlier link result came back with this one/);
-    assert.match(englishToast, /2 in all/);
+    assert.match(englishToast, /2 in those groups/);
     assert.match(englishToast, /No address was opened again/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
     assert.deepEqual(errors, []);
@@ -13878,7 +13880,7 @@ test('kept broken duplicates stay in the check scope and the confirm recounts th
     await page.locator('.duplicate-group').first().waitFor();
     const duplicates = await page.locator('#duplicates-list').innerText();
     assert.match(duplicates, /显示 1 \/ 1 组/);
-    assert.match(duplicates, /1 组已有链接结果，其中 1 组含失效，一共 2 条失效/);
+    assert.match(duplicates, /1 组已有链接结果，其中 1 组含失效，组里一共 2 条失效/);
     assert.match(duplicates, /其中 1 条标了再查/);
     assert.match(duplicates, /已保存的检查结果 3 条，其中失效 2 条/);
     assert.match(duplicates, /打不开/);
@@ -13909,6 +13911,7 @@ test('kept broken duplicates stay in the check scope and the confirm recounts th
     assert.match(english, /This pass will look at 3 bookmarks/);
     assert.match(english, /2 kept broken duplicates stay in this scope/);
     assert.match(english, /1 of them is marked to look at again/);
+    assert.doesNotMatch(english, /of thems/);
     assert.match(english, /does not narrow to duplicate groups/);
     assert.match(english, /does not clear those marks/);
     assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
@@ -17895,7 +17898,7 @@ test('removing a marked duplicate drops that saved result, and undo keeps it aft
     await page.locator('[data-view="duplicates"]').click();
     await page.locator('.duplicate-group').first().waitFor();
     const before = await page.locator('.duplicate-health-cross').innerText();
-    assert.match(before, /2 组已有链接结果，其中 1 组含失效，一共 2 条失效/);
+    assert.match(before, /2 组已有链接结果，其中 1 组含失效，组里一共 2 条失效/);
     assert.match(before, /其中 1 条标了再查/);
     assert.match(before, /已保存的检查结果 4 条，其中失效 2 条/);
     const gone = page.locator('.duplicate-group').filter({ hasText: 'Gone page' });
@@ -17903,7 +17906,7 @@ test('removing a marked duplicate drops that saved result, and undo keeps it aft
     await gone.getByRole('radio', { name: '留下' }).nth(1).check();
     await gone.getByRole('button', { name: '删掉其余 1 条' }).click();
     await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
-    assert.match(await page.locator('.duplicate-health-cross').innerText(), /一共 2 条失效/);
+    assert.match(await page.locator('.duplicate-health-cross').innerText(), /组里一共 2 条失效/);
     await gone.getByRole('button', { name: '删掉其余 1 条' }).click();
     const confirm = await page.locator('#action-confirm').innerText();
     assert.match(confirm, /删掉 1 条/);
@@ -17914,7 +17917,7 @@ test('removing a marked duplicate drops that saved result, and undo keeps it aft
     assert.match(removed, /已删除 1 条/);
     assert.match(removed, /留下的那条，链接结果还在/);
     assert.match(removed, /当前范围的重复组 1 组/);
-    assert.match(removed, /其中 0 组含失效，一共 0 条失效/);
+    assert.match(removed, /其中 0 组含失效，组里一共 0 条失效/);
     assert.match(removed, /已保存的检查结果 3 条，其中失效 1 条/);
     assert.match(removed, /这次检查没有删除书签/);
     const stored = await page.evaluate(() => {
@@ -17963,11 +17966,12 @@ test('removing a marked duplicate drops that saved result, and undo keeps it aft
     const chineseToast = await page.locator('#toast').innerText();
     assert.match(chineseToast, /已撤销这次删除/);
     assert.match(chineseToast, /原来的链接结果跟着这一条回来了/);
-    assert.match(chineseToast, /一共 2 条失效/);
+    assert.match(chineseToast, /组里一共 2 条失效/);
     assert.doesNotMatch(chineseToast, /duplicate group|Review inbox|new bookmark/);
     await page.locator('[data-view="duplicates"]').click();
-    await page.waitForFunction(() => (document.querySelector('.duplicate-health-cross')?.innerText || '').includes('一共 2 条失效'));
+    await page.waitForFunction(() => (document.querySelector('.duplicate-health-cross')?.innerText || '').includes('组里一共 2 条失效'));
     const restored = await page.locator('.duplicate-health-cross').innerText();
+    assert.match(restored, /组里一共 2 条失效/);
     assert.match(restored, /其中 1 条标了再查/);
     assert.match(restored, /已保存的检查结果 4 条，其中失效 2 条/);
     const back = await page.evaluate(() => {
