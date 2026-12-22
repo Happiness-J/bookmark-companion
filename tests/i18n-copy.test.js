@@ -657,6 +657,12 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   assert.match(strings.zh.suggestionFolderProtected, /不能移动或删除/);
   assert.match(strings.zh.suggestionFolderProtected, /不改用同网站的猜测/);
   assert.match(strings.zh.suggestionFolderProtected, /接受不会把这一条移进去/);
+  assert.match(strings.en.suggestionAlreadyThere, /already in/);
+  assert.match(strings.en.suggestionAlreadyThere, /does not switch to the site guess/);
+  assert.match(strings.en.suggestionAlreadyThere, /Nothing was moved/);
+  assert.match(strings.zh.suggestionAlreadyThere, /现在所在的目录/);
+  assert.match(strings.zh.suggestionAlreadyThere, /不改用同网站的猜测/);
+  assert.match(strings.zh.suggestionAlreadyThere, /没有移动/);
   assert.match(app, /suggestion-fallback/);
   assert.match(app, /blockedSuggestionCount/);
   assert.match(app, /finished \+ waiting \+ unfinished !== batches/);
@@ -1088,7 +1094,7 @@ test('the install guide names the current page in both languages', () => {
 
 test('a suggestion decision and a missing field list keep a space between sentences', () => {
   assert.match(app, /Skipped \$\{englishCount\(acted, 'suggestion'\)\} this time\. /);
-  assert.match(app, /\[lead, scopeLine, skippedLine, blockedLine, heldLine, tail\]\.join\(space\)/);
+  assert.match(app, /\[lead, scopeLine, skippedLine, blockedLine, uncertainLine, heldLine, tail\]\.filter\(Boolean\)\.join\(space\)/);
   assert.match(app, /missing\.length === 2 \? missing\.join\(' and '\)/);
   assert.match(app, /\$\{missing\.slice\(0, -1\)\.join\(', '\)\} and \$\{missing\.at\(-1\)\}/);
 });

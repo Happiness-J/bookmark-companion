@@ -10315,7 +10315,8 @@ test('link check names the new bookmarks it opens, and a moved result follows ba
     const followed = await page.locator('#inbox-list .bookmark-row', { hasText: 'Gone page' }).innerText();
     assert.match(followed, /Did not open/);
     assert.match(followed, /After the move, the link result “Did not open” still follows this bookmark/);
-    assert.match(followed, /That suggested folder cannot be moved or removed/);
+    assert.match(followed, /already in/);
+    assert.match(followed, /Nothing was moved/);
     assert.match(followed, /does not switch to the site guess/);
     assert.equal(followed.includes('Move here'), false);
     const parent = await page.evaluate(() => {
@@ -11241,6 +11242,8 @@ test('new bookmarks enter analysis, accepting a suggestion recounts review, and 
     page.on('pageerror', error => errors.push(String(error)));
     const port = server.address().port;
     await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.waitForTimeout(500);
+    if (errors.length) throw new Error(errors.join('\n'));
     await page.locator('#grant-bookmarks').click();
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('[data-view="inbox"]').click();
@@ -18399,6 +18402,167 @@ test('duplicate pages keep the newest or oldest without removing anything', { sk
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
 
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(done => server.close(done));
+  }
+});
+
+test('local suggestions name the guess, a partial accept stays honest, and a saved view can be undone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  const errors = [];
+  const requests = [];
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+      {id:'shelf',title:'Shelf',parentId:'1',children:[
+        {id:'kept',title:'Kept page',url:'https://notes.example/kept',parentId:'shelf',index:0},
+        {id:'also',title:'Also page',url:'https://notes.example/also',parentId:'shelf',index:1}
+      ]},
+      {id:'drawer',title:'Drawer',parentId:'1',children:[
+        {id:'loose',title:'Loose page',url:'https://notes.example/loose',parentId:'drawer',index:0},
+        {id:'spare',title:'Spare page',url:'https://notes.example/spare',parentId:'drawer',index:1},
+        {id:'plain',title:'Plain page',url:'https://other.example/plain',parentId:'drawer',index:2}
+      ]}
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = {
+        loose: { summary: 'A short local note', tags: ['reading'], suggestedFolderId: 'shelf', basis: 'title-url' },
+        spare: { summary: '', tags: ['later'], suggestedFolderId: 'shelf', basis: 'title-url' },
+      };
+      window.testBookmarkOps = { move: 0, remove: 0, update: 0, create: 0 };
+      const original = window.chrome.bookmarks.move;
+      window.chrome.bookmarks.move = async (id, destination) => {
+        window.testBookmarkOps.move += 1;
+        if (id === 'spare') throw new Error('synthetic move refused');
+        return original(id, destination);
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Loose page', { exact: true }).waitFor();
+    const organize = await page.locator('#organize-list').innerText();
+    assert.match(organize, /Loose page/);
+    assert.match(organize, /Spare page/);
+    assert.match(organize, /AI suggested folder/);
+    assert.match(organize, /title and URL only/);
+    assert.match(organize, /Put it in/);
+    assert.match(organize, /Shelf/);
+    assert.match(organize, /A short local note/);
+    assert.match(organize, /reading/);
+    assert.equal((organize.match(/Plain page/g) || []).length, 0);
+    const looseRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Loose page' });
+    const spareRow = page.locator('#organize-list .bookmark-row').filter({ hasText: 'Spare page' });
+    await looseRow.locator('input[type="checkbox"]').check();
+    await spareRow.locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm .button.primary').click();
+    await page.locator('#organize-result').waitFor();
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /Moved 1/);
+    assert.match(result, /Spare page/);
+    assert.match(result, /needs a look/);
+    assert.match(result, /not a folder that cannot be moved or removed/);
+    assert.doesNotMatch(result, /1 suggestion has a folder that cannot be moved or removed/);
+    const after = await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const flat = [];
+      const walk = node => { if (node.url) flat.push({ id: node.id, parentId: node.parentId }); (node.children || []).forEach(walk); };
+      walk(tree[0]);
+      return {
+        loose: flat.find(item => item.id === 'loose')?.parentId,
+        spare: flat.find(item => item.id === 'spare')?.parentId,
+        note: window.testData.metadata.loose?.summary || '',
+        tags: window.testData.metadata.loose?.tags || [],
+      };
+    });
+    assert.equal(after.loose, 'shelf');
+    assert.equal(after.spare, 'drawer');
+    assert.equal(after.note, 'A short local note');
+    assert.deepEqual(after.tags, ['reading']);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-undo-scope').waitFor();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /This folder now has/);
+    assert.match(activity, /Moved “Loose page”/);
+    assert.match(activity, /This page lists/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#activity-undo-scope')?.textContent || '').includes('当前范围现在'));
+    const activityZh = await page.locator('#activity-list').innerText();
+    assert.match(activityZh, /当前范围现在/);
+    assert.match(activityZh, /可以撤销/);
+    assert.match(activityZh, /移动了「Loose page」/);
+    assert.doesNotMatch(activityZh, /This folder now has/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#activity-undo-scope')?.textContent || '').includes('This folder now has'));
+
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#inbox-filter-new').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.locator('#inbox-filter-suggestions').check();
+    await page.locator('#inbox-template-name').fill('Still suggested');
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('View saved'));
+    try {
+      await page.waitForFunction(() => {
+        const text = document.querySelector('#inbox-list')?.textContent || '';
+        return text.includes('Spare page') && !text.includes('Loose page');
+      }, null, { timeout: 8000 });
+    } catch (error) {
+      const seen = await page.locator('#inbox-list').innerText();
+      throw new Error(error.message + '\nINBOX:\n' + seen.slice(0, 1200));
+    }
+    const savedView = await page.evaluate(() => [...document.querySelector('#inbox-template-select').options].find(option => option.textContent === 'Still suggested').value);
+    await page.locator('#inbox-template-select').selectOption('builtin-all');
+    await page.locator('#inbox-template-select').selectOption(savedView);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#inbox-list')?.textContent || '';
+      return text.includes('Spare page') && !text.includes('Loose page');
+    });
+    const beforeUndo = await page.evaluate(() => (window.testData.reviewTemplates || []).map(item => item.name));
+    assert.ok(beforeUndo.includes('Still suggested'));
+    await page.locator('#delete-inbox-template').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('View deleted'));
+    await page.waitForFunction(() => ![...document.querySelector('#inbox-template-select').options].some(option => option.textContent === 'Still suggested'));
+    const afterUndo = await page.evaluate(() => ({
+      names: (window.testData.reviewTemplates || []).map(item => item.name),
+      spare: null,
+    }));
+    assert.equal(afterUndo.names.includes('Still suggested'), false);
+    const parents = await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const flat = [];
+      const walk = node => { if (node.url) flat.push({ id: node.id, parentId: node.parentId }); (node.children || []).forEach(walk); };
+      walk(tree[0]);
+      return { loose: flat.find(item => item.id === 'loose')?.parentId, spare: flat.find(item => item.id === 'spare')?.parentId };
+    });
+    assert.equal(parents.loose, 'shelf');
+    assert.equal(parents.spare, 'drawer');
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(done => server.close(done));
