@@ -136,3 +136,52 @@ export function bookmarkExportFilename(date = new Date(), scopeName = '') {
   const slug = scope.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
   return slug ? `${base}-${slug}.html` : `${base}.html`;
 }
+
+function csvCell(value) {
+  const text = String(value ?? '');
+  if (/[",\n\r]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
+  return text;
+}
+
+export function bookmarkExportCounts(bookmarks = [], folders = []) {
+  const bookmarkCount = (bookmarks || []).filter(bookmark => bookmark?.url).length;
+  const folderCount = (folders || []).filter(folder => folder && folder.id != null).length;
+  return { bookmarks: bookmarkCount, folders: folderCount };
+}
+
+function bookmarkFolderPath(bookmark, folders) {
+  const byId = folderById(folders);
+  const names = [];
+  const idOf = value => String(value?.id ?? value ?? '');
+  let parent = byId.get(idOf(bookmark?.parentId));
+  const seen = new Set();
+  while (parent && !seen.has(idOf(parent))) {
+    seen.add(idOf(parent));
+    const skip = ['0', '1', '2', '3'].includes(idOf(parent));
+    if (!skip && parent.title) names.unshift(String(parent.title));
+    parent = byId.get(idOf(parent.parentId));
+  }
+  return names.join(' / ');
+}
+
+export function buildBookmarkCsv({ bookmarks = [], folders = [] } = {}) {
+  const rows = ['title,url,folder'];
+  const ordered = [...(bookmarks || [])].filter(bookmark => bookmark?.url).sort((left, right) => {
+    const leftIndex = Number(left.index);
+    const rightIndex = Number(right.index);
+    if (Number.isFinite(leftIndex) && Number.isFinite(rightIndex) && leftIndex !== rightIndex) return leftIndex - rightIndex;
+    return String(left.title || '').localeCompare(String(right.title || ''));
+  });
+  for (const bookmark of ordered) {
+    rows.push([
+      csvCell(String(bookmark.title || '').trim()),
+      csvCell(bookmark.url),
+      csvCell(bookmarkFolderPath(bookmark, folders)),
+    ].join(','));
+  }
+  return `${rows.join('\n')}\n`;
+}
+
+export function bookmarkCsvFilename(date = new Date(), scopeName = '') {
+  return bookmarkExportFilename(date, scopeName).replace(/\.html$/, '.csv');
+}

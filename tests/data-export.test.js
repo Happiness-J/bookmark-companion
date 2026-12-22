@@ -1,7 +1,7 @@
 // Run directly with Node's built-in test runner; no browser or network required.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, extensionDataExportFilename, serializeExportPayload } from '../src/data-export.js';
+import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportSectionCounts, extensionDataExportFilename, serializeExportPayload } from '../src/data-export.js';
 
 const sampleData = {
   metadata: { b1: { summary: 'Example summary', tags: ['example'] } },
@@ -207,4 +207,25 @@ test('storage is still untouched when the index clear fails, and the marker runs
   assert.equal(marked, false);
   assert.deepEqual(order, ['store']);
   assert.equal(storage.data.language, 'zh');
+});
+
+test('section counts follow the exported rows and omit a profile that carries a key', () => {
+  const payload = buildExportPayload({
+    metadata: {
+      a: { note: 'kept', tags: ['one'] },
+      b: { summary: 'brief' },
+      c: { tags: [' ', ''] },
+    },
+    checks: { a: { status: 'online' }, b: { status: 'offline' } },
+    history: [{ id: 'h1' }, { id: 'h2' }],
+    protectionRules: { f1: { protect: true } },
+    profiles: [
+      { id: 'plain', name: 'Plain' },
+      { id: 'keyed', name: 'Keyed', apiKey: 'not-a-real-key' },
+    ],
+  }, new Date('2026-12-23T00:00:00.000Z'));
+  assert.deepEqual(exportSectionCounts({}, payload), {
+    notes: 2, checks: 2, activity: 2, rules: 1, profiles: 1, omitted: 1,
+  });
+  assert.equal(JSON.stringify(payload).includes('not-a-real-key'), false);
 });

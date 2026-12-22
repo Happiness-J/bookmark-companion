@@ -120,3 +120,22 @@ export async function clearExtensionData({ store, storage, onIndexCleared } = {}
   if (typeof onIndexCleared === 'function') onIndexCleared();
   await storage.set({ ...CLEARED_STORAGE_STATE });
 }
+
+export function exportSectionCounts(data = {}, payload = null) {
+  const built = payload || buildExportPayload(data);
+  const metadata = built.metadata && typeof built.metadata === 'object' ? built.metadata : {};
+  let notes = 0;
+  for (const entry of Object.values(metadata)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const note = typeof entry.note === 'string' && entry.note.trim();
+    const summary = typeof entry.summary === 'string' && entry.summary.trim();
+    const tags = Array.isArray(entry.tags) && entry.tags.some(tag => String(tag).trim());
+    if (note || summary || tags) notes += 1;
+  }
+  const checks = built.checks && typeof built.checks === 'object' ? Object.keys(built.checks).length : 0;
+  const activity = Array.isArray(built.history) ? built.history.length : 0;
+  const rules = built.protectionRules && typeof built.protectionRules === 'object' ? Object.keys(built.protectionRules).length : 0;
+  const profiles = Array.isArray(built.profiles) ? built.profiles.length : 0;
+  const omitted = Number(built.profilesOmittedForKey) || 0;
+  return { notes, checks, activity, rules, profiles, omitted };
+}

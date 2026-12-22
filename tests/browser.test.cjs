@@ -969,7 +969,7 @@ function chromeMock(tree) {
   window.chrome = {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item)); if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[]).filter(item => item !== 'bookmarks')], origins:[...(window.testOrigins||[])] }),request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if ((request?.permissions||[]).includes('bookmarks')) granted=true; window.testPermissions = [...new Set([...(window.testPermissions||[]), ...(request?.permissions||[])])]; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; return true; },remove:async request=>{ if (request?.permissions?.includes('bookmarks')) granted=false; return true; }},
-    storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];for (const key of names) delete data[key];}}},
+    storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];const before=structuredClone(data);for (const key of names) delete data[key];const changes={};for (const key of names) changes[key]={oldValue:before[key],newValue:undefined};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
@@ -18026,6 +18026,174 @@ test('removing a marked duplicate drops that saved result, and undo keeps it aft
     assert.match(listed, /一次最多 20 组/);
     assert.match(listed, /已选 0 \/ 这一页 2 组/);
     assert.equal(await page.getByRole('button', { name: '确认并处理所选 0 组' }).isDisabled(), true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an update names kept data once, export counts round-trip, and a full store says so', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 1700000002000 },
+        { id: 'again', title: 'Kept page again', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: 1700000003000 },
+      ] },
+      { id: 'empty', title: 'Empty shelf', parentId: '1', children: [] },
+    ] }] }];
+    const legacy = {
+      upgradeNotice: 'update',
+      language: 'en',
+      metadata: { kept: { note: 'Still here', summary: 'Old summary', tags: ['kept'], spare: 'leave-it' } },
+      checks: { kept: { status: 'online', checkedAt: 1 }, again: 'not-a-check' },
+      history: [{ id: 'h1', title: 'Old move', url: 'https://pair.example/kept', state: 'done' }],
+      protectionRules: { shelf: { protect: true }, bad: 'nope' },
+      profiles: [
+        { id: 'old', name: 'Old service', baseUrl: 'https://ai.example/v1', model: 'old-model' },
+        { id: 'secret', name: 'Secret', baseUrl: 'https://ai.example/v1', model: 'old-model', apiKey: 'should-not-load' },
+      ],
+    };
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(data => { window.__legacy = data; }, legacy);
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { Object.assign(window.testData, window.__legacy); });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#update-notice').waitFor({ state: 'visible' });
+    const notice = await page.locator('#update-notice').innerText();
+    assert.match(notice, /Updated/);
+    assert.match(notice, /Notes, rules, saved settings/);
+    assert.match(notice, /still here/);
+    assert.match(notice, /does not analyze or upload/);
+    assert.equal(await page.evaluate(() => window.testData.upgradeNotice), undefined);
+    await page.locator('#storage-notice').waitFor();
+    const stored = await page.locator('#storage-notice').innerText();
+    assert.match(stored, /1 saved check could not be read/);
+    assert.match(stored, /1 folder rule could not be read/);
+    assert.match(stored, /1 saved setup included a key/);
+    assert.equal(stored.includes('should-not-load'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#update-notice')?.textContent || '').includes('已升级'));
+    assert.match(await page.locator('#update-notice').innerText(), /书签没有改动/);
+    assert.match(await page.locator('#storage-notice').innerText(), /1 条检查记录读不全/);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const htmlDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    assert.match(htmlDownload.suggestedFilename(), /\.html$/);
+    const html = readFileSync(await htmlDownload.path(), 'utf8');
+    assert.equal((html.match(/<DT><A /g) || []).length, 2);
+    assert.equal((html.match(/<H3/g) || []).length, 2);
+    await page.waitForTimeout(1200);
+    const htmlToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+    assert.match(htmlToast, /HTML|文件名是/);
+    const csvDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks-csv').click(),
+    ]).then(([file]) => file);
+    assert.match(csvDownload.suggestedFilename(), /\.csv$/);
+    const csv = readFileSync(await csvDownload.path(), 'utf8').trim().split('\n');
+    assert.equal(csv.length, 3);
+    assert.equal(csv.filter(line => line.includes('https://pair.example/kept')).length, 2);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个 CSV 有 2 条'));
+    assert.match(await page.locator('#toast').innerText(), /不能导入 CSV/);
+    const jsonDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await jsonDownload.path(), 'utf8'));
+    assert.equal(payload.metadata.kept.note, 'Still here');
+    assert.equal(payload.checks.again, 'not-a-check');
+    assert.equal(payload.profiles.length, 1);
+    assert.equal(payload.profilesOmittedForKey, 1);
+    assert.equal(JSON.stringify(payload).includes('should-not-load'), false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条带笔记'));
+    const jsonToast = await page.locator('#toast').innerText();
+    assert.match(jsonToast, /2 条检查结果/);
+    assert.match(jsonToast, /1 条操作记录/);
+    assert.match(jsonToast, /2 条目录规则/);
+    assert.match(jsonToast, /1 条已保存配置/);
+    assert.match(jsonToast, /1 条没有写入/);
+    assert.match(jsonToast, /不能把该文件再读回来/);
+    const before = await page.evaluate(() => window.testTree[0].children[0].children.length);
+    const imported = await page.evaluate(async html => {
+      window.__bookmarkImportOffer = { text: html };
+      const decode = value => new DOMParser().parseFromString(value, 'text/html').documentElement.textContent;
+      const stack = ['1'];
+      window.emitBookmark('import-began');
+      for (const line of html.split('\n')) {
+        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+        if (folder) {
+          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+          stack.push(created.id);
+        } else if (link) {
+          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+        }
+        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+      }
+      window.emitBookmark('imported');
+      await new Promise(resolve => setTimeout(resolve, 800));
+      const bar = window.testTree[0].children[0];
+      return {
+        notice: document.querySelector('#import-notice')?.textContent || '',
+        count: document.querySelector('#library-count')?.textContent || '',
+        folders: bar.children.map(item => item.title),
+        links: (html.match(/<A /g) || []).length,
+      };
+    }, html);
+    assert.deepEqual(imported.folders.filter(name => name === 'Shelf').length, 2);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const importedLine = await page.locator('#import-notice').innerText();
+    assert.match(importedLine, /新增 2 条/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.length), before + 2);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async () => {
+        const error = new Error('quota');
+        error.name = 'QuotaExceededError';
+        throw error;
+      };
+    });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('nearly full'));
+    assert.match(await page.locator('#toast').innerText(), /language was not saved/);
+    assert.match(await page.locator('#toast').innerText(), /Bookmarks were not changed/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
   } finally {

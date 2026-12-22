@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookmarkExportFilename, buildBookmarkHtml, chromeTimestamp, classifyBookmarkImportText, escapeHtml } from '../src/bookmark-html.js';
+import { bookmarkCsvFilename, bookmarkExportCounts, bookmarkExportFilename, buildBookmarkCsv, buildBookmarkHtml, chromeTimestamp, classifyBookmarkImportText, escapeHtml } from '../src/bookmark-html.js';
 
 const folders = [
   { id: '1', parentId: '0', title: 'Bookmarks bar', index: 0, dateAdded: 1700000000000 },
@@ -168,4 +168,31 @@ test('the chrome root is not exported as a blank folder', () => {
   const docs = html.indexOf('Docs &amp; notes');
   const bar = html.indexOf('https://example.com/bar');
   assert.ok(docs >= 0 && docs < bar);
+});
+
+test('csv counts bookmarks and writes one row for each, including a repeated address', () => {
+  const shelf = [
+    { id: '10', parentId: '1', title: 'Docs & notes', index: 0 },
+    { id: '11', parentId: '10', title: 'Nested', index: 0 },
+  ];
+  const rows = [
+    { id: 'a', parentId: '10', index: 1, title: 'A <guide>', url: 'https://example.com/a?q=1&x=2' },
+    { id: 'b', parentId: '11', index: 0, title: 'Nested page', url: 'https://example.com/nested' },
+    { id: 'c', parentId: '10', index: 0, title: 'Again', url: 'https://example.com/a?q=1&x=2' },
+  ];
+  const csv = buildBookmarkCsv({ bookmarks: rows, folders: shelf });
+  const lines = csv.trim().split('\n');
+  assert.equal(lines[0], 'title,url,folder');
+  assert.equal(lines.length, 4);
+  assert.equal(lines.filter(line => line.includes('https://example.com/a?q=1&x=2')).length, 2);
+  assert.equal(lines.some(line => line.includes('A <guide>') && line.includes('Docs & notes')), true);
+  assert.equal(lines.some(line => line.includes('Docs & notes / Nested')), true);
+  assert.equal(csv.includes('<script'), false);
+  const quoted = buildBookmarkCsv({
+    bookmarks: [{ id: 'q', parentId: '2', title: 'Say "hi", now', url: 'https://example.com/q', index: 0 }],
+    folders,
+  });
+  assert.equal(quoted.includes('"Say ""hi"", now"'), true);
+  assert.deepEqual(bookmarkExportCounts(bookmarks, folders), { bookmarks: 3, folders: 3 });
+  assert.equal(bookmarkCsvFilename(new Date('2026-12-23T10:05:00')).endsWith('.csv'), true);
 });
