@@ -121,6 +121,38 @@ export async function clearExtensionData({ store, storage, onIndexCleared } = {}
   await storage.set({ ...CLEARED_STORAGE_STATE });
 }
 
+export function metadataWithoutNotes(metadata = {}) {
+  const source = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  const next = {};
+  for (const [id, entry] of Object.entries(source)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const copy = { ...entry };
+    delete copy.note;
+    delete copy.summary;
+    delete copy.tags;
+    next[id] = copy;
+  }
+  return next;
+}
+
+export function sectionClearCounts(data = {}) {
+  const metadata = data.metadata && typeof data.metadata === 'object' ? data.metadata : {};
+  let notes = 0;
+  let summaries = 0;
+  let tags = 0;
+  for (const entry of Object.values(metadata)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (typeof entry.note === 'string' && entry.note.trim()) notes += 1;
+    if (typeof entry.summary === 'string' && entry.summary.trim()) summaries += 1;
+    if (Array.isArray(entry.tags) && entry.tags.some(tag => String(tag).trim())) tags += 1;
+  }
+  const rules = data.protectionRules && typeof data.protectionRules === 'object' && !Array.isArray(data.protectionRules)
+    ? Object.keys(data.protectionRules).length
+    : 0;
+  const profiles = Array.isArray(data.profiles) ? data.profiles.length : 0;
+  return { notes, summaries, tags, rules, profiles };
+}
+
 export function exportSectionCounts(data = {}, payload = null) {
   const built = payload || buildExportPayload(data);
   const metadata = built.metadata && typeof built.metadata === 'object' ? built.metadata : {};

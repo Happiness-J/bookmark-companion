@@ -18568,3 +18568,225 @@ test('local suggestions name the guess, a partial accept stays honest, and a sav
     await new Promise(done => server.close(done));
   }
 });
+
+test('settings keep every toggle, and notes, rules and profiles clear apart from each other', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [
+      { id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+        { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+          { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 5 },
+        ] },
+      ] },
+      { id: '2', title: 'Other bookmarks', parentId: '0', children: [] },
+    ] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { kept: { note: 'Keep this note', summary: 'Short summary', tags: ['local'], suggestedFolderId: 'shelf' } };
+      window.testData.protectionRules = { shelf: { protect: true } };
+      window.testData.profiles = [{ id: 'setup-1', name: 'Saved setup', baseUrl: 'https://ai.example/v1', model: 'model-name' }];
+      window.testData.checks = { kept: { status: 'online' } };
+      window.testData.history = [{ id: 'row-1', action: 'move', bookmarkId: 'kept', title: 'Kept page' }];
+    });
+    await context.addInitScript(() => {
+      const storage = window.chrome.storage.local;
+      const readSaved = () => { try { return JSON.parse(localStorage.getItem('p247-view') || '{}'); } catch { return {}; } };
+      window.chrome.storage.local = {
+        ...storage,
+        get: async keys => {
+          const pageValue = await storage.get(keys);
+          const saved = readSaved();
+          const pick = source => {
+            if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+            if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+            return { ...(keys || {}), ...source };
+          };
+          const pagePicked = pick(pageValue);
+          const savedPicked = pick(saved);
+          const merged = { ...pagePicked, ...savedPicked };
+          if (pagePicked.metadata && savedPicked.metadata) merged.metadata = pagePicked.metadata;
+          if (pagePicked.protectionRules && savedPicked.protectionRules) merged.protectionRules = pagePicked.protectionRules;
+          if (Array.isArray(pagePicked.profiles) && Array.isArray(savedPicked.profiles)) merged.profiles = pagePicked.profiles;
+          return merged;
+        },
+        set: async values => {
+          localStorage.setItem('p247-view', JSON.stringify({ ...readSaved(), ...values }));
+          await storage.set(values);
+        },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const cancel = async (button) => {
+      const dialog = page.locator('#action-confirm');
+      await page.locator(button).click();
+      await dialog.waitFor({ state: 'visible' });
+      const text = await dialog.innerText();
+      await dialog.getByRole('button', { name: /^(Not now|暂时不用)$/ }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      return text;
+    };
+    const accept = async (button) => {
+      const dialog = page.locator('#action-confirm');
+      await page.locator(button).click();
+      await dialog.waitFor({ state: 'visible' });
+      const text = await dialog.innerText();
+      await dialog.getByRole('button', { name: /^(Continue|继续)$/ }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      return text;
+    };
+    try {
+      await page.locator('#library-sort').selectOption('folder');
+      await page.locator('#new-only').check();
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await page.locator('#analysis-page-content').check();
+      await page.locator('#engine-baidu').check();
+      await page.locator('#engine-google').uncheck();
+      const probe = await page.evaluate(() => ({
+        sort: document.querySelector('#library-sort').value,
+        recent: document.querySelector('#new-only').checked,
+        page: document.querySelector('#analysis-page-content').checked,
+        baidu: document.querySelector('#engine-baidu').checked,
+        google: document.querySelector('#engine-google').checked,
+        data: {
+          librarySort: window.testData.librarySort,
+          newOnly: window.testData.newOnly,
+          analysisPageContent: window.testData.analysisPageContent,
+          searchEngines: window.testData.searchEngines,
+        },
+        toast: document.querySelector('#toast')?.textContent || '',
+        errors: window.__probeErrors || [],
+      }));
+      if (!(probe.data.librarySort === 'folder' && probe.data.newOnly === true && probe.data.analysisPageContent === true && (probe.data.searchEngines || []).includes('baidu') && !(probe.data.searchEngines || []).includes('google'))) {
+        throw new Error('settings did not persist ' + JSON.stringify(probe));
+      }
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      const reloaded = await page.evaluate(() => ({
+        sort: document.querySelector('#library-sort').value,
+        recent: document.querySelector('#new-only').checked,
+        page: document.querySelector('#analysis-page-content').checked,
+        baidu: document.querySelector('#engine-baidu').checked,
+        google: document.querySelector('#engine-google').checked,
+        data: {
+          librarySort: window.testData.librarySort,
+          newOnly: window.testData.newOnly,
+          analysisPageContent: window.testData.analysisPageContent,
+          searchEngines: window.testData.searchEngines,
+          language: window.testData.language,
+        },
+      }));
+      if (!(reloaded.sort === 'folder' && reloaded.recent && reloaded.page && reloaded.baidu && !reloaded.google)) {
+        throw new Error('reload dropped settings ' + JSON.stringify(reloaded));
+      }
+      const kept = await page.locator('#clear-kept-status').innerText().catch(() => '');
+      const before = await page.evaluate(() => ({
+        notes: window.testData.metadata.kept.note,
+        rules: Object.keys(window.testData.protectionRules).length,
+        profiles: window.testData.profiles.length,
+        checks: Object.keys(window.testData.checks).length,
+        history: window.testData.history.length,
+      }));
+      assert.equal(before.notes, 'Keep this note');
+      assert.equal(before.rules, 1);
+      assert.equal(before.profiles, 1);
+      const notesCancel = await cancel('#clear-notes');
+      assert.match(notesCancel, /1 note/);
+      assert.match(notesCancel, /1 folder rule stays/);
+      assert.match(notesCancel, /1 saved profile stays/);
+      assert.equal((await page.evaluate(async () => (await window.chrome.storage.local.get('metadata')).metadata.kept.note)), 'Keep this note');
+      const notesGone = await accept('#clear-notes');
+      assert.match(notesGone, /1 note/);
+      const afterNotes = await page.evaluate(async () => (await window.chrome.storage.local.get('metadata')).metadata);
+      assert.equal(afterNotes.kept.suggestedFolderId, 'shelf');
+      assert.equal(afterNotes.kept.note, undefined);
+      assert.equal(afterNotes.kept.summary, undefined);
+      assert.equal(afterNotes.kept.tags, undefined);
+      assert.equal((await page.evaluate(() => Object.keys(window.testData.protectionRules).length)), 1);
+      assert.equal((await page.evaluate(() => window.testData.profiles.length)), 1);
+      const notesToast = await page.locator('#toast').innerText();
+      assert.match(notesToast, /1 folder rule stays/);
+      await page.locator('#language-toggle').click();
+      await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('目录规则 1 条'));
+      const rulesCancel = await cancel('#clear-rules');
+      assert.match(rulesCancel, /这次只清目录规则 1 条/);
+      assert.match(rulesCancel, /已保存的配置 1 个都还在/);
+      assert.equal((await page.evaluate(() => Object.keys(window.testData.protectionRules).length)), 1);
+      const rulesGone = await accept('#clear-rules');
+      assert.match(rulesGone, /这次只清目录规则 1 条/);
+      await page.waitForFunction(() => Object.keys(window.testData.protectionRules).length === 0);
+      const rulesToast = await page.locator('#toast').innerText();
+      assert.match(rulesToast, /已清掉 1 条目录规则/);
+      assert.match(rulesToast, /笔记 0 条/);
+      await page.locator('#language-toggle').click();
+      await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 folder rule is deleted'));
+      assert.equal((await page.evaluate(() => window.testData.profiles.length)), 1);
+      const profilesCancel = await cancel('#clear-profiles');
+      assert.match(profilesCancel, /1 saved profile/);
+      assert.match(profilesCancel, /1 folder rule stays|0 folder rules stay/);
+      assert.equal((await page.evaluate(() => window.testData.profiles.length)), 1);
+      const profilesGone = await accept('#clear-profiles');
+      assert.match(profilesGone, /1 saved profile/);
+      await page.waitForFunction(() => window.testData.profiles.length === 0);
+      const profileToast = await page.locator('#toast').innerText();
+      assert.match(profileToast, /1 saved profile is deleted/);
+      assert.match(profileToast, /0 folder rules stay/);
+      assert.equal((await page.evaluate(() => Object.keys(window.testData.checks).length)), 1);
+      assert.equal((await page.evaluate(() => window.testData.history.length)), 1);
+      const restoreCancel = await cancel('#restore-defaults');
+      assert.match(restoreCancel, /added since access off/);
+      assert.match(restoreCancel, /does not fetch anything now/);
+      assert.match(restoreCancel, /does not open that site/);
+      assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+      assert.equal(await page.locator('#new-only').isChecked(), true);
+      assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
+      const restoreGone = await accept('#restore-defaults');
+      assert.match(restoreGone, /added since access off/);
+      await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort').value === 'recent' && !document.querySelector('#new-only').checked && !document.querySelector('#analysis-page-content').checked && document.querySelector('#engine-google').checked && document.querySelector('#engine-bing').checked && !document.querySelector('#engine-baidu').checked);
+      const after = await page.evaluate(async () => ({
+        checks: Object.keys(window.testData.checks).length,
+        history: window.testData.history.length,
+        bookmarks: JSON.stringify(window.testTree),
+        suggestion: (await window.chrome.storage.local.get('metadata')).metadata.kept.suggestedFolderId,
+      }));
+      assert.equal(after.checks, 1);
+      assert.equal(after.history, 1);
+      assert.equal(after.suggestion, 'shelf');
+      assert.match(after.bookmarks, /Kept page/);
+      assert.equal(requests.some(url => !url.includes('127.0.0.1')), false);
+      assert.deepEqual(errors, []);
+      assert.equal(typeof kept, 'string');
+    } finally {
+      await context.close();
+    }
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

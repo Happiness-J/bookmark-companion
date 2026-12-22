@@ -1,7 +1,7 @@
 // Run directly with Node's built-in test runner; no browser or network required.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportSectionCounts, extensionDataExportFilename, serializeExportPayload } from '../src/data-export.js';
+import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportSectionCounts, extensionDataExportFilename, metadataWithoutNotes, sectionClearCounts, serializeExportPayload } from '../src/data-export.js';
 
 const sampleData = {
   metadata: { b1: { summary: 'Example summary', tags: ['example'] } },
@@ -228,4 +228,27 @@ test('section counts follow the exported rows and omit a profile that carries a 
     notes: 2, checks: 2, activity: 2, rules: 1, profiles: 1, omitted: 1,
   });
   assert.equal(JSON.stringify(payload).includes('not-a-real-key'), false);
+});
+
+test('a separate clear counts notes, rules and profiles without mixing them', () => {
+  const data = {
+    metadata: {
+      a: { note: 'Keep this', summary: 'A summary', tags: ['one'], suggestedFolderId: 'shelf' },
+      b: { tags: ['two'] },
+    },
+    protectionRules: { shelf: { protect: true }, drawer: { noCloud: true } },
+    profiles: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }],
+    checks: { a: { status: 'online' } },
+    history: [{ id: 'h1' }],
+  };
+  assert.deepEqual(sectionClearCounts(data), { notes: 1, summaries: 1, tags: 2, rules: 2, profiles: 2 });
+  const next = metadataWithoutNotes(data.metadata);
+  assert.deepEqual(next.a, { suggestedFolderId: 'shelf' });
+  assert.deepEqual(next.b, {});
+  assert.equal(sectionClearCounts({ ...data, metadata: next }).notes, 0);
+  assert.equal(sectionClearCounts({ ...data, protectionRules: {} }).rules, 0);
+  assert.equal(sectionClearCounts({ ...data, profiles: [] }).profiles, 0);
+  assert.equal(sectionClearCounts({}).notes, 0);
+  assert.equal(sectionClearCounts({}).rules, 0);
+  assert.equal(sectionClearCounts({}).profiles, 0);
 });
