@@ -1038,6 +1038,9 @@ test('an empty or unreadable import keeps the count in both languages', () => {
   assert.match(app, /The library count stays/);
   assert.match(app, /当前范围「\$\{scopeName\}」的计数也还是这些/);
   assert.match(app, /keeps that same count/);
+  assert.match(app, /const welcome = hasBookmarkPermission \? '' : welcomeStepCopy\(\)/);
+  assert.match(app, /访问已经允许，欢迎卡不在这一步里/);
+  assert.match(app, /the welcome card is not part of this step/);
 });
 
 test('the install guide names the current page in both languages', () => {

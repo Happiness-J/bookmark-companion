@@ -10672,10 +10672,11 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     const notice = await page.locator('#import-notice').innerText();
     assert.match(notice, /新增 1 条/);
     assert.match(notice, /现在一共 2 条/);
-    assert.match(notice, /第 2 步已经完成/);
+    assert.match(notice, /欢迎卡不在这一步里/);
+    assert.doesNotMatch(notice, /第 2 步已经完成/);
     assert.match(await page.locator('#welcome-rules').innerText(), /第 2 步已经完成/);
     assert.match(await page.locator('#welcome-rules').innerText(), /新增 1 条/);
-    assert.match(notice, /不在这张卡上/);
+    assert.match(notice, /欢迎卡不在这一步里/);
     assert.match(await page.locator('#library-list').innerText(), /Guide note two/);
     const fresh = await browser.newContext({ locale: 'zh-CN' });
     await fresh.addInitScript(() => { window.testGrantDefault = true; });
@@ -10695,14 +10696,16 @@ test('first-run import stays on the welcome card until access is allowed', { ski
     await againPage.locator('#import-notice').waitFor();
     const again = await againPage.locator('#import-notice').innerText();
     assert.match(again, /新增 1 条/);
-    assert.match(again, /第 2 步已经完成/);
+    assert.match(again, /欢迎卡不在这一步里/);
+    assert.doesNotMatch(again, /第 2 步已经完成/);
     assert.equal(await againPage.locator('#onboarding').isVisible(), false);
     await againPage.locator('#language-toggle').click();
-    await againPage.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('Step 2 of 2 is done'));
+    await againPage.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('welcome card is not part of this step'));
     const english = await againPage.locator('#import-notice').innerText();
     assert.match(english, /1 added/);
     assert.match(english, /The library now has 2/);
-    assert.match(english, /not on this card/);
+    assert.match(english, /Access is already allowed/);
+    assert.doesNotMatch(english, /Step 2 of 2/);
     assert.equal(await againPage.locator('#onboarding').isVisible(), false);
     await fresh.close();
     assert.deepEqual(errors, []);
@@ -13584,7 +13587,8 @@ test('an import before bookmark access rewrites the welcome step and keeps the a
     assert.match(done, /第 2 步已经完成/);
     assert.match(done, /新增 2 条/);
     assert.match(done, /现在一共 3 条/);
-    assert.match(await page.locator('#import-notice').innerText(), /第 2 步已经完成/);
+    assert.match(await page.locator('#import-notice').innerText(), /欢迎卡不在这一步里/);
+    assert.doesNotMatch(await page.locator('#import-notice').innerText(), /第 2 步已经完成/);
     assert.match(await page.locator('#library-list').innerText(), /Fresh page/);
     assert.match(await page.locator('#library-list').innerText(), /Side page/);
     await page.locator('#language-toggle').click();
@@ -13593,7 +13597,8 @@ test('an import before bookmark access rewrites the welcome step and keeps the a
     assert.match(englishDone, /added 2 bookmarks/);
     assert.match(englishDone, /the library now has 3 bookmarks/);
     assert.match(englishDone, /still 1 folder rule/);
-    assert.match(await page.locator('#import-notice').innerText(), /Step 2 of 2 is done/);
+    assert.match(await page.locator('#import-notice').innerText(), /welcome card is not part of this step/);
+    assert.doesNotMatch(await page.locator('#import-notice').innerText(), /Step 2 of 2/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
   } finally {
@@ -16755,7 +16760,9 @@ test('an import before access still counts after the welcome card is put away', 
     assert.match(notice, /2 added/);
     assert.match(notice, /The library now has 2 bookmarks/);
     assert.match(notice, /dates are before this access/);
+    assert.match(notice, /welcome card is not part of this step/);
     assert.doesNotMatch(notice, /Nothing has been imported/);
+    assert.doesNotMatch(notice, /Step 2 of 2/);
     assert.match(await page.locator('#library-list').innerText(), /Kept page/);
     assert.match(await page.locator('#library-list').innerText(), /Aside page/);
     await page.locator('#language-toggle').click();
@@ -16767,7 +16774,9 @@ test('an import before access still counts after the welcome card is put away', 
     assert.match(zhNotice, /新增 2 条/);
     assert.match(zhNotice, /现在一共 2 条/);
     assert.match(zhNotice, /早于这次允许访问/);
+    assert.match(zhNotice, /欢迎卡不在这一步里/);
     assert.doesNotMatch(zhNotice, /还没有导入/);
+    assert.doesNotMatch(zhNotice, /第 2 步已经完成/);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.length), 2);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
     assert.deepEqual(errors, []);
