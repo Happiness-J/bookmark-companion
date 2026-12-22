@@ -17654,3 +17654,182 @@ test('settings and import keep view choices, cancel clears, and recount a second
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('library search and folder changes recount the scope and rewrite both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'kept', title:'Kept page', url:'https://notes.example/kept', parentId:'shelf', index:0, dateAdded:300 },
+        { id:'aside', title:'Aside page', url:'https://other.example/aside', parentId:'shelf', index:1, dateAdded:200 },
+        { id:'inner', title:'Inner shelf', parentId:'shelf', children:[
+          { id:'deep', title:'Deep page', url:'https://notes.example/deep', parentId:'inner', index:0, dateAdded:100 }
+        ]}
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'other', title:'Other page', url:'https://notes.example/other', parentId:'drawer', index:0, dateAdded:400 }
+      ]},
+      { id:'emptybox', title:'Empty shelf', parentId:'1', children:[] },
+      { id:'shell', title:'Shell', parentId:'1', children:[
+        { id:'hollow', title:'Hollow', parentId:'shell', children:[] }
+      ]}
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = { kept: { note: 'violet shelf note', summary: 'amber summary fragment', tags: ['marigold'] } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#library-list').getByText('Kept page', { exact: true }).waitFor();
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join(',') === 'Aside page,Deep page,Kept page,Other page');
+    assert.match(await page.locator('#library-count').textContent(), /^4 bookmarks/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 4'));
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Bookmarks bar \/ Shelf/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => /^4 bookmarks/.test(document.querySelector('#library-count')?.textContent || ''));
+
+    await page.locator('#search-input').fill('Kept');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 4'));
+    assert.match(await page.locator('#library-list').innerText(), /Matched title/);
+    await page.locator('#search-input').fill('notes.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 4'));
+    assert.match(await page.locator('#library-list').innerText(), /Matched address/);
+    await page.locator('#search-input').fill('Inner');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('1 folder'));
+    assert.match(await page.locator('#library-list').innerText(), /Matched folder/);
+    await page.locator('#search-input').fill('violet');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Matched note'));
+    await page.locator('#search-input').fill('marigold');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Matched tag'));
+    await page.locator('#search-input').fill('amber');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Matched summary'));
+    await page.locator('#search-input').fill('zzzz-none');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 4'));
+    assert.match(await page.locator('#library-list').innerText(), /No bookmarks match that search/);
+    await page.locator('#library-list').getByRole('button', { name: 'Clear search' }).click();
+    await page.waitForFunction(() => /^4 bookmarks/.test(document.querySelector('#library-count')?.textContent || ''));
+    assert.equal(await page.locator('#search-input').inputValue(), '');
+
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 4'));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
+    assert.match(await page.locator('#search-scope-hint').textContent(), /Only “Bookmarks bar \/ Drawer”/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 4'));
+    const widened = await page.locator('#search-scope-hint').textContent();
+    assert.match(widened, /every bookmark again/);
+    assert.equal(/Only “All bookmarks”/.test(widened), false);
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+
+    const aside = page.locator('#library-list .bookmark-row').filter({ hasText: 'Aside page' });
+    await aside.locator('.move-select').selectOption('drawer');
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Bookmarks bar / Drawer'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    assert.match(await page.locator('#library-count').textContent(), /Showing 4 of 4/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Bookmarks bar / Shelf'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    assert.match(await page.locator('#library-count').textContent(), /Showing 4 of 4/);
+    await page.locator('#library-list .bookmark-row').filter({ hasText: 'Aside page' }).getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    assert.match(await page.locator('#toast').textContent(), /Search results now show 3 results/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已从搜索结果里删掉'));
+    assert.match(await page.locator('#toast').textContent(), /搜索结果现在 3 条/);
+    assert.match(await page.locator('#library-count').textContent(), /显示 3 \/ 共 3/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Aside page'));
+    assert.match(await page.locator('#library-count').textContent(), /显示 4 \/ 共 4/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#empty-folder-list').getByText('Empty shelf', { exact: true }).waitFor();
+    await page.evaluate(async () => {
+      const created = await window.chrome.bookmarks.create({ parentId: '1', title: 'New shelf' });
+      window.__created = created.id;
+      window.emitBookmark('created');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('#scope-select option')].some(option => option.textContent.endsWith('New shelf')));
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.update(window.__created, { title: 'Renamed shelf' });
+      window.emitBookmark('changed');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('#scope-select option')].some(option => option.textContent.endsWith('Renamed shelf')));
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.move(window.__created, { parentId: 'shelf' });
+      window.emitBookmark('moved');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('#scope-select option')].some(option => option.textContent === 'Bookmarks bar / Shelf / Renamed shelf'));
+    const nested = await page.evaluate(async () => {
+      try { await window.chrome.bookmarks.move('shelf', { parentId: 'inner' }); return 'moved'; }
+      catch (error) { return error.message; }
+    });
+    assert.equal(nested, 'invalid destination');
+    await page.locator('#empty-folder-list .bookmark-row').filter({ hasText: 'Empty shelf' }).getByRole('button', { name: '删除空目录' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 1 个空目录'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'emptybox')), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await page.locator('#toast').textContent(), /Deleted 1 empty folder/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('details').evaluateAll(nodes => nodes.forEach(node => { node.open = true; }));
+    const shellLabel = (await page.locator('#protected-folder option').allTextContents()).find(label => label.endsWith('Shell'));
+    await page.locator('#protected-folder').selectOption({ label: shellLabel });
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved'));
+    await page.locator('[data-view="organize"]').click();
+    const shell = page.locator('#empty-folder-list .bookmark-row').filter({ has: page.locator('.bookmark-path', { hasText: /^Bookmarks bar \/ Shell$/ }) });
+    await shell.waitFor();
+    assert.match(await shell.innerText(), /Cannot be moved or removed/);
+    await shell.getByRole('button', { name: 'Delete empty folder' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('cannot be moved or removed'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'shell')), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不能移动或删除'));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 4'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    assert.deepEqual(errors, []);
+    assert.equal(requests.filter(url => !url.includes('127.0.0.1')).length, 0);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(done => server.close(done));
+  }
+});

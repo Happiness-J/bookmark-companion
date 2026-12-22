@@ -478,7 +478,13 @@ function syncBookmarkDenial() {
   }
   if (toastNode.dataset.toastKey === 'healthSearchRemoved') {
     const extra = importActionLine('remove', args?.importId);
-    toastNode.textContent = [t('healthSearchRemoved'), extra].filter(Boolean).join(' ');
+    const searchQuery = $('#search-input')?.value.trim() || '';
+    toastNode.textContent = [t('healthSearchRemoved'), searchQuery ? searchRemovalLine(searchQuery) : '', extra].filter(Boolean).join(' ');
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'emptyFolderDeleted' && args) {
+    toastNode.textContent = emptyFolderDeletedCopy(args);
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -837,6 +843,15 @@ function searchRemovalLine(query) {
     : `The search text stays. Search results now show ${englishCount(searchRecount.shown, 'result')}, with ${englishCount(searchRecount.failed, 'broken mark')}, ${searchRecount.marked} marked to look at again, with ${englishCount(searchRecount.groups, 'duplicate group')}. The broken filter recounts the current folder: ${englishCount(searchRecount.scopeFailed, 'broken mark')}, ${searchRecount.scopeMarked} marked to look at again. The duplicate page recounts the current folder: ${englishCount(searchRecount.scopeGroups, 'group')}, not this search.`;
 }
 
+function emptyFolderDeletedCopy(facts = {}) {
+  const removedCount = Number(facts.removed) || 0;
+  const nested = Number(facts.nested) || 0;
+  const listed = Number(facts.listed) || 0;
+  const markedLeft = Number(facts.marked) || 0;
+  return language === 'zh'
+    ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}整理建议里还列出 ${listed} 个。${markedLeft ? `这 ${markedLeft} 条目录规则还留在删掉的目录上。放回去才会跟着新目录。` : '删掉的这些目录没有自己的规则。'}上面的目录还在的话，可以按原来的层级放回去。`
+    : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} Organize still lists ${englishCount(listed, 'empty folder')}. ${markedLeft ? `${englishCount(markedLeft, 'folder rule')} ${markedLeft === 1 ? 'stays' : 'stay'} on the deleted folder until you put it back.` : 'None of these folders had a rule of its own.'} You can put the same depth back if the folder above is still there.`;
+}
 function protectedDeleteFacts() {
   const scope = scopedBookmarks.length;
   const held = scopedBookmarks.filter(item => !item.managed && hasRule(item, 'protect')).length;
@@ -2823,6 +2838,10 @@ function renderLibrary() {
     $('#search-scope-hint').textContent = $('#new-only').checked
       ? (language === 'zh' ? `这是书签搜索，不是按意思找。正在搜索授权后新添加的书签，范围是全部目录。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不发送搜索词。笔记命中不会进入向量索引。${reminderHint}` : `This is bookmark search, not search by meaning. Searching bookmarks added since access, in every folder, on this device. Titles, addresses, folders, notes, summaries and tags are included. The search text is not sent. A note match is not added to the vector index. ${reminderHint}`)
       : (language === 'zh' ? `这是书签搜索，不是按意思找。正在搜索全部书签。标题、网址、目录、笔记、摘要和标签都会比对。只在这台电脑上，不发送搜索词。笔记命中不会进入向量索引。${reminderHint}` : `This is bookmark search, not search by meaning. Searching every bookmark, on this device. Titles, addresses, folders, notes, summaries and tags are included. The search text is not sent. A note match is not added to the vector index. ${reminderHint}`);
+  } else if (!libraryScopeFolder()) {
+    $('#search-scope-hint').textContent = language === 'zh'
+      ? `这是书签搜索，不是按意思找。范围已经回到全部书签。再改一次关键词也会搜索全部。不发送搜索词。笔记命中不会进入向量索引。${reminderHint}`
+      : `This is bookmark search, not search by meaning. The scope is every bookmark again. Edit the search and it still looks through everything. The search text is not sent. A note match is not added to the vector index. ${reminderHint}`;
   } else {
     $('#search-scope-hint').textContent = language === 'zh'
       ? `这是书签搜索，不是按意思找。只搜索「${libraryScopePath()}」和它里面的目录。再改一次关键词会回到全部书签。不发送搜索词。笔记命中不会进入向量索引。${reminderHint}`
@@ -4854,6 +4873,7 @@ async function moveSearchResults(shown, button) {
   } finally { moveBookmark.skipConfirm = false; }
 }
 
+
 function folderStillEmpty(node) {
   if (!node || node.url) return false;
   return (node.children || []).every(child => !child.url && folderStillEmpty(child));
@@ -4872,7 +4892,7 @@ function emptyFolderChain(node, path) {
 }
 async function deleteEmptyFolder(folder, button) {
   if (operationActive) return;
-  if (hasRule(folder, 'protect')) return toast(t('emptyFolderProtected'));
+  if (hasRule(folder, 'protect')) return toast(t('emptyFolderProtected'), { key: 'emptyFolderProtected' });
   let liveFolder;
   let chain = [];
   try {
@@ -4941,9 +4961,8 @@ async function deleteEmptyFolder(folder, button) {
       const nested = Math.max(0, removedCount - 1);
       const markedIds = chain.map(item => item.id).filter(id => protectionRules[id]);
       const markedLeft = markedIds.filter(id => protectionRules[id]).length;
-      toast(language === 'zh'
-        ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}整理建议里还列出 ${listed} 个。${markedLeft ? `这 ${markedLeft} 条目录规则还留在删掉的目录上。放回去才会跟着新目录。` : '删掉的这些目录没有自己的规则。'}上面的目录还在的话，可以按原来的层级放回去。`
-        : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} Organize still lists ${englishCount(listed, 'empty folder')}. ${markedLeft ? `${englishCount(markedLeft, 'folder rule')} ${markedLeft === 1 ? 'stays' : 'stay'} on the deleted folder until you put it back.` : 'None of these folders had a rule of its own.'} You can put the same depth back if the folder above is still there.`);
+      const deletedArgs = { removed: removedCount, nested, listed, marked: markedLeft };
+      toast(emptyFolderDeletedCopy(deletedArgs), { key: 'emptyFolderDeleted', args: deletedArgs });
     });
   } catch (error) {
     toast(removeAttempted
@@ -7606,7 +7625,8 @@ async function removeCheckedBookmark(bookmark, button) {
       await chrome.storage.local.set({ history, checks });
       recentActivityId = entry.id;
       const importLine = importActionLine('remove', bookmark.id);
-      toast([t(fromSearch ? 'healthSearchRemoved' : 'healthRemoved'), importLine].filter(Boolean).join(' '), {
+      const searchQuery = fromSearch ? ($('#search-input')?.value.trim() || '') : '';
+      toast([t(fromSearch ? 'healthSearchRemoved' : 'healthRemoved'), searchQuery ? searchRemovalLine(searchQuery) : '', importLine].filter(Boolean).join(' '), {
         ...(fromSearch ? { key: 'healthSearchRemoved', args: { importId: bookmark.id } } : {}),
         action: { labelKey: 'restore', run: () => { showView('activity'); const button = document.querySelector('#activity-list .bookmark-row button'); button?.focus(); } }
       });
