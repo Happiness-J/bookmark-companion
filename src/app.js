@@ -290,7 +290,9 @@ function providerFieldGap(baseUrl, model, apiKey) {
     !apiKey ? (language === 'zh' ? '密钥' : 'key') : '',
   ].filter(Boolean);
   if (!missing.length) return '';
-  const list = language === 'zh' ? missing.join('、') : missing.join(' and ');
+  const list = language === 'zh'
+    ? missing.join('、')
+    : missing.length === 1 ? missing[0] : missing.length === 2 ? missing.join(' and ') : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
   return language === 'zh'
     ? `还缺${list}。`
     : `The ${list} ${missing.length === 1 ? 'is' : 'are'} still missing.`;
@@ -3541,8 +3543,8 @@ function suggestionJourneyCopy() {
     : kind === 'undone'
       ? (zh
         ? `已撤销。这一批移动了 ${phrase(movedBefore, 'bookmark')}。放回了 ${phrase(acted, 'bookmark')}。${phrase(leftBehind, 'bookmark')}留在原地。另外 ${phrase(protectedKept, 'bookmark')}不能移动或删除，当时留着，这次撤销也没有移动它们。这次撤销了 ${phrase(acted, 'suggestion')}。当前范围现在 ${hereNow} 条。放回的里面，这个范围能看到 ${backHere} 条${elsewhere ? `，另外 ${elsewhere} 条在别的目录` : ''}。`
-        : `Undone. This batch moved ${englishCount(movedBefore, 'bookmark')}. Put ${englishCount(acted, 'bookmark')} back. Left ${englishCount(leftBehind, 'bookmark')} where they are. ${englishCount(protectedKept, 'bookmark')} cannot be moved or removed and stayed. Undid ${englishCount(acted, 'suggestion')} this time. This scope now has ${englishCount(hereNow, 'bookmark')}. ${englishCount(backHere, 'bookmark')} put back ${backHere === 1 ? 'is' : 'are'} in this scope${elsewhere ? `, and ${englishCount(elsewhere, 'bookmark')} ${elsewhere === 1 ? 'is' : 'are'} in another folder` : ''}.`)
-      : (zh ? `这次跳过了 ${phrase(acted, 'suggestion')}。` : `Skipped ${englishCount(acted, 'suggestion')} this time.`);
+        : `Undone. This batch moved ${englishCount(movedBefore, 'bookmark')}. Put ${englishCount(acted, 'bookmark')} back. Left ${englishCount(leftBehind, 'bookmark')} where they are. ${englishCount(protectedKept, 'bookmark')} cannot be moved or removed and stayed. Undid ${englishCount(acted, 'suggestion')} this time. This scope now has ${englishCount(hereNow, 'bookmark')}. ${englishCount(backHere, 'bookmark')} put back ${backHere === 1 ? 'is' : 'are'} in this scope${elsewhere ? `, and ${englishCount(elsewhere, 'bookmark')} ${elsewhere === 1 ? 'is' : 'are'} in another folder` : ''}. `)
+      : (zh ? `这次跳过了 ${phrase(acted, 'suggestion')}。` : `Skipped ${englishCount(acted, 'suggestion')} this time. `);
   const held = batchProtectedLeft();
   const heldLine = zh
     ? (held ? `另外 ${held} 条不能移动或删除，本来就不在这份建议里。` : '另外 0 条不能移动或删除，本来就不在这份建议里。')
@@ -3552,7 +3554,8 @@ function suggestionJourneyCopy() {
     : kind === 'accepted'
       ? (zh ? '接受的已经移走，跳过的留在原地。' : 'Accepted ones were moved. Skipped ones stay where they are.')
       : (zh ? '跳过的留在原地，这次没有移动。' : 'Skipped ones stay where they are. Nothing was moved.');
-  return `${lead}${scopeLine}${skippedLine}${blockedLine}${heldLine}${tail}`;
+  const space = zh ? '' : ' ';
+  return [lead, scopeLine, skippedLine, blockedLine, heldLine, tail].join(space);
 }
 
 function batchSuggestionCopy(facts) {
