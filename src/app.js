@@ -4943,6 +4943,32 @@ function protectedMoveLeftOutCopy(bookmark) {
     : (language === 'zh' ? named.join('、') : named.join(', '));
   return t(named.length === 1 ? 'moveProtectedLeftOut' : 'moveProtectedLeftOutMany', { folder: name, count: named.length });
 }
+function libraryMoveTargets(bookmark) {
+  return allFolders.filter(item => !item.managed && !hasRule(item, 'protect') && item.id !== bookmark.parentId);
+}
+function fillLibraryMoveOptions(select, bookmark) {
+  if (select.dataset.moveReady === '1') return;
+  const chosen = select.value;
+  const extra = [...select.options].filter(option => option.value && option.dataset.added === '1');
+  const stay = el('option', '', language === 'zh' ? '移到另一个目录' : 'Move to another folder');
+  stay.value = '';
+  select.replaceChildren(stay);
+  for (const folder of libraryMoveTargets(bookmark)) {
+    const option = el('option', '', folder.path);
+    option.value = folder.id;
+    select.append(option);
+  }
+  for (const option of extra) select.append(option);
+  select.dataset.moveReady = '1';
+  if (chosen && [...select.options].some(option => option.value === chosen)) select.value = chosen;
+}
+function releaseLibraryMoveOptions(select) {
+  if (select.dataset.moveReady !== '1') return;
+  const stay = el('option', '', language === 'zh' ? '移到另一个目录' : 'Move to another folder');
+  stay.value = '';
+  select.replaceChildren(stay);
+  delete select.dataset.moveReady;
+}
 function libraryMoveControl(bookmark) {
   const actions = el('div', 'bookmark-actions');
   const select = el('select', 'move-select');
@@ -4950,17 +4976,18 @@ function libraryMoveControl(bookmark) {
   const stay = el('option', '', language === 'zh' ? '移到另一个目录' : 'Move to another folder');
   stay.value = '';
   select.append(stay);
-  const targets = allFolders.filter(item => !item.managed && !hasRule(item, 'protect') && item.id !== bookmark.parentId);
-  for (const folder of targets) {
-    const option = el('option', '', folder.path);
-    option.value = folder.id;
-    select.append(option);
-  }
   const leftOutCopy = protectedMoveLeftOutCopy(bookmark);
   if (leftOutCopy) actions.append(el('p', 'small move-left-out', leftOutCopy));
+  const open = () => fillLibraryMoveOptions(select, bookmark);
+  select.addEventListener('pointerdown', open);
+  select.addEventListener('mousedown', open);
+  select.addEventListener('keydown', open);
+  select.addEventListener('focus', open);
   select.addEventListener('change', () => {
+    fillLibraryMoveOptions(select, bookmark);
     const folderId = select.value;
     select.value = '';
+    releaseLibraryMoveOptions(select);
     if (folderId) moveBookmark(bookmark, folderId, select);
   });
   actions.append(select);

@@ -25,6 +25,11 @@ const playwright = loadPlaywright();
 const chromePath = findChromeBinary();
 
 
+async function chooseMove(select, value) {
+  await select.evaluate(node => node.focus());
+  await select.evaluate(node => node.dispatchEvent(new Event('focus')));
+  return select.selectOption(value);
+}
 function installPageDialog(page) {
   if (page.__pageDialog) return;
   page.__pageDialog = true;
@@ -3479,7 +3484,7 @@ test('a written note is edited, searched, kept across a move, and restored with 
     assert.match(hit, /普通标题/);
     assert.match(hit, /笔记/);
     assert.match(hit, /violet-token/);
-    await page.locator('#library-list .move-select').selectOption('3');
+    await chooseMove(page.locator('#library-list .move-select'), '3');
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
     assert.equal(await page.evaluate(() => window.testData.metadata.n1.note), '只有笔记里有 violet-token');
@@ -3629,7 +3634,7 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     assert.equal((await page.evaluate(() => window.testData.metadata.kept.tags.join(','))), 'maple,cedar');
     assert.doesNotMatch(after, /Synthetic result/);
     await page.locator('#search-input').fill('Kept page');
-    await page.locator('#library-list .move-select').first().selectOption('inner');
+    await chooseMove(page.locator('#library-list .move-select').first(), 'inner');
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('still follow'));
     assert.equal(await page.evaluate(() => window.testData.metadata.kept.note), 'pond note');
@@ -3778,7 +3783,7 @@ test('a note and a summary are named apart, and the index count is the rows save
     await page.locator('#search-input').fill('普通标题');
     await page.waitForFunction(() => document.querySelector('#library-list .move-select'));
     const move = page.locator('#library-list .bookmark-row').filter({ hasText: '普通标题' }).locator('.move-select');
-    await move.selectOption('3');
+    await chooseMove(move, '3');
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#library-list .index-after-change')?.textContent || '').includes('不用为这次移动重建'));
     assert.match(await page.locator('#library-list .index-after-change').textContent(), /实际保存 2 条/);
@@ -3930,7 +3935,7 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     await pageA.locator('[data-view="library"]').click();
     await pageA.locator('#search-input').fill('Alpha notes');
     await pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' }).locator('.move-select').waitFor();
-    await pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' }).locator('.move-select').selectOption('3');
+    await chooseMove(pageA.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha notes' }).locator('.move-select'), '3');
     await pageA.locator('#action-confirm').getByRole('button', { name: /继续|Continue/ }).click();
     await pageA.waitForFunction(() => /500/.test(document.querySelector('#toast')?.textContent || ''));
     assert.match(await pageA.locator('#toast').textContent(), /没有移动|was not moved/);
@@ -4385,7 +4390,7 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
       throw new Error(error.message + '\nPAGE\n' + body.slice(0, 1200));
     });
     assert.match(await page.locator('#library-list').innerText(), /书签栏 \/ 出发/);
-    await page.locator('#library-list .move-select').first().selectOption('dst');
+    await chooseMove(page.locator('#library-list .move-select').first(), 'dst');
     await page.getByRole('button', { name:'继续' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
     assert.equal((await parentOf()).lone, 'dst');
@@ -4440,6 +4445,7 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     });
     await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('一条笔记');
+    await page.locator('#library-list .move-select').evaluate(node => node.focus());
     const options = await page.locator('#library-list .move-select option').allTextContents();
     assert.equal(options.some(item => item.includes('到达改名')), false);
     await page.evaluate(() => { delete window.testData.protectionRules['dst']; });
@@ -4453,7 +4459,7 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     await noteRow.locator('textarea').fill('跟着走的笔记');
     await noteRow.getByRole('button', { name:'保存笔记' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('笔记已保存'));
-    await page.locator('#library-list .move-select').first().selectOption('dst');
+    await chooseMove(page.locator('#library-list .move-select').first(), 'dst');
     await page.getByRole('button', { name:'继续' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
     await page.locator('#search-input').fill('一条笔记');
@@ -4526,6 +4532,7 @@ test('folder moves follow a rename and refuse a missing or nested target', { ski
     await page.locator('#search-input').fill('深层一条');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('外层 / 中层 / 内层'));
     assert.equal((await page.locator('#library-list').innerText()).includes('Bookmarks bar'), false);
+    await page.locator('#library-list .move-select').first().evaluate(node => node.focus());
     assert.match(await page.locator('#library-list .move-select option').first().innerText(), /Move to another folder/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
@@ -5116,7 +5123,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('Plain title');
     await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').waitFor();
-    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select').selectOption('3');
+    await chooseMove(page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).locator('.move-select'), '3');
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('still follow'));
     assert.deepEqual((await page.evaluate(() => window.testData.metadata.t1.tags)), ['maple', 'cedar']);
@@ -7116,12 +7123,14 @@ test('move and empty-folder paths name the folder and refuse a stale choice', { 
     await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('一条笔记');
     await page.waitForFunction(() => document.querySelector('#library-list .move-select'));
+    await page.locator('#library-list .move-select').evaluate(node => node.focus());
     const sameFolder = await page.locator('#library-list .move-select option').allTextContents();
     assert.equal(sameFolder.some(item => item.includes('出发')), false);
     await page.evaluate(() => {
       const select = document.querySelector('#library-list .move-select');
       const option = document.createElement('option');
       option.value = 'src';
+      option.dataset.added = '1';
       option.textContent = '书签栏 / 出发';
       select.append(option);
       select.value = 'src';
@@ -7133,14 +7142,15 @@ test('move and empty-folder paths name the folder and refuse a stale choice', { 
     await page.evaluate(() => {
       window.testTree[0].children[0].children.find(item => item.id === 'dst').title = '到达改名';
     });
-    await page.locator('#library-list .move-select').selectOption('dst');
+    await chooseMove(page.locator('#library-list .move-select'), 'dst');
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('改了名'));
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'src').children.some(item => item.id === 'one')), true);
 
     await page.locator('#refresh-button').click();
     await page.locator('#search-input').fill('一条笔记');
+    await page.locator('#library-list .move-select').evaluate(node => node.focus());
     await page.waitForFunction(() => [...document.querySelectorAll('#library-list .move-select option')].some(option => option.textContent.includes('到达改名')));
-    await page.locator('#library-list .move-select').selectOption('dst');
+    await chooseMove(page.locator('#library-list .move-select'), 'dst');
     await page.getByRole('button', { name:'继续' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('书签已移动'));
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'dst').children.some(item => item.id === 'one')), true);
@@ -7208,6 +7218,7 @@ test('move and empty-folder paths name the folder and refuse a stale choice', { 
       const select = document.querySelector('#library-list .move-select');
       const option = document.createElement('option');
       option.value = 'dst';
+      option.dataset.added = '1';
       option.textContent = '书签栏 / 到达改名';
       select.append(option);
       select.value = 'dst';
@@ -9012,7 +9023,7 @@ test('search results refresh after a move or removal, and undo keeps the search'
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
     const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
-    await kept.locator('.move-select').selectOption('drawer');
+    await chooseMove(kept.locator('.move-select'), 'drawer');
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Drawer'));
     assert.equal(await page.locator('#search-input').inputValue(), 'notes.example/kept');
@@ -13502,7 +13513,7 @@ test('an import recounts a move, a delete, and undo in both languages', { skip: 
     });
     await page.locator('#search-input').fill('Fresh page');
     const fresh = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh page' });
-    await fresh.locator('.move-select').selectOption('drawer');
+    await chooseMove(fresh.locator('.move-select'), 'drawer');
     await page.clickConfirm(true);
     await page.waitForFunction(() => {
       const text = document.querySelector('#toast')?.textContent || '';
@@ -17128,7 +17139,7 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     await page.locator('#scope-select').selectOption('shelf');
     await page.locator('#search-input').fill('Fresh page');
     await page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' }).locator('select.move-select').waitFor();
-    await page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' }).locator('select.move-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await chooseMove(page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' }).locator('select.move-select'), { label: 'Bookmarks bar / Drawer' });
     await page.locator('#action-confirm').waitFor();
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').length > 0);
@@ -17163,7 +17174,7 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     await page.locator('#search-input').fill('');
     await page.locator('#search-input').fill('Added page');
     await page.locator('#library-list .bookmark-row', { hasText: 'Added page' }).locator('select.move-select').waitFor();
-    await page.locator('#library-list .bookmark-row', { hasText: 'Added page' }).locator('select.move-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await chooseMove(page.locator('#library-list .bookmark-row', { hasText: 'Added page' }).locator('select.move-select'), { label: 'Bookmarks bar / Drawer' });
     await page.locator('#action-confirm').waitFor();
     await page.clickConfirm(true);
     await page.locator('[data-view="activity"]').evaluate(node => node.click());
@@ -17184,9 +17195,10 @@ test('undo after a move, a removal, and an import names the scope and a mismatch
     });
     await page.locator('#refresh-button').evaluate(node => node.click());
     await page.locator('#search-input').fill('Added page renamed');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Added page renamed' }).locator('select.move-select').evaluate(node => node.focus());
     const renamedOptions = await page.locator('#library-list .bookmark-row', { hasText: 'Added page renamed' }).locator('select.move-select option').allTextContents();
     if (!renamedOptions.some(item => item.includes('Drawer'))) throw new Error('OPTIONS:' + renamedOptions.join(' | '));
-    await page.locator('#library-list .bookmark-row', { hasText: 'Added page renamed' }).locator('select.move-select').selectOption({ label: renamedOptions.find(item => item.includes('Drawer')) });
+    await chooseMove(page.locator('#library-list .bookmark-row', { hasText: 'Added page renamed' }).locator('select.move-select'), { label: renamedOptions.find(item => item.includes('Drawer')) });
     await page.locator('#action-confirm').waitFor();
     await page.clickConfirm(true);
     await page.locator('[data-view="activity"]').evaluate(node => node.click());
@@ -17846,7 +17858,7 @@ test('library search and folder changes recount the scope and rewrite both langu
     assert.equal(await page.locator('#search-input').inputValue(), 'page');
 
     const aside = page.locator('#library-list .bookmark-row').filter({ hasText: 'Aside page' });
-    await aside.locator('.move-select').selectOption('drawer');
+    await chooseMove(aside.locator('.move-select'), 'drawer');
     await page.clickConfirm(true);
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Bookmarks bar / Drawer'));
     assert.equal(await page.locator('#search-input').inputValue(), 'page');
@@ -19617,6 +19629,7 @@ test('saved profiles and folder rules apply, match a new bookmark, and stay afte
     await page.locator('#search-input').fill('page');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('left out of this list'));
     const loose = page.locator('#library-list .bookmark-row').filter({ hasText: 'Loose page' });
+    await loose.locator('select.move-select').evaluate(node => node.focus());
     const targets = await loose.locator('select option').allTextContents();
     assert.equal(targets.includes('Bookmarks bar / Shelf'), false);
     assert.equal(targets.includes('Bookmarks bar / Empty shelf'), true);
@@ -19868,6 +19881,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.match(first.count, /listed 50 of 5200/);
     assert.match(first.count, /Showing 5200 of 5200/);
     assert.match(first.more, /5150 more not listed/);
+    assert.ok(first.nodes < 1200, `initial nodes ${first.nodes}`);
     assert.match(first.more, /50 \/ 5200/);
     assert.equal(first.options, 242);
     assert.ok(first.nodes < 1200, `nodes ${first.nodes}`);
@@ -19959,9 +19973,127 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.match(chinese, /显示 4800 \/ 共 5200/);
     assert.match(chinese, /差一个字母仍只在书签库里匹配/);
     assert.match(await page.locator('#library-list .load-more').innerText(), /还有 4750 条没列出/);
-    const nodes = await page.locator('#library-list *').count();
-    assert.ok(nodes < 14000, `zh nodes ${nodes}`);
-    assert.ok(firstPaint < 20000 && exactMs < 8000 && sortMs < 8000 && scopeMs < 8000 && dupMs < 15000 && langMs < 15000, JSON.stringify({ firstPaint, exactMs, sortMs, scopeMs, dupMs, langMs }));
+    const nodes = await page.evaluate(() => document.querySelectorAll('#library-list *').length);
+    const menuShape = await page.evaluate(() => ({
+      selects: document.querySelectorAll('#library-list .move-select').length,
+      options: document.querySelectorAll('#library-list .move-select option').length,
+      ready: document.querySelectorAll('#library-list .move-select[data-move-ready="1"]').length,
+    }));
+    assert.ok(nodes < 2500, `zh nodes ${nodes}`);
+    assert.equal(menuShape.ready, 0);
+    assert.ok(menuShape.selects > 0 && menuShape.options === menuShape.selects, JSON.stringify(menuShape));
+    const row = page.locator('#library-list .bookmark-row').first();
+    const select = row.locator('select.move-select');
+    await select.focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    const opened = await page.evaluate(() => {
+      const node = document.activeElement?.classList?.contains('move-select') ? document.activeElement : document.querySelector('#library-list .move-select');
+      const options = [...(node?.options || [])];
+      return {
+        ready: node?.dataset.moveReady || '',
+        count: options.length,
+        placeholder: options[0]?.textContent || '',
+        sample: options.slice(1, 4).map(option => option.textContent),
+        left: document.querySelector('#library-list .move-left-out')?.textContent || '',
+      };
+    });
+    assert.equal(opened.ready, '1');
+    assert.ok(opened.count > 50, `opened options ${opened.count}`);
+    assert.match(opened.placeholder, /移到另一个目录/);
+    assert.ok(opened.sample.length >= 1 && opened.sample.every(label => label === 'Bookmarks bar' || label.startsWith('Bookmarks bar /')), JSON.stringify(opened.sample));
+    assert.equal(opened.left, '');
+    await page.keyboard.press('Escape');
+    await select.selectOption({ index: 2 });
+    await page.locator('#action-confirm').waitFor();
+    const confirmZh = await page.locator('#action-confirm').innerText();
+    assert.match(confirmZh, /确认移动此书签/);
+    assert.match(confirmZh, /目标位置/);
+    assert.match(confirmZh, /Bookmarks bar \/ Shelf/);
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .move-select[data-move-ready="1"]').length === 0);
+    const closed = await page.evaluate(() => document.querySelectorAll('#library-list .move-select option').length);
+    assert.equal(closed, menuShape.selects);
+    const protectedFolder = await page.evaluate(() => {
+      window.testData.protectionRules = window.testData.protectionRules || {};
+      window.testData.protectionRules['s-1'] = { protect: true };
+      return 's-1';
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('已列出 50 / 匹配 4800'));
+    const protectedRow = page.locator('#library-list .bookmark-row').filter({ has: page.locator('select.move-select') }).first();
+    await protectedRow.locator('select.move-select').focus();
+    const leftOut = await page.evaluate(() => {
+      const node = document.activeElement?.classList?.contains('move-select') ? document.activeElement : document.querySelector('#library-list .move-select');
+      const values = [...(node?.options || [])].map(option => option.value);
+      return {
+        left: node?.closest('.bookmark-actions')?.querySelector('.move-left-out')?.textContent || '',
+        includesProtected: values.includes('s-1'),
+        options: values.length,
+      };
+    });
+    assert.match(leftOut.left, /Shelf 1/);
+    assert.match(leftOut.left, /不在这个列表里/);
+    assert.equal(leftOut.includesProtected, false);
+    assert.ok(leftOut.options > 50);
+    await page.keyboard.press('Escape');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 4800'));
+    await page.waitForFunction(() => document.documentElement.dataset.languageSave !== '1');
+    const englishReady = await page.evaluate(() => {
+      const select = document.querySelector('#library-list select.move-select');
+      if (!select) return { missing: true };
+      select.focus();
+      return {
+        active: document.activeElement === select,
+        tag: document.activeElement?.tagName || '',
+        className: document.activeElement?.className || '',
+        text: (document.activeElement?.textContent || '').slice(0, 80),
+        ready: select.dataset.moveReady || '',
+        options: select.options.length,
+      };
+    });
+    if (!englishReady.active || englishReady.ready !== '1') throw new Error('EN FOCUS ' + JSON.stringify(englishReady));
+    const englishMenu = await page.evaluate(folderId => {
+      const node = document.activeElement?.classList?.contains('move-select') ? document.activeElement : document.querySelector('#library-list .move-select');
+      const values = [...(node?.options || [])].map(option => option.value);
+      return {
+        placeholder: node?.options?.[0]?.textContent || '',
+        left: node?.closest('.bookmark-actions')?.querySelector('.move-left-out')?.textContent || '',
+        includesProtected: values.includes(folderId),
+        ready: node?.dataset.moveReady || '',
+        active: document.activeElement?.className || '',
+      };
+    }, protectedFolder);
+    if (englishMenu.ready !== '1') throw new Error('EN MENU ' + JSON.stringify(englishMenu));
+    assert.match(englishMenu.placeholder, /Move to another folder/);
+    assert.match(englishMenu.left, /Shelf 1/);
+    assert.match(englishMenu.left, /left out of this list/);
+    assert.equal(englishMenu.includesProtected, false);
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    await page.locator('#library-list select.move-select').first().focus();
+    await chooseMove(page.locator('#library-list select.move-select').first(), { index: 3 });
+    await page.locator('#action-confirm').waitFor();
+    const confirmEn = await page.locator('#action-confirm').innerText();
+    assert.match(confirmEn, /Move this bookmark/);
+    assert.match(confirmEn, /Bookmarks bar/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .move-select[data-move-ready="1"]').length === 0);
+    const afterMove = await page.evaluate(() => ({
+      nodes: document.querySelectorAll('#library-list *').length,
+      options: document.querySelectorAll('#library-list .move-select option').length,
+      selects: document.querySelectorAll('#library-list .move-select').length,
+      rows: document.querySelectorAll('#library-list .bookmark-row').length,
+      count: document.querySelector('#library-count')?.textContent || '',
+    }));
+    assert.equal(afterMove.rows, 50);
+    assert.match(afterMove.count, /listed 50 of 4800/);
+    assert.match(afterMove.count, /Showing 4800 of 5200/);
+    assert.ok(afterMove.nodes < 2500, `after nodes ${afterMove.nodes}`);
+    assert.equal(afterMove.options, afterMove.selects);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.length), 40);
+    assert.ok(firstPaint < 20000 && exactMs < 8000 && sortMs < 8000 && scopeMs < 8000 && dupMs < 15000 && langMs < 15000, JSON.stringify({ firstPaint, exactMs, sortMs, scopeMs, dupMs, langMs, nodes, after: afterMove.nodes }));
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
