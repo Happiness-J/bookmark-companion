@@ -1986,7 +1986,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
     const imported = await page.locator('#toast').innerText();
     assert.match(imported, /2 added/);
     assert.match(imported, /The library now has 2/);
-    assert.match(imported, /Nothing was merged or skipped|No address was already here/);
+    assert.match(imported, /now in a duplicate group|No address was already here/);
     assert.match(imported, /cannot be undone here/);
     assert.equal(payload.metadata.a.note, 'Keep this note');
     const exportOps = await page.evaluate(() => ({ ops: window.testBookmarkOps, requests: window.testRequests.length, metadata: window.testData.metadata }));
@@ -3087,7 +3087,7 @@ test('an import says what was added, what already existed, and that it cannot be
     assert.match(notice, /2 added/);
     assert.match(notice, /The library now has 3/);
     assert.match(notice, /1 address already existed/);
-    assert.match(notice, /Nothing was merged or skipped/);
+    assert.match(notice, /now in a duplicate group/);
     assert.match(notice, /1 folder name now sits/);
     assert.match(notice, /cannot be undone here/);
     assert.match(notice, /marked New in Review/);
@@ -3133,7 +3133,7 @@ test('an import says what was added, what already existed, and that it cannot be
     const zhNotice = await page.locator('#toast').innerText();
     assert.match(zhNotice, /新增 1 条/);
     assert.match(zhNotice, /现在一共 4 条/);
-    assert.match(zhNotice, /没有合并，也没有跳过|没有和原来重复的网址/);
+    assert.match(zhNotice, /现在算进重复组|没有和原来重复的网址/);
     assert.match(zhNotice, /这是追加/);
     assert.match(zhNotice, /这里不能撤销/);
     assert.match(zhNotice, /标成新书签/);
@@ -12771,7 +12771,7 @@ test('an import enters review inbox, a repeat import does not count it again, an
     const imported = await page.locator('#inbox-count').textContent();
     assert.match(imported, /2 items to review/);
     assert.match(imported, /1 address already existed/);
-    assert.match(imported, /Nothing was merged or skipped/);
+    assert.match(imported, /now in a duplicate group/);
     assert.match(imported, /marks 2 bookmarks from this import as New/);
     assert.match(imported, /This scope, “All bookmarks”, includes 2 bookmarks/);
     assert.match(imported, /does not mark one that is already here as New again/);
@@ -12804,7 +12804,7 @@ test('an import enters review inbox, a repeat import does not count it again, an
     });
     await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('这次导入新增 1 条'));
     const second = await page.locator('#inbox-count').textContent();
-    assert.match(second, /其中 0 个网址原来就有/);
+    assert.match(second, /没有和原来重复的网址/);
     assert.match(second, /待处理把这次的 1 条标成新书签/);
     assert.match(second, /当前范围「Shelf」里有 0 条/);
     assert.match(second, /另外 1 条在别的目录/);
@@ -18785,6 +18785,176 @@ test('settings keep every toggle, and notes, rules and profiles clear apart from
     } finally {
       await context.close();
     }
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('import and export round-trip counts nested folders, repeated addresses and a skipped row', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const longTitle = 'Long page ' + 'mark '.repeat(40);
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'inner', title: 'Inner shelf', parentId: 'shelf', children: [
+          { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'inner', index: 0, dateAdded: 1700000002000 },
+          { id: 'wide', title: longTitle, url: 'https://pair.example/wide', parentId: 'inner', index: 1, dateAdded: 1700000003000 },
+        ] },
+        { id: 'again', title: 'Kept page again', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: 1700000004000 },
+        { id: 'hollow', title: 'Hollow', parentId: 'shelf', children: [] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'mark', title: '书签页', url: 'https://pair.example/mark', parentId: 'drawer', index: 0, dateAdded: 1700000005000 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'zh';
+      window.testData.metadata = { kept: { note: 'Still here', summary: 'Short', tags: ['kept'] } };
+      window.testData.checks = { kept: { status: 'online', checkedAt: 1 } };
+      window.testData.history = [{ id: 'h1', title: 'Old move', url: 'https://pair.example/kept', state: 'done' }];
+      window.testData.protectionRules = { shelf: { protect: true } };
+      window.testData.profiles = [{ id: 'plain', name: 'Plain', baseUrl: 'https://ai.example/v1', model: 'mock' }];
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const htmlDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlDownload.path(), 'utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 4);
+    assert.equal((html.match(/<A /g) || []).length, 4);
+    assert.equal(html.split('https://pair.example/kept').length - 1, 2);
+    assert.match(html, />Hollow</);
+    assert.match(html, />书签页</);
+    assert.match(html, new RegExp(longTitle.slice(0, 40)));
+    assert.equal(html.includes('Still here'), false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个 HTML 有 4 条书签、4 个目录'));
+    assert.match(await page.locator('#toast').innerText(), /重复网址按每条书签各写一次/);
+    const csvDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks-csv').click(),
+    ]).then(([file]) => file);
+    const csv = readFileSync(await csvDownload.path(), 'utf8').trim().split('\n');
+    assert.equal(csv.length, 5);
+    assert.equal(csv.filter(line => line.includes('https://pair.example/kept')).length, 2);
+    assert.equal(csv.some(line => line.includes('Inner shelf') || line.includes('Shelf')), true);
+    assert.equal(csv.some(line => line.includes(longTitle.trim())), true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个 CSV 有 4 条'));
+    assert.match(await page.locator('#toast').innerText(), /不能导入 CSV/);
+    const jsonDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await jsonDownload.path(), 'utf8'));
+    assert.equal(payload.metadata.kept.note, 'Still here');
+    assert.equal(payload.profiles.length, 1);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条带笔记'));
+    assert.match(await page.locator('#toast').innerText(), /1 条检查结果/);
+    assert.match(await page.locator('#toast').innerText(), /1 条操作记录/);
+    assert.match(await page.locator('#toast').innerText(), /1 条目录规则/);
+    assert.match(await page.locator('#toast').innerText(), /1 条已保存配置/);
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    const replay = async (body) => page.evaluate(async html => {
+      window.__bookmarkImportOffer = { text: html };
+      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
+      const stack = ['1'];
+      let skipped = 0;
+      window.emitBookmark('import-began');
+      for (const line of html.split('\n')) {
+        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+        const broken = /<A HREF=""/.test(line) || /<A[^>]*>\s*<\/A>/.test(line) && !link;
+        if (folder) {
+          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+          stack.push(created.id);
+        } else if (link && link[1]) {
+          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+        } else if (/<A /i.test(line)) skipped += 1;
+        if (broken) skipped += 0;
+        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+      }
+      window.emitBookmark('imported');
+      await new Promise(resolve => setTimeout(resolve, 800));
+      return { skipped, count: document.querySelector('#library-count')?.textContent || '' };
+    }, body);
+    const badRow = html.replace('</DL><p>\n', '<DT><A HREF=""> </A>\n</DL><p>\n');
+    const first = await replay(badRow);
+    assert.equal(first.skipped, 1);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 4 条/);
+    assert.match(notice, /现在一共 8 条/);
+    assert.match(notice, /其中 3 个网址原来就有，现在算进重复组/);
+    assert.match(notice, /没有合并，也没有删掉原来的/);
+    assert.match(notice, /同名目录有/);
+    assert.match(notice, /这次新增的空目录有 1 个/);
+    assert.doesNotMatch(notice, /没有跳过/);
+    const after = await page.evaluate(() => {
+      const walk = node => (node.children || []).reduce((sum, child) => sum + (child.url ? 1 : walk(child)), 0);
+      return walk(window.testTree[0]);
+    });
+    assert.equal(after, 8);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('now in a duplicate group'));
+    const english = await page.locator('#import-notice').innerText();
+    assert.match(english, /4 added/);
+    assert.match(english, /The library now has 8 bookmarks/);
+    assert.match(english, /3 addresses already existed, so those are now in a duplicate group/);
+    assert.match(english, /Nothing was merged or removed/);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.__bookmarkImportOffer = { text: '<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>' };
+      document.querySelector('#import-bookmarks').click();
+    });
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('not a bookmark file'));
+    const bad = await page.locator('#import-notice').innerText();
+    assert.match(bad, /nothing was imported/);
+    assert.match(bad, /The library count stays 8 bookmarks/);
+    assert.equal(await page.evaluate(() => {
+      const walk = node => (node.children || []).reduce((sum, child) => sum + (child.url ? 1 : walk(child)), 0);
+      return walk(window.testTree[0]);
+    }), 8);
+    assert.notEqual(before, await page.evaluate(() => JSON.stringify(window.testTree)));
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

@@ -143,10 +143,12 @@ function csvCell(value) {
   return text;
 }
 
-export function bookmarkExportCounts(bookmarks = [], folders = []) {
-  const bookmarkCount = (bookmarks || []).filter(bookmark => bookmark?.url).length;
-  const folderCount = (folders || []).filter(folder => folder && folder.id != null).length;
-  return { bookmarks: bookmarkCount, folders: folderCount };
+export function bookmarkExportCounts(bookmarks = [], folders = [], scopeId = 'all') {
+  const html = buildBookmarkHtml({ bookmarks, folders, scopeId });
+  return {
+    bookmarks: (html.match(/<A /g) || []).length,
+    folders: (html.match(/<H3/g) || []).length,
+  };
 }
 
 function bookmarkFolderPath(bookmark, folders) {

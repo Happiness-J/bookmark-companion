@@ -193,6 +193,17 @@ test('csv counts bookmarks and writes one row for each, including a repeated add
     folders,
   });
   assert.equal(quoted.includes('"Say ""hi"", now"'), true);
-  assert.deepEqual(bookmarkExportCounts(bookmarks, folders), { bookmarks: 3, folders: 3 });
+  assert.deepEqual(bookmarkExportCounts(bookmarks, folders, '2'), { bookmarks: 2, folders: 2 });
+  const rooted = [
+    { id: '1', parentId: '0', title: 'Bookmarks bar', index: 0 },
+    { id: '10', parentId: '1', title: 'Docs & notes', index: 0 },
+    { id: '11', parentId: '10', title: 'Nested', index: 0 },
+    { id: '12', parentId: '10', title: 'Hollow', index: 1 },
+  ];
+  assert.deepEqual(bookmarkExportCounts(rows, rooted, 'all'), { bookmarks: 3, folders: 3 });
+  assert.deepEqual(bookmarkExportCounts(rows, rooted, '10'), { bookmarks: 3, folders: 3 });
+  const written = buildBookmarkHtml({ bookmarks: rows, folders: rooted, scopeId: 'all' });
+  assert.equal((written.match(/<H3/g) || []).length, 3);
+  assert.equal((written.match(/<A /g) || []).length, 3);
   assert.equal(bookmarkCsvFilename(new Date('2026-12-23T10:05:00')).endsWith('.csv'), true);
 });
