@@ -11824,10 +11824,10 @@ test('a library search stays out of the link check, and the broken filter recoun
     await page.goto(`http://127.0.0.1:${port}/index.html`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('#search-input').fill('pair.example');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 results did not open'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 results on this page did not open'));
     const count = await page.locator('#library-count').innerText();
     assert.match(count, /Showing 4 of 4/);
-    assert.match(count, /The broken filter recounts the current folder, not this search/);
+    assert.match(count, /The broken filter recounts the current folder, not this page/);
     const goneRow = page.locator('#library-list .bookmark-row').filter({ hasText: 'Gone page' });
     assert.match(await goneRow.innerText(), /Link result: did not open/);
     assert.match(await goneRow.innerText(), /The search text stays/);
@@ -11863,10 +11863,11 @@ test('a library search stays out of the link check, and the broken filter recoun
     assert.match(chinese, /不是搜索条数/);
     assert.match(chinese, /搜索词还在/);
     await page.locator('[data-view="library"]').click();
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('其中打不开 1 条'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('这一页里打不开 1 条'));
     const back = await page.locator('#library-count').innerText();
     assert.match(back, /显示 2 \/ 共 2/);
-    assert.match(back, /失效筛选按当前范围重数，不是这个搜索条数/);
+    assert.match(back, /失效筛选按当前范围重数，不是这一页/);
+    assert.match(back, /这一页里打不开 1 条/);
     assert.match(await page.locator('#library-list').innerText(), /链接结果：打不开/);
     assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
     assert.deepEqual(errors, []);
@@ -13393,10 +13394,10 @@ test('search results mark duplicate groups, and removing one recounts the search
     await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('No bookmarks match'));
     assert.doesNotMatch(await page.locator('#library-count').innerText(), /duplicate group/);
     await page.locator('#search-input').fill('pair.example');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 duplicate groups in these results'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 duplicate groups on this page'));
     const count = await page.locator('#library-count').innerText();
     assert.match(count, /Showing 5 of 5/);
-    assert.match(count, /The duplicate page recounts the current folder, not this search/);
+    assert.match(count, /The duplicate page recounts the current folder, not this page/);
     const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
     const extra = page.locator('#library-list .bookmark-row').filter({ hasText: 'Extra page' });
     const near = page.locator('#library-list .bookmark-row').filter({ hasText: 'Near page' });
@@ -13420,7 +13421,7 @@ test('search results mark duplicate groups, and removing one recounts the search
     assert.match(progress, /The duplicate page recounts the current folder: 1 group, not this search/);
     assert.match(progress, /The search text stays/);
     assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
-    assert.match(await page.locator('#library-count').innerText(), /1 duplicate group in these results/);
+    assert.match(await page.locator('#library-count').innerText(), /1 duplicate group on this page/);
     assert.doesNotMatch(await page.locator('#library-list').innerText(), /Extra page/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('搜索结果现在 4 条'));
@@ -13431,8 +13432,8 @@ test('search results mark duplicate groups, and removing one recounts the search
     assert.match(zh, /重复页按当前范围重数，现在 1 组，不是这个搜索条数/);
     assert.match(zh, /搜索词还在/);
     const zhCount = await page.locator('#library-count').innerText();
-    assert.match(zhCount, /搜索结果里有 1 组重复/);
-    assert.match(zhCount, /重复页按当前范围重数，不是这个搜索条数/);
+    assert.match(zhCount, /这一页里有 1 组重复/);
+    assert.match(zhCount, /重复页按当前范围重数，不是这一页/);
     assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Near page' }).innerText(), /重复组：完全重复/);
     assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Other page' }).innerText(), /重复组：完全重复/);
     assert.doesNotMatch(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' }).innerText(), /重复组/);
@@ -14518,11 +14519,11 @@ test('search results mark a broken link, and removing one recounts the marks in 
     await page.goto(`http://127.0.0.1:${port}/index.html`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('#search-input').fill('pair.example');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('3 results did not open'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('3 results on this page did not open'));
     const count = await page.locator('#library-count').innerText();
     assert.match(count, /Showing 4 of 4/);
     assert.match(count, /2 marked to look at again/);
-    assert.match(count, /The broken filter recounts the current folder, not this search/);
+    assert.match(count, /The broken filter recounts the current folder, not this page/);
     assert.match(count, /This folder now has 3 broken marks, 2 marked to look at again/);
     const gone = page.locator('#library-list .bookmark-row').filter({ hasText: 'Gone page' });
     const again = page.locator('#library-list .bookmark-row').filter({ hasText: 'Again page' });
@@ -14545,7 +14546,7 @@ test('search results mark a broken link, and removing one recounts the marks in 
     assert.match(progress, /The broken filter recounts the current folder: 2 broken marks, 2 marked to look at again/);
     assert.match(progress, /The search text stays/);
     assert.equal(await page.locator('#search-input').inputValue(), 'pair.example');
-    assert.match(await page.locator('#library-count').innerText(), /2 results did not open, 2 marked to look at again/);
+    assert.match(await page.locator('#library-count').innerText(), /2 results on this page did not open, 2 marked to look at again/);
     assert.equal(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Again page' }).count(), 0);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('搜索结果现在 3 条'));
@@ -14556,8 +14557,8 @@ test('search results mark a broken link, and removing one recounts the marks in 
     assert.match(chinese, /失效筛选按当前范围重数，现在 2 条失效，其中 2 条标了再查/);
     assert.match(chinese, /搜索词还在/);
     const recount = await page.locator('#library-count').innerText();
-    assert.match(recount, /其中打不开 2 条，标了再查 2 条/);
-    assert.match(recount, /失效筛选按当前范围重数，不是这个搜索条数/);
+    assert.match(recount, /这一页里打不开 2 条，标了再查 2 条/);
+    assert.match(recount, /失效筛选按当前范围重数，不是这一页/);
     assert.match(recount, /当前范围现在 2 条失效，其中 2 条标了再查/);
     assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Gone page' }).innerText(), /链接结果：打不开，已标再查/);
     assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Aside page' }).innerText(), /链接结果：打不开，已标再查/);
@@ -19609,7 +19610,7 @@ test('saved profiles and folder rules apply, match a new bookmark, and stay afte
     assert.match(await fresh.innerText(), /Cannot be moved or removed/);
     assert.match(await fresh.innerText(), /Not sent to AI/);
     assert.match(await page.locator('#library-count').innerText(), /6 bookmarks/);
-    assert.match(await page.locator('#library-count').innerText(), /4 bookmarks in this scope cannot be moved or removed/);
+    assert.match(await page.locator('#library-count').innerText(), /4 bookmarks among the ones listed cannot be moved or removed/);
     await page.locator('[data-view="organize"]').click();
     await page.waitForFunction(() => (document.querySelector('#organize-list')?.textContent || '').includes('Nothing to tidy'));
     await page.locator('[data-view="library"]').click();
@@ -19779,6 +19780,190 @@ test('keyboard journey tabs through nav, search, settings and a narrow bar', { s
     assert.ok(toastBox.left >= 0 && toastBox.right <= toastBox.width + 1);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a large synthetic library pages fifty rows and keeps search counts on that page', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const children = [];
+    const shelves = [];
+    for (let shelf = 0; shelf < 40; shelf += 1) {
+      const drawers = [];
+      for (let drawer = 0; drawer < 5; drawer += 1) {
+        const books = [];
+        for (let index = 0; index < 26; index += 1) {
+          const id = `b-${shelf}-${drawer}-${index}`;
+          const pair = index < 2;
+          books.push({
+            id,
+            title: pair
+              ? (shelf === 3 && drawer === 1 ? 'qqquniquealpha' : `pairmark ${shelf}-${drawer}-${index}`)
+              : `Stack page ${String(index).padStart(2, '0')} s${shelf} d${drawer} ${'Long saved title '.repeat(6)}`,
+            url: pair ? `https://pair${shelf}x${drawer}.example/shared` : `https://stack-${index % 12}.example/item/${shelf}/${drawer}/${index}`,
+            parentId: `d-${shelf}-${drawer}`,
+            index,
+            dateAdded: 1700000000000 + shelf * 1000 + drawer * 20 + index,
+          });
+        }
+        drawers.push({ id: `d-${shelf}-${drawer}`, title: `Drawer ${shelf} ${drawer} ${'Deep folder '.repeat(3)}`, parentId: `s-${shelf}`, children: books });
+      }
+      shelves.push({ id: `s-${shelf}`, title: `Shelf ${shelf}`, parentId: '1', children: drawers });
+    }
+    children.push(...shelves);
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.checks = { 'b-0-0-0': { status: 'unreachable', reason: 'timeout', checkedAt: 4 } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    const started = Date.now();
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    try {
+      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 5200'), null, { timeout: 20000 });
+    } catch (error) {
+      const snap = await page.evaluate(() => ({
+        count: document.querySelector('#library-count')?.textContent || '',
+        list: (document.querySelector('#library-list')?.innerText || '').slice(0, 400),
+        rows: document.querySelectorAll('#library-list .bookmark-row').length,
+        stats: [...document.querySelectorAll('.stat')].map(node => node.textContent).join(' | '),
+      }));
+      throw new Error(`${error.message} SNAP ${JSON.stringify(snap)}`);
+    }
+    const firstPaint = Date.now() - started;
+    const first = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#library-list .bookmark-row').length,
+      nodes: document.querySelectorAll('#library-list *').length,
+      count: document.querySelector('#library-count')?.textContent || '',
+      more: document.querySelector('#library-list .load-more')?.textContent || '',
+      options: document.querySelector('#scope-select')?.options.length || 0,
+    }));
+    assert.equal(first.rows, 50);
+    assert.match(first.count, /listed 50 of 5200/);
+    assert.match(first.count, /Showing 5200 of 5200/);
+    assert.match(first.more, /5150 more not listed/);
+    assert.match(first.more, /50 \/ 5200/);
+    assert.equal(first.options, 242);
+    assert.ok(first.nodes < 1200, `nodes ${first.nodes}`);
+    await page.locator('#library-list .load-more').click();
+    try {
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 100, null, { timeout: 20000 });
+    } catch (error) {
+      const snap = await page.evaluate(() => ({
+        rows: document.querySelectorAll('#library-list .bookmark-row').length,
+        count: document.querySelector('#library-count')?.textContent || '',
+        more: document.querySelector('#library-list .load-more')?.textContent || '',
+      }));
+      throw new Error(`${error.message} SNAP ${JSON.stringify(snap)}`);
+    }
+    assert.match(await page.locator('#library-count').innerText(), /listed 100 of 5200/);
+    const exactStarted = Date.now();
+    await page.locator('#search-input').fill('qqquniquealpha');
+    try {
+      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 2 of 5200'), null, { timeout: 20000 });
+    } catch (error) {
+      const snap = await page.evaluate(() => ({
+        count: document.querySelector('#library-count')?.textContent || '',
+        rows: document.querySelectorAll('#library-list .bookmark-row').length,
+        why: document.querySelector('#library-list .bookmark-why')?.textContent || '',
+      }));
+      throw new Error(`${error.message} SNAP ${JSON.stringify(snap)}`);
+    }
+    const exactMs = Date.now() - exactStarted;
+    const exact = await page.locator('#library-count').innerText();
+    assert.match(exact, /Showing 2 of 5200/);
+    assert.match(exact, /1 duplicate group on this page/);
+    assert.match(exact, /not in this sentence/);
+    assert.doesNotMatch(exact, /did not open/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    await page.locator('#search-input').fill('Stackk page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of'));
+    const fuzzy = await page.locator('#library-count').innerText();
+    assert.match(fuzzy, /Showing \d+ of 5200/);
+    assert.match(fuzzy, /listed 50 of/);
+    assert.match(await page.locator('#library-list .bookmark-why').first().innerText(), /Library only/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
+    await page.locator('#search-input').fill('zzzz-no-such-page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 5200'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    assert.match(await page.locator('#library-list').innerText(), /No bookmarks match/);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 5200'));
+    const sortStarted = Date.now();
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => (document.querySelector('#library-list .list-label')?.textContent || '').includes('By title'));
+    const sortMs = Date.now() - sortStarted;
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
+    const scopeStarted = Date.now();
+    await page.locator('#scope-select').selectOption('s-3');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 130'));
+    const scopeMs = Date.now() - scopeStarted;
+    assert.match(await page.locator('#library-count').innerText(), /Showing 130 of 5200/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="duplicates"]').click();
+    const dupStarted = Date.now();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list [data-duplicate-count]')?.textContent || '').includes('Showing 100 of'));
+    const dupMs = Date.now() - dupStarted;
+    const dup = await page.locator('#duplicates-list [data-duplicate-count]').innerText();
+    assert.match(dup, /Showing 100 of 200 groups/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /not on this page/);
+    assert.ok((await page.locator('#duplicates-list .bookmark-row').count()) <= 400);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const health = await page.locator('#health-confirm').innerText();
+    assert.match(health, /5200 bookmarks are eligible/);
+    assert.match(health, /first 500/);
+    assert.match(health, /The other 4700/);
+    await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Stack page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 4800'));
+    await page.locator('#search-delete-listed').click();
+    const remove = await page.locator('#action-confirm').innerText();
+    assert.match(remove, /This removes 50/);
+    assert.match(remove, /At most 50 at a time/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.length), 40);
+    const langStarted = Date.now();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('已列出 50 / 匹配'));
+    const langMs = Date.now() - langStarted;
+    const chinese = await page.locator('#library-count').innerText();
+    assert.match(chinese, /已列出 50 \/ 匹配 4800/);
+    assert.match(chinese, /显示 4800 \/ 共 5200/);
+    assert.match(chinese, /差一个字母仍只在书签库里匹配/);
+    assert.match(await page.locator('#library-list .load-more').innerText(), /还有 4750 条没列出/);
+    const nodes = await page.locator('#library-list *').count();
+    assert.ok(nodes < 14000, `zh nodes ${nodes}`);
+    assert.ok(firstPaint < 20000 && exactMs < 8000 && sortMs < 8000 && scopeMs < 8000 && dupMs < 15000 && langMs < 15000, JSON.stringify({ firstPaint, exactMs, sortMs, scopeMs, dupMs, langMs }));
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

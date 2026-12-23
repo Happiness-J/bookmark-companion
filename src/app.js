@@ -2939,26 +2939,27 @@ function renderLibrary() {
       : `This is bookmark search, not search by meaning. Only “${libraryScopePath()}” and the folders inside it. Edit the search to look through everything again. The search text is not sent. A note match is not added to the vector index. ${reminderHint}`;
   }
   const folderCount = matchedFolders.length ? (language === 'zh' ? `${matchedFolders.length} ${t('folders')}` : englishCount(matchedFolders.length, 'folder')) : '';
-  const protectedInFilter = list.filter(bookmark => bookmark.url && hasRule(bookmark, 'protect')).length;
-  const protectedTargets = query && list.some(item => protectedMoveTargetsLeftOut(item).length) ? ` · ${list.map(item => protectedMoveLeftOutCopy(item)).find(Boolean) || ''}` : '';
+  const pageRows = list.slice(0, displayLimit);
+  const protectedInFilter = pageRows.filter(bookmark => bookmark.url && hasRule(bookmark, 'protect')).length;
+  const protectedTargets = query && pageRows.some(item => protectedMoveTargetsLeftOut(item).length) ? ` · ${pageRows.map(item => protectedMoveLeftOutCopy(item)).find(Boolean) || ''}` : '';
   const protectedCount = protectedInFilter
     ? (query
       ? ` · ${t('libraryProtectedCount', { count: language === 'zh' ? protectedInFilter : englishCount(protectedInFilter, 'bookmark') })}`
       : (language === 'zh'
-        ? ` · 这个范围里 ${protectedInFilter} 条不能移动或删除。移动其余书签时，这几条会留着。`
-        : ` · ${englishCount(protectedInFilter, 'bookmark')} in this scope cannot be moved or removed. Those stay if you move the rest.`))
+        ? ` · 这一页列出的里面，${protectedInFilter} 条不能移动或删除。移动其余书签时，这几条会留着。`
+        : ` · ${englishCount(protectedInFilter, 'bookmark')} among the ones listed cannot be moved or removed. Those stay if you move the rest.`))
     : '';
-  const failedFacts = query ? searchFailedFacts(list) : null;
+  const failedFacts = query ? searchFailedFacts(pageRows) : null;
   const failedCount = failedFacts && failedFacts.failed
     ? (language === 'zh'
-      ? ` · 其中打不开 ${failedFacts.failed} 条，标了再查 ${failedFacts.marked} 条。失效筛选按当前范围重数，不是这个搜索条数。当前范围现在 ${failedFacts.scopeFailed} 条失效，其中 ${failedFacts.scopeMarked} 条标了再查。`
-      : ` · ${englishCount(failedFacts.failed, 'result')} did not open, ${failedFacts.marked} marked to look at again. The broken filter recounts the current folder, not this search. This folder now has ${englishCount(failedFacts.scopeFailed, 'broken mark')}, ${failedFacts.scopeMarked} marked to look at again.`)
+      ? ` · 这一页里打不开 ${failedFacts.failed} 条，标了再查 ${failedFacts.marked} 条。还没列出的不在这句里。失效筛选按当前范围重数，不是这一页。当前范围现在 ${failedFacts.scopeFailed} 条失效，其中 ${failedFacts.scopeMarked} 条标了再查。`
+      : ` · ${englishCount(failedFacts.failed, 'result')} on this page did not open, ${failedFacts.marked} marked to look at again. Ones not listed yet are not in this sentence. The broken filter recounts the current folder, not this page. This folder now has ${englishCount(failedFacts.scopeFailed, 'broken mark')}, ${failedFacts.scopeMarked} marked to look at again.`)
     : '';
-  const duplicateInSearch = query && list.length ? searchDuplicateFacts(list) : null;
+  const duplicateInSearch = query && pageRows.length ? searchDuplicateFacts(pageRows) : null;
   const duplicateCount = duplicateInSearch && duplicateInSearch.groups
     ? (language === 'zh'
-      ? ` · 搜索结果里有 ${duplicateInSearch.groups} 组重复。重复页按当前范围重数，不是这个搜索条数。`
-      : ` · ${englishCount(duplicateInSearch.groups, 'duplicate group')} in these results. The duplicate page recounts the current folder, not this search.`)
+      ? ` · 这一页里有 ${duplicateInSearch.groups} 组重复。还没列出的不在这句里。重复页按当前范围重数，不是这一页。`
+      : ` · ${englishCount(duplicateInSearch.groups, 'duplicate group')} on this page. Ones not listed yet are not in this sentence. The duplicate page recounts the current folder, not this page.`)
     : '';
   const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${protectedCount}${protectedTargets}${failedCount}${duplicateCount}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
   const listed = Math.min(list.length, displayLimit);
@@ -3053,7 +3054,7 @@ function renderLibrary() {
     const moveShown = el('button', 'button subtle small-button', t('searchMoveShown'));
     moveShown.type = 'button';
     moveShown.id = 'search-move-listed';
-    moveShown.addEventListener('click', () => moveSearchResults(list.slice(0, displayLimit), moveShown));
+    moveShown.addEventListener('click', () => moveSearchResults(pageRows, moveShown));
     const newFolder = el('input');
     newFolder.type = 'text';
     newFolder.id = 'search-new-folder';
@@ -3063,18 +3064,18 @@ function renderLibrary() {
     const makeFolder = el('button', 'button subtle small-button', t('searchMoveNewFolder'));
     makeFolder.type = 'button';
     makeFolder.id = 'search-make-folder';
-    makeFolder.addEventListener('click', () => moveSearchResults(list.slice(0, displayLimit), makeFolder, { createName: newFolder.value }));
+    makeFolder.addEventListener('click', () => moveSearchResults(pageRows, makeFolder, { createName: newFolder.value }));
     const deleteShown = el('button', 'button subtle small-button', t('searchDeleteShown'));
     deleteShown.type = 'button';
     deleteShown.id = 'search-delete-listed';
-    deleteShown.addEventListener('click', () => removeSearchResults(list.slice(0, displayLimit), deleteShown));
+    deleteShown.addEventListener('click', () => removeSearchResults(pageRows, deleteShown));
     tools.append(moveShown, newFolder, makeFolder, deleteShown);
     const cap = el('p', 'small search-delete-cap', t('searchDeleteCap', { max: HEALTH_DELETE_LIMIT }));
     tools.append(cap);
     container.append(tools);
   }
   if (list.length) container.append(el('div', 'list-label', query ? t('libraryGroupBookmarks') : librarySortLabel()));
-  for (const bookmark of list.slice(0, displayLimit)) {
+  for (const bookmark of pageRows) {
     const { row, main } = bookmarkRow(bookmark);
     row.dataset.bookmarkId = bookmark.id;
     if (query) {
@@ -4903,7 +4904,7 @@ function render() {
   if ($('#workspace').hidden) return;
   const summary = $('#summary');
   summary.replaceChildren();
-  if (hasBookmarkPermission) summary.append(addStat(t('bookmarks'),scopedBookmarks.length,'◫'),addStat(t('folders'),scopedFolders.length,'▤'),addStat(t('duplicates'),findDuplicates(scopedBookmarks).length,'≋'),addStat(t('recent'),scopedBookmarks.filter(item => newBookmarkSet.has(item.id)).length,'✦'));
+  if (hasBookmarkPermission) summary.append(addStat(t('bookmarks'),scopedBookmarks.length,'◫'),addStat(t('folders'),scopedFolders.length,'▤'),addStat(t('duplicates'),(view === 'library' ? findDuplicates(scopedBookmarks) : findDuplicateGroups(scopedBookmarks).exact).length,'≋'),addStat(t('recent'),scopedBookmarks.filter(item => newBookmarkSet.has(item.id)).length,'✦'));
   $('#suggestion-count').textContent = hasBookmarkPermission && (view === 'organize' || view === 'inbox') ? String(suggestions().length) : ($('#suggestion-count').textContent || '0');
   if (view === 'library') renderLibrary(); if (view === 'organize') renderOrganize(); if (view === 'health') renderHealth(); if (view === 'activity') renderHistory(); if (view === 'duplicates') renderDuplicates(); if (view === 'inbox') renderInbox();
 }
