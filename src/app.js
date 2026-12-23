@@ -8884,7 +8884,18 @@ $('#delete-inbox-template').addEventListener('click',async()=>{
     toast(error?.message === 'builtin' ? t('inboxTemplateBuiltin') : storageFailureText(error));
   }
 });
-document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.view)));
+function revealNavButton(button) {
+  const nav = button?.closest('nav');
+  if (!nav || nav.scrollWidth <= nav.clientWidth + 1) return;
+  const left = button.offsetLeft;
+  const right = left + button.offsetWidth;
+  if (left < nav.scrollLeft) nav.scrollLeft = left;
+  else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth;
+}
+document.querySelectorAll('[data-view]').forEach(button => {
+  button.addEventListener('click', () => showView(button.dataset.view));
+  button.addEventListener('focus', () => revealNavButton(button));
+});
 function renderAppVersion() {
   const node = $('#app-version');
   if (!node) return;

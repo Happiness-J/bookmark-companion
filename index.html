@@ -67,7 +67,7 @@
               </div>
             </div>
           </details>
-          <div class="toolbar"><span id="inbox-count"></span><div class="button-row"><button class="button subtle small-button" id="select-inbox" type="button" data-i18n="selectInbox">Select shown suggestions</button><button class="button primary small-button" id="apply-inbox" type="button" data-i18n="applyInbox">Move selected</button></div></div>
+          <div class="toolbar"><span id="inbox-count" role="status" aria-live="polite"></span><div class="button-row"><button class="button subtle small-button" id="select-inbox" type="button" data-i18n="selectInbox">Select shown suggestions</button><button class="button primary small-button" id="apply-inbox" type="button" data-i18n="applyInbox">Move selected</button></div></div>
           <div id="inbox-list" class="list card"></div>
         </section>
         <section class="view" data-panel="duplicates" hidden>
@@ -147,7 +147,7 @@
                     <button class="button subtle small-button" id="pause-analysis" data-i18n="pauseAnalysis">Pause</button>
                     <button class="button subtle small-button" id="retry-analysis" data-i18n="retryAnalysis">Retry failures</button>
                   </div>
-                  <p id="analysis-progress" class="small" role="status"></p>
+                  <p id="analysis-progress" class="small" role="status" aria-live="polite"></p>
                   <div id="analysis-failures" class="small"></div>
                 </div>
                 <div>

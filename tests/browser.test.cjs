@@ -19662,3 +19662,125 @@ test('saved profiles and folder rules apply, match a new bookmark, and stay afte
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('keyboard journey tabs through nav, search, settings and a narrow bar', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Shelf',parentId:'1',children:[
+      {id:'a',title:'Kept page',url:'https://pair.example/kept',parentId:'2',index:0,dateAdded:3},
+      {id:'b',title:'Fresh page',url:'https://pair.example/fresh',parentId:'2',index:1,dateAdded:2}
+    ]},
+    {id:'3',title:'Drawer',parentId:'1',children:[
+      {id:'d',title:'Kept page copy',url:'https://pair.example/kept',parentId:'3',index:0,dateAdded:4}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="library"]').focus();
+    const order = ['library'];
+    for (let step = 0; step < 7; step += 1) {
+      await page.keyboard.press('Tab');
+      const id = await page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset?.view || document.activeElement?.tagName || '');
+      order.push(id);
+      const box = await page.evaluate(() => {
+        const node = document.activeElement;
+        if (!node || node === document.body) return null;
+        const rect = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, outline: style.outlineStyle, overflow: rect.right > window.innerWidth + 1 || rect.left < -1 };
+      });
+      assert.ok(box && box.width > 0, id);
+      assert.equal(box.overflow, false, id);
+      assert.notEqual(box.outline, 'none');
+    }
+    assert.deepEqual(order, ['library', 'organize', 'inbox', 'duplicates', 'health', 'activity', 'settings', 'language-toggle']);
+    await page.locator('#refresh-button').focus();
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => document.querySelector('#library-count')?.textContent.includes('bookmark'));
+    assert.equal(await page.locator('#library-count').getAttribute('aria-live'), 'polite');
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('Kept');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), 'Kept page');
+    await page.keyboard.press('Home');
+    assert.equal(await page.locator('#library-list').getAttribute('aria-activedescendant'), 'library-result-0');
+    await page.keyboard.press('End');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), 'Kept page copy');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#search-input').inputValue(), 'Kept');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.equal(await page.locator('#search-input').getAttribute('aria-expanded'), 'false');
+    const remove = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page copy' }).getByRole('button', { name: 'Remove bookmark' });
+    await remove.focus();
+    await page.keyboard.press('Space');
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.equal(await dialog.getAttribute('aria-modal'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), 'Not now');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.querySelector('#action-confirm')?.contains(document.activeElement)), true);
+    await page.locator('#action-confirm [data-confirm-language]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.evaluate(() => document.querySelector('#action-confirm')?.contains(document.activeElement)), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), '删除书签');
+    assert.equal(await page.locator('#inbox-count').getAttribute('aria-live'), 'polite');
+    assert.equal(await page.locator('#analysis-progress').getAttribute('aria-live'), 'polite');
+    await page.locator('[data-view="settings"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#advanced-settings summary').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#advanced-settings').evaluate(node => node.open), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'SUMMARY');
+    await page.setViewportSize({ width: 420, height: 700 });
+    await page.locator('[data-view="library"]').focus();
+    for (const name of ['organize', 'inbox', 'duplicates', 'health', 'activity', 'settings']) {
+      await page.keyboard.press('Tab');
+      const placed = await page.evaluate(view => {
+        const button = document.querySelector(`[data-view="${view}"]`);
+        const nav = button.closest('nav');
+        const rect = button.getBoundingClientRect();
+        const navRect = nav.getBoundingClientRect();
+        return document.activeElement === button && rect.left >= navRect.left - 1 && rect.right <= navRect.right + 1 && rect.right <= window.innerWidth + 1;
+      }, name);
+      assert.equal(placed, true, name);
+    }
+    const toastBox = await page.evaluate(() => {
+      const node = document.querySelector('#toast');
+      node.hidden = false;
+      node.textContent = 'Keyboard notice';
+      const rect = node.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: window.innerWidth };
+    });
+    assert.ok(toastBox.left >= 0 && toastBox.right <= toastBox.width + 1);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
