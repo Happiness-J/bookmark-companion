@@ -9333,7 +9333,6 @@ test('a noted bookmark stays in review, follows a move, and leaves with cleared 
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const requests = [];
-    page.on('console', message => { if (message.text().includes('TRACE')) console.log('PAGE', message.text()); });
     page.on('request', request => requests.push(request.url()));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -19861,17 +19860,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     const started = Date.now();
     await page.goto(`http://127.0.0.1:${port}/index.html`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
-    try {
-      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 5200'), null, { timeout: 20000 });
-    } catch (error) {
-      const snap = await page.evaluate(() => ({
-        count: document.querySelector('#library-count')?.textContent || '',
-        list: (document.querySelector('#library-list')?.innerText || '').slice(0, 400),
-        rows: document.querySelectorAll('#library-list .bookmark-row').length,
-        stats: [...document.querySelectorAll('.stat')].map(node => node.textContent).join(' | '),
-      }));
-      throw new Error(`${error.message} SNAP ${JSON.stringify(snap)}`);
-    }
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 5200'), null, { timeout: 20000 });
     const firstPaint = Date.now() - started;
     const first = await page.evaluate(() => ({
       rows: document.querySelectorAll('#library-list .bookmark-row').length,
@@ -19889,29 +19878,11 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.equal(first.options, 242);
     assert.ok(first.nodes < 1200, `nodes ${first.nodes}`);
     await page.locator('#library-list .load-more').click();
-    try {
-      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 100, null, { timeout: 20000 });
-    } catch (error) {
-      const snap = await page.evaluate(() => ({
-        rows: document.querySelectorAll('#library-list .bookmark-row').length,
-        count: document.querySelector('#library-count')?.textContent || '',
-        more: document.querySelector('#library-list .load-more')?.textContent || '',
-      }));
-      throw new Error(`${error.message} SNAP ${JSON.stringify(snap)}`);
-    }
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 100, null, { timeout: 20000 });
     assert.match(await page.locator('#library-count').innerText(), /listed 100 of 5200/);
     const exactStarted = Date.now();
     await page.locator('#search-input').fill('qqquniquealpha');
-    try {
-      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 2 of 5200'), null, { timeout: 20000 });
-    } catch (error) {
-      const snap = await page.evaluate(() => ({
-        count: document.querySelector('#library-count')?.textContent || '',
-        rows: document.querySelectorAll('#library-list .bookmark-row').length,
-        why: document.querySelector('#library-list .bookmark-why')?.textContent || '',
-      }));
-      throw new Error(`${error.message} SNAP ${JSON.stringify(snap)}`);
-    }
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 2 of 5200'), null, { timeout: 20000 });
     const exactMs = Date.now() - exactStarted;
     const exact = await page.locator('#library-count').innerText();
     assert.match(exact, /Showing 2 of 5200/);
@@ -20595,6 +20566,152 @@ test('duplicate groups, local link marks, undo and inbox stay in one pass', { sk
     assert.match(await page.locator('#inbox-count').innerText(), /条待处理/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`) || url.startsWith('https://status.example/') || url.startsWith('https://cap.example/') || url.startsWith('https://pair.example/') || url.startsWith('https://inbox.example/')), true);
     assert.equal(requests.some(url => url.includes('landed')), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('notes, tags, a local summary and a shared tag stay with the bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const books = [];
+    for (let i = 1; i <= 51; i += 1) books.push({ id: `p${i}`, title: `Pond page ${i}`, url: `https://pond.example/item/${i}`, parentId: 'shelf', index: i });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pond.example/oak', parentId: 'shelf', index: 0 },
+        ...books,
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pond.example/held', parentId: 'drawer', index: 0 },
+        { id: 'reed', title: 'Reed page', url: 'https://pond.example/reed', parentId: 'drawer', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.testData.protectionRules = { held: { protect: true } }; });
+    await page.locator('#refresh-button').click();
+    await page.locator('#search-input').fill('Oak page');
+    const oak = page.locator('#library-list .bookmark-row').filter({ hasText: 'Oak page' });
+    await oak.getByRole('button', { name: 'Add note' }).click();
+    await oak.locator('[data-note-editor] textarea').fill('violet note about ponds');
+    await oak.locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.oak?.note === 'violet note about ponds');
+    assert.match(await page.locator('#toast').innerText(), /Note saved/);
+    await oak.getByRole('button', { name: 'Edit note' }).click();
+    await oak.locator('[data-note-editor] textarea').fill('   ');
+    await oak.locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => !window.testData.metadata?.oak?.note);
+    assert.match(await page.locator('#toast').innerText(), /Note removed/);
+    await oak.getByRole('button', { name: 'Add note' }).click();
+    await oak.locator('[data-note-editor] textarea').fill('violet note about ponds');
+    await oak.locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.oak?.note === 'violet note about ponds');
+    await oak.getByRole('button', { name: 'Add tags' }).click();
+    await oak.locator('[data-tag-editor] input').fill('Guide, guide, local');
+    await oak.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => Array.isArray(window.testData.metadata?.oak?.tags) && window.testData.metadata.oak.tags.join() === 'Guide,local');
+    assert.match(await page.locator('#toast').innerText(), /merged into one/);
+    await oak.getByRole('button', { name: 'Edit tags' }).click();
+    await oak.locator('[data-tag-editor] input').fill(Array.from({ length: 9 }, (_, index) => `tag${index + 1}`).join(', '));
+    await oak.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => /More than 8 tags/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.oak.tags), ['Guide', 'local']);
+    await page.locator('#search-input').fill('guide');
+    await page.waitForFunction(() => /Showing 1 of/.test(document.querySelector('#library-count')?.textContent || ''));
+    assert.match(await page.locator('#library-list').innerText(), /tag/);
+    await oak.getByRole('button', { name: 'Write summary' }).click();
+    await oak.locator('[data-summary-editor] textarea').fill('hand brief about ponds');
+    await oak.locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.oak?.summary === 'hand brief about ponds');
+    assert.match(await oak.innerText(), /Summary you edited/);
+    await page.locator('#search-input').fill('Pond page');
+    await page.waitForFunction(() => /listed 50 of 54/.test(document.querySelector('#library-count')?.textContent || ''));
+    assert.match(await page.locator('#library-list .load-more').innerText(), /4 more not listed/);
+    await page.locator('#library-list .load-more').click();
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 54);
+    await page.locator('#search-shared-tag').fill('pond');
+    await page.locator('#search-tag-listed').click();
+    const capped = await page.locator('#toast').innerText();
+    assert.match(capped, /53 can take this tag/);
+    assert.match(capped, /At most 50 at a time/);
+    assert.match(capped, /Nothing was tagged/);
+    assert.equal(await page.evaluate(() => Object.values(window.testData.metadata).filter(entry => Array.isArray(entry.tags) && entry.tags.includes('pond')).length), 0);
+    await page.locator('#search-input').fill('Reed page');
+    await page.locator('#search-shared-tag').fill('pond');
+    await page.locator('#search-tag-listed').click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /Add this tag/);
+    assert.match(confirm, /Reed page/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /Added “pond”/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#search-input').fill('Held page');
+    await page.locator('#search-shared-tag').fill('pond');
+    await page.locator('#search-tag-listed').click();
+    await page.waitForFunction(() => /cannot be moved or removed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata.held), undefined);
+    await page.locator('#search-input').fill('guide');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#search-move-folder').selectOption('drawer');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /Moved 1/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => {
+      const drawer = window.testTree[0].children[0].children.find(item => item.id === 'drawer');
+      return drawer.children.some(item => item.id === 'oak') && window.testData.metadata.oak.note === 'violet note about ponds';
+    }), true);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => /bookmark-companion-data-/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => {
+      const named = (document.querySelector('#toast')?.textContent || '').match(/bookmark-companion-data-[^\s]+\.json/);
+      window.testDownloads = [{ filename: named ? named[0] : '', state: 'complete' }];
+    });
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => /1 with a note/.test(document.querySelector('#toast')?.textContent || '') && /1 with a summary/.test(document.querySelector('#toast')?.textContent || '') && /2 with tags/.test(document.querySelector('#toast')?.textContent || ''));
+    const exported = await page.evaluate(() => window.testData.metadata);
+    assert.equal(exported.oak.summary, 'hand brief about ponds');
+    assert.deepEqual(exported.reed.tags, ['pond']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('guide');
+    await page.waitForFunction(() => {
+      const list = document.querySelector('#library-list')?.innerText || '';
+      return list.includes('笔记') && list.includes('violet note') && list.includes('你改过的摘要');
+    });
+    const kept = await page.evaluate(() => window.testData.metadata.oak);
+    assert.equal(kept.note, 'violet note about ponds');
+    assert.equal(kept.summary, 'hand brief about ponds');
+    assert.deepEqual(kept.tags, ['Guide', 'local']);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

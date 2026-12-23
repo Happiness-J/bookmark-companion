@@ -103,6 +103,35 @@ export function applyUserTags(entry, value) {
   return { ok: true, removed: false, entry: current, merged };
 }
 
+// Add one tag to every selected entry. A row that already has that tag,
+// ignoring case, keeps its own spelling. A row that would pass eight tags,
+// or a tag over 40 characters, is refused and nothing is written.
+export function addSharedTag(entries, value) {
+  const tag = String(value ?? '').trim();
+  if (!tag) return { ok: false, reason: 'empty' };
+  if (tag.length > 40) return { ok: false, reason: 'too-long' };
+  const list = Array.isArray(entries) ? entries : [];
+  const next = [];
+  let added = 0;
+  let already = 0;
+  for (const entry of list) {
+    const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
+    const tags = Array.isArray(current.tags) ? current.tags.filter(item => typeof item === 'string' && item.trim()) : [];
+    const key = tag.toLocaleLowerCase();
+    if (tags.some(item => item.toLocaleLowerCase() === key)) {
+      already += 1;
+      next.push(current);
+      continue;
+    }
+    if (tags.length >= TAG_MAX_COUNT) return { ok: false, reason: 'too-many' };
+    current.tags = [...tags, tag];
+    current.tagsEdited = true;
+    added += 1;
+    next.push(current);
+  }
+  return { ok: true, entries: next, added, already };
+}
+
 // After undo creates a new bookmark, keep the old note and summary on that
 // new id and drop the old id. A note already on the new id is left alone.
 export function reattachMetadata(metadata, fromId, toId) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyUserNote, applyUserSummary, applyUserTags, hasNote, mergeAnalysisResult, noteText, reattachMetadata, NOTE_MAX_LENGTH, SUMMARY_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
+import { addSharedTag, applyUserNote, applyUserSummary, applyUserTags, hasNote, mergeAnalysisResult, noteText, reattachMetadata, NOTE_MAX_LENGTH, SUMMARY_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
 import { searchBookmarks } from '../src/core.js';
 import { fuzzySearchBookmarks, matchReasons } from '../src/fuzzy-search.js';
 
@@ -107,4 +107,26 @@ test('a handwritten summary stays when analysis runs again', () => {
   const tooLong = applyUserSummary(edited.entry, '字'.repeat(SUMMARY_MAX_LENGTH + 1));
   assert.equal(tooLong.ok, false);
   assert.equal(tooLong.reason, 'too-long');
+});
+
+test('a shared tag is added once, keeps an existing spelling, and refuses the ninth', () => {
+  const first = applyUserTags(undefined, 'guide, local');
+  const second = applyUserTags(undefined, 'Guide');
+  const full = applyUserTags(undefined, 'a, b, c, d, e, f, g, h');
+  const added = addSharedTag([first.entry, second.entry, undefined], 'pond');
+  assert.equal(added.ok, true);
+  assert.equal(added.added, 3);
+  assert.equal(added.already, 0);
+  assert.deepEqual(added.entries[0].tags, ['guide', 'local', 'pond']);
+  assert.deepEqual(added.entries[1].tags, ['Guide', 'pond']);
+  assert.deepEqual(added.entries[2].tags, ['pond']);
+  const again = addSharedTag(added.entries, 'POND');
+  assert.equal(again.added, 0);
+  assert.equal(again.already, 3);
+  assert.deepEqual(again.entries[0].tags, ['guide', 'local', 'pond']);
+  const blocked = addSharedTag([full.entry, first.entry], 'pond');
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'too-many');
+  assert.equal(addSharedTag([first.entry], '  ').ok, false);
+  assert.equal(addSharedTag([first.entry], 'x'.repeat(41)).reason, 'too-long');
 });
