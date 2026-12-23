@@ -76,6 +76,17 @@ test('a new analysis keeps the note and a tag edit keeps the summary', () => {
   const tooLong = applyUserTags(analyzed, 'x'.repeat(41));
   assert.equal(tooLong.ok, false);
   assert.equal(tooLong.reason, 'too-long');
+  const renamed = applyUserTags(analyzed, 'Maple, cedar, MAPLE');
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.merged, 1);
+  assert.deepEqual(renamed.entry.tags, ['Maple', 'cedar']);
+  const withinCap = applyUserTags(analyzed, 'a, b, A, c');
+  assert.equal(withinCap.ok, true);
+  assert.equal(withinCap.merged, 1);
+  assert.deepEqual(withinCap.entry.tags, ['a', 'b', 'c']);
+  const ninthWritten = applyUserTags(analyzed, 'a, a, a, a, a, a, a, a, a');
+  assert.equal(ninthWritten.ok, false);
+  assert.equal(ninthWritten.reason, 'too-many');
 });
 
 test('a handwritten summary stays when analysis runs again', () => {

@@ -78,11 +78,18 @@ export function applyUserSummary(entry, value) {
 export function applyUserTags(entry, value) {
   const raw = Array.isArray(value) ? value : String(value ?? '').split(',');
   const tags = [];
+  const seen = new Set();
+  let merged = 0;
+  let written = 0;
   for (const item of raw) {
     const tag = String(item ?? '').trim();
     if (!tag) continue;
     if (tag.length > 40) return { ok: false, reason: 'too-long' };
-    if (tags.length >= TAG_MAX_COUNT) return { ok: false, reason: 'too-many' };
+    written += 1;
+    if (written > TAG_MAX_COUNT) return { ok: false, reason: 'too-many' };
+    const key = tag.toLocaleLowerCase();
+    if (seen.has(key)) { merged += 1; continue; }
+    seen.add(key);
     tags.push(tag);
   }
   const current = entry && typeof entry === 'object' && !Array.isArray(entry) ? { ...entry } : {};
@@ -93,7 +100,7 @@ export function applyUserTags(entry, value) {
     return { ok: true, removed: true, entry: Object.keys(current).length ? current : null };
   }
   current.tags = tags;
-  return { ok: true, removed: false, entry: current };
+  return { ok: true, removed: false, entry: current, merged };
 }
 
 // After undo creates a new bookmark, keep the old note and summary on that

@@ -225,7 +225,7 @@ test('section counts follow the exported rows and omit a profile that carries a 
     ],
   }, new Date('2026-12-23T00:00:00.000Z'));
   assert.deepEqual(exportSectionCounts({}, payload), {
-    notes: 2, checks: 2, activity: 2, rules: 1, profiles: 1, omitted: 1,
+    notes: 1, summaries: 1, tags: 1, checks: 2, activity: 2, rules: 1, profiles: 1, omitted: 1,
   });
   assert.equal(JSON.stringify(payload).includes('not-a-real-key'), false);
 });

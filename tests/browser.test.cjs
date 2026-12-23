@@ -5167,7 +5167,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.waitForTimeout(1200);
     const exportToast = await page.locator('#toast').textContent();
     const exportCount = await page.evaluate(() => window.exportedFiles?.length || 0);
-    if (!exportToast.includes('AI summaries and tags')) throw new Error(`export toast=${exportToast} files=${exportCount}`);
+    if (!exportToast.includes('1 with a note') || !exportToast.includes('1 with a summary') || !exportToast.includes('1 with tags')) throw new Error(`export toast=${exportToast} files=${exportCount}`);
     await page.waitForFunction(() => window.exportedFiles.length >= 1);
     const dataFile = await page.evaluate(() => window.exportedFiles[0]);
     assert.match(dataFile, /hand brief about ponds/);
@@ -5199,6 +5199,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.locator('#library-list .bookmark-row').first().getByRole('button', { name: '加标签' }).click();
     const hint = await page.locator('[data-tag-editor] .small').textContent();
     assert.match(hint, /最多 8 个/);
+    assert.match(hint, /并成一个/);
     assert.match(hint, /摘要还在/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
@@ -13877,6 +13878,18 @@ test('a tag search recounts after the tags change, in both languages', { skip: (
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('After recounting tags, search results now show 1 result'));
     assert.match(await page.locator('#toast').innerText(), /1 tag match among them/);
+    await page.locator('#search-input').fill('');
+    const soloAgain = page.locator('#library-list .bookmark-row').filter({ hasText: 'Solo page' });
+    await soloAgain.getByRole('button', { name: 'Edit tags', exact: true }).click();
+    assert.match(await soloAgain.locator('[data-tag-editor] .small').innerText(), /merged into one/);
+    await soloAgain.locator('[data-tag-editor] input').fill('maple, MAPLE');
+    await soloAgain.getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('merged into one'));
+    assert.match(await page.locator('#toast').innerText(), /1 tag matched/);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.solo.tags), ['maple']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已并成一个'));
+    assert.match(await page.locator('#toast').innerText(), /没有另存一份/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
@@ -18172,8 +18185,10 @@ test('an update names kept data once, export counts round-trip, and a full store
     assert.equal(payload.profiles.length, 1);
     assert.equal(payload.profilesOmittedForKey, 1);
     assert.equal(JSON.stringify(payload).includes('should-not-load'), false);
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条带笔记'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条笔记'));
     const jsonToast = await page.locator('#toast').innerText();
+    assert.match(jsonToast, /1 条摘要/);
+    assert.match(jsonToast, /1 条标签/);
     assert.match(jsonToast, /2 条检查结果/);
     assert.match(jsonToast, /1 条操作记录/);
     assert.match(jsonToast, /2 条目录规则/);
@@ -18906,7 +18921,7 @@ test('import and export round-trip counts nested folders, repeated addresses and
     const payload = JSON.parse(readFileSync(await jsonDownload.path(), 'utf8'));
     assert.equal(payload.metadata.kept.note, 'Still here');
     assert.equal(payload.profiles.length, 1);
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条带笔记'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条笔记、1 条摘要、1 条标签'));
     assert.match(await page.locator('#toast').innerText(), /1 条检查结果/);
     assert.match(await page.locator('#toast').innerText(), /1 条操作记录/);
     assert.match(await page.locator('#toast').innerText(), /1 条目录规则/);

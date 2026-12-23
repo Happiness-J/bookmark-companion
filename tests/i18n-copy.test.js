@@ -692,7 +692,7 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, language === 'zh' ? /移动记录里有当时的标题和网址/ : /Move history includes the title and address/);
     assert.match(copy, language === 'zh' ? /没有整份书签库/ : /not the whole bookmark library/);
     assert.match(copy, language === 'zh' ? /不含按意思找的向量索引/ : /does not include the search-by-meaning index/);
-    assert.match(copy, language === 'zh' ? /摘要和标签/ : /summaries and tags/);
+    assert.match(copy, language === 'zh' ? /\{notes\} 条笔记、\{summaries\} 条摘要、\{tags\} 条标签/ : /\{notes\} with a note, \{summaries\} with a summary and \{tags\} with tags/);
     assert.match(copy, language === 'zh' ? /带密钥的配置整段不写入，密钥也不会写进去/ : /profile that includes a key is left out, and the key is not written/);
     assert.doesNotMatch(copy, language === 'zh' ? /书签元数据/ : /bookmark metadata/);
     const html = shown(language, 'metaBookmarkExport');
@@ -706,6 +706,8 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(html, language === 'zh' ? /文件名带本机日期和时间/ : /file name includes the local date and time/);
     assert.match(html, language === 'zh' ? /不会合并/ : /does not merge or replace/);
     assert.match(copy, /\{notes\}/);
+    assert.match(copy, /\{summaries\}/);
+    assert.match(copy, /\{tags\}/);
     assert.match(copy, /\{checks\}/);
     assert.match(copy, /\{activity\}/);
     assert.match(copy, /\{rules\}/);
