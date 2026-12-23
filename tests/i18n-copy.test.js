@@ -142,11 +142,13 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.en.permissionBlockedActivity.includes('Nothing was changed'), true);
   assert.equal(strings.en.permissionBlockedSettings.includes('bookmark export'), true);
   assert.equal(strings.en.permissionBlockedSettings.includes('added-since-access'), true);
+  assert.equal(strings.en.permissionBlockedSettings.includes('fetch page content'), true);
   assert.equal(strings.en.permissionBlockedSettings.includes('Extension data can still be exported'), true);
   assert.equal(strings.en.permissionBlockedSettings.includes('review inbox is not sent'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('待处理也不会发送'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('书签导出'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('授权后新添加'), true);
+  assert.equal(strings.zh.permissionBlockedSettings.includes('抓取网页正文'), true);
   assert.equal(strings.zh.permissionBlockedSettings.includes('插件数据仍可以导出'), true);
   assert.equal(strings.en.permissionBlockedActivity.includes('stays on this device'), true);
   assert.equal(strings.zh.permissionBlockedActivity.includes('没有改动'), true);
@@ -201,6 +203,8 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.aiOriginDenied.includes('同一个按钮'), true);
   assert.match(app, /function deniedContinueCopy/);
   assert.match(app, /key: 'welcomeContinue'/);
+  assert.match(app, /抓取网页正文和搜索引擎仍能改/);
+  assert.match(app, /fetch page content and search engines can still be changed/);
   assert.equal(app.includes("toast(t('welcomeDeclined'), { key: 'welcomeDeclined' })"), false);
   assert.equal(app.includes('function bookmarkAccessRequired()'), true);
   assert.equal(app.includes('if (bookmarkAccessRequired()) return;'), true);
