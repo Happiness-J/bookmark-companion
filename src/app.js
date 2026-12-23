@@ -1919,7 +1919,7 @@ function analysisFailureReason(code) {
     ? providerFailureCopy(code, language) : null;
   if (shared) {
     const [what, next] = shared;
-    const kept = zh ? '这一批没有保存，已完成的结果还在，书签没有移动。' : 'This batch was not saved. Finished results stay and no bookmark was moved.';
+    const kept = zh ? '这一批没有保存，已完成的结果还在，书签没有移动，也没有删除。' : 'This batch was not saved. Finished results stay and no bookmark was moved or deleted.';
     const retryOnly = zh ? '重试只重发没完成的批次。' : 'A retry sends only a batch that did not finish.';
     const step = zh
       ? (code === 'rate-limit' ? `等一会儿再点「重试失败项」。${retryOnly}` : `${next.replace('再试一次。', '点「重试失败项」。').replace('再试。', '点「重试失败项」。')}${retryOnly}`)
@@ -1928,10 +1928,10 @@ function analysisFailureReason(code) {
         : `${next.replace('try again.', 'use “Retry failures”.').replace('Try again.', 'Use “Retry failures”.')} ${retryOnly}`);
     return zh ? `${what}${kept}${step}` : `${what} ${kept} ${step}`;
   }
-  if (code === 'cancelled') return zh ? '你停了这一批。已完成的还在。书签没有移动。可以点「继续任务」。继续不会重发已完成的批次。' : 'You stopped this batch. Finished results stay. No bookmark was moved. Use “Resume”. Resume does not send a finished batch again.';
-  if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在。书签没有移动。可以点「重试失败项」。重试只重发没完成的批次。' : 'This batch was interrupted. Finished results stay. No bookmark was moved. Use “Retry failures”. A retry sends only a batch that did not finish.';
-  if (code === 'results-save-failed') return zh ? '结果没能保存。已完成的还在。书签没有移动。可以点「重试失败项」。重试只重发没完成的批次。' : 'The result could not be saved. Finished results stay. No bookmark was moved. Use “Retry failures”. A retry sends only a batch that did not finish.';
-  return zh ? '这一批没有完成。已完成的还在。书签没有移动。可以点「重试失败项」。重试只重发没完成的批次。' : 'This batch did not finish. Finished results stay. No bookmark was moved. Use “Retry failures”. A retry sends only a batch that did not finish.';
+  if (code === 'cancelled') return zh ? '你停了这一批。已完成的还在。书签没有移动，也没有删除。可以点「继续任务」。继续不会重发已完成的批次。' : 'You stopped this batch. Finished results stay. No bookmark was moved or deleted. Use “Resume”. Resume does not send a finished batch again.';
+  if (code === 'interrupted') return zh ? '这一批中断了。已完成的还在。书签没有移动，也没有删除。可以点「重试失败项」。重试只重发没完成的批次。' : 'This batch was interrupted. Finished results stay. No bookmark was moved or deleted. Use “Retry failures”. A retry sends only a batch that did not finish.';
+  if (code === 'results-save-failed') return zh ? '结果没能保存。已完成的还在。书签没有移动，也没有删除。可以点「重试失败项」。重试只重发没完成的批次。' : 'The result could not be saved. Finished results stay. No bookmark was moved or deleted. Use “Retry failures”. A retry sends only a batch that did not finish.';
+  return zh ? '这一批没有完成。已完成的还在。书签没有移动，也没有删除。可以点「重试失败项」。重试只重发没完成的批次。' : 'This batch did not finish. Finished results stay. No bookmark was moved or deleted. Use “Retry failures”. A retry sends only a batch that did not finish.';
 }
 
 function classifyAnalysisError(error) {
@@ -2173,6 +2173,20 @@ function analysisHeldLine(job) {
     ? `另外 ${held} 条设了不发送给 AI，不在这一次里。`
     : `${held} more ${held === 1 ? 'was' : 'were'} set not to be sent to AI, so ${held === 1 ? 'it is' : 'they are'} not in this run.`;
 }
+function analysisFailureSummary(job) {
+  const failed = job?.failed || [];
+  if (!failed.length) return '';
+  const zh = language === 'zh';
+  const parts = failed.map(entry => {
+    const batch = zh ? `第${entry.batchIndex + 1}批` : `batch ${entry.batchIndex + 1}`;
+    const [what] = providerFailureCopy(entry.code, language);
+    return `${batch}${zh ? '：' : ': '}${what || ''}`.trim();
+  });
+  const listed = zh ? parts.join('，') : parts.join(', ');
+  return zh
+    ? `失败原因：${listed}。这一批没有保存，书签没有移动，也没有删除。`
+    : `Failure: ${listed}. That batch was not saved, and no bookmark was moved or deleted.`;
+}
 function analysisProgressLine(job) {
   const total = job.bookmarks?.length || 0;
   const batches = Math.ceil(total / 20);
@@ -2199,7 +2213,8 @@ function analysisProgressLine(job) {
   const match = language === 'zh'
     ? `这次分析的是「${analysisScopeTitle(job.scopeId)}」里的 ${count}。`
     : `This run is the ${count} from “${analysisScopeTitle(job.scopeId)}”.`;
-  return `${counts} · ${same ? match : scope}${healthNote ? ` · ${healthNote}` : ''}`;
+  const failure = analysisFailureSummary(job);
+  return `${counts} · ${same ? match : scope}${healthNote ? ` · ${healthNote}` : ''}${failure ? ` ${failure}` : ''}`;
 }
 function analysisProcessingLine(index, names, running) {
   const zh = language === 'zh';
@@ -6908,14 +6923,16 @@ function bookmarkAccessRequired() {
   toast(message);
   return true;
 }
+let analysisStartPending = false;
 async function runBatchAnalysis(mode) {
-  if (analysisController || semanticActive || aiSingleActive) {
+  if (analysisController || analysisStartPending || semanticActive || aiSingleActive || $('#start-analysis')?.disabled) {
     return toast(language === 'zh' ? '还有分析没结束。等它停下来再开始或继续。' : 'Analysis is still running. Wait for it to stop before starting or resuming.');
   }
   if (bookmarkAccessRequired()) return;
+  analysisStartPending = true;
   setAnalysisBusy(true);
   let analysisAccepted = false;
-  const releaseAnalysisBusy = () => { if (!analysisAccepted) setAnalysisBusy(false); };
+  const releaseAnalysisBusy = () => { if (!analysisAccepted) { analysisStartPending = false; setAnalysisBusy(false); } };
   const baseUrl = $('#ai-endpoint').value.trim(), apiKey = $('#ai-key').value;
   let model = $('#ai-model').value.trim();
   if (!baseUrl || !model || !apiKey) { releaseAnalysisBusy(); return sayAnalysisNeedsSetup(); }
@@ -6978,7 +6995,7 @@ async function runBatchAnalysis(mode) {
   const inboxLine = mode === 'start' ? [analysisInboxNote(analysisInboxOverlap(job.bookmarks), 'batch'), summarizedLine].filter(Boolean).join(' ') : '';
   const resumeHealth = mode === 'resume' ? analysisHealthNote(analysisHealthFacts(job.bookmarks || [])) : '';
   const resumePresent = mode === 'resume' ? analysisBatchPresentNote(analysisBatchPresent(job)) : '';
-  if (!(await confirmLive('analysis-send', { pageContent: Boolean(job.includePageContent), baseUrl, bookmarks: job.bookmarks.length, batches: Math.ceil(job.bookmarks.length / 20), heldLine, inboxLine, resumeHealth, resumePresent, folders: allowedFolders.length, folderPaths: allowedFolders.map(item => item.path), recount: mode === 'start', resume: mode === 'resume' }))) { releaseAnalysisBusy(); return; }
+  if (!(await confirmLive('analysis-send', { pageContent: Boolean(job.includePageContent), baseUrl, bookmarks: job.bookmarks.length, batches: Math.ceil(job.bookmarks.length / 20), heldLine, inboxLine, resumeHealth, resumePresent, folders: allowedFolders.length, folderPaths: allowedFolders.map(item => item.path), recount: mode === 'start', resume: mode === 'resume', mode }))) { releaseAnalysisBusy(); return; }
   const provider = new URL(baseUrl); const origins = [`${provider.protocol}//${provider.hostname}/*`, ...(job.includePageContent ? ['http://*/*','https://*/*'] : [])];
   try { if (!(await chrome.permissions.contains({origins})) && !(await chrome.permissions.request({origins}))) { releaseAnalysisBusy(); rememberAnalysisDenied(analysisDeniedFacts('batch')); return; } } catch { releaseAnalysisBusy(); return toast(t('grantError')); }
   if (!navigator.locks?.request) { releaseAnalysisBusy(); return toast(language === 'zh' ? '当前浏览器不支持任务锁，无法安全运行。' : 'A browser job lock is required.'); }
@@ -7068,7 +7085,7 @@ async function runBatchAnalysis(mode) {
     });
     await refresh();
   } catch { toast(language === 'zh' ? '任务未运行或保存失败，请核对进度后重试。' : 'Job could not run or save. Review its progress before retrying.'); }
-  finally { analysisController=null; analysisJobLive = null; setAnalysisBusy(false); if (view === 'inbox') renderInbox(); }
+  finally { analysisController=null; analysisJobLive = null; analysisStartPending = false; setAnalysisBusy(false); if (view === 'inbox') renderInbox(); }
 }
 async function searchReminderRegistered() {
   try {
@@ -7338,7 +7355,7 @@ function currentAnalysisResumeFacts(facts) {
 }
 function liveConfirmFacts(kind, facts) {
   if (kind === 'analysis-send' && facts.resume) return currentAnalysisResumeFacts(facts);
-  if (kind === 'analysis-send' && facts.recount) return currentAnalysisSendFacts(facts.baseUrl);
+  if (kind === 'analysis-send' && facts.recount && facts.mode === 'start') return currentAnalysisSendFacts(facts.baseUrl);
   if (kind === 'analysis-one' && facts.recount) return currentAnalysisOneFacts(facts.baseUrl);
   if (kind === 'semantic-send' && facts.recount) return currentSemanticSendFacts(facts);
   return facts;
@@ -7468,7 +7485,7 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
       if (back && back.isConnected && back !== document.body) back.focus();
     };
     const wakeRefresh = () => scheduleBookmarkRefresh(false);
-    languageButton.addEventListener('click', () => { switchLanguage(); queueMicrotask(() => { if (!rewriteHealthDeleteConfirm(dialog)) rewriteLiveConfirm(dialog); }); });
+    languageButton.addEventListener('click', () => { switchLanguage(); });
     cancel.addEventListener('click', () => { finish(false); wakeRefresh(); });
     proceed.addEventListener('click', () => { finish(true); wakeRefresh(); });
     dialog.addEventListener('click', event => { if (event.target === dialog) { finish(false); wakeRefresh(); } });
@@ -8983,7 +9000,16 @@ function switchLanguage() {
   const heldFailure = $('#toast')?.dataset.storageFailure || '';
   translate();
   rewriteSectionClearToast();
-  if ($('#action-confirm') || $('#health-confirm')) refresh({ keepTarget: true }).catch(() => {});
+  if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
+  else if (lastAnalysisJob) renderAnalysisProgress(lastAnalysisJob);
+  else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
+  if ($('#action-confirm') || $('#health-confirm')) {
+    document.querySelectorAll('.confirm-dialog').forEach(dialog => {
+      if (rewriteHealthConfirm(dialog) || rewriteHealthDeleteConfirm(dialog)) return;
+      rewriteLiveConfirm(dialog);
+    });
+    refresh({ keepTarget: true }).catch(() => {});
+  }
   if (heldFailure && $('#toast')) $('#toast').dataset.storageFailure = heldFailure;
   if (view === 'organize') showBatchResult();
   if (view === 'inbox') renderInbox();

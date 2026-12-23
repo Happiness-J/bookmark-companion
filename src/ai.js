@@ -4,6 +4,7 @@ const MAX_FOLDERS = 1000;
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const TIMEOUT_MS = 30_000;
+const PROVIDER_TIMEOUT_MS = Number(globalThis.__providerTimeoutMs) > 0 ? Number(globalThis.__providerTimeoutMs) : TIMEOUT_MS;
 const ABORTED = Symbol('aborted');
 const TOO_LARGE = Symbol('response too large');
 
@@ -278,7 +279,7 @@ export async function analyzeBookmarks({ baseUrl, model, apiKey, bookmarks, fold
   const onExternalAbort = () => controller.abort();
   signal?.addEventListener('abort', onExternalAbort, { once: true });
   if (signal?.aborted) controller.abort();
-  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, TIMEOUT_MS);
+  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, PROVIDER_TIMEOUT_MS);
   const abortError = () => new Error(timedOut ? 'AI 请求超时' : 'AI 请求已取消');
   try {
     const headers = { 'Content-Type': 'application/json' };

@@ -300,7 +300,9 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#scope-select').selectOption('all');
     await page.waitForFunction(()=>document.querySelector('#summary .stat-number').textContent === '3');
     await page.locator('[data-view="settings"]').click();
+    await page.locator('#ai-endpoint').waitFor();
     await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#start-analysis').waitFor();
     await page.locator('#protected-folder').selectOption('3');
     await page.locator('#rule-protect').check();
     await page.locator('#save-protection').click();
@@ -9331,6 +9333,7 @@ test('a noted bookmark stays in review, follows a move, and leaves with cleared 
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     const requests = [];
+    page.on('console', message => { if (message.text().includes('TRACE')) console.log('PAGE', message.text()); });
     page.on('request', request => requests.push(request.url()));
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await page.locator('#grant-bookmarks').click();
@@ -20096,6 +20099,244 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.ok(firstPaint < 20000 && exactMs < 8000 && sortMs < 8000 && scopeMs < 8000 && dupMs < 15000 && langMs < 15000, JSON.stringify({ firstPaint, exactMs, sortMs, scopeMs, dupMs, langMs, nodes, after: afterMove.nodes }));
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('analysis failures name the cause and leave bookmarks where they are', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const filePath = resolve(root, `.${decodeURIComponent(pathname)}`);
+    if (!filePath.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(filePath)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(filePath));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const fakeKey = 'fake-key-p260';
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true, args: ['--no-sandbox'] });
+    const context = await browser.newContext({ locale: 'zh-CN', acceptDownloads: true });
+    await context.addInitScript(chromeMock, [{ id: '0', title: '', children: [{ id: '1', title: 'Bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'one', title: 'Page one', url: 'https://pages.example/one', parentId: 'shelf', index: 0 },
+        { id: 'two', title: 'Page two', url: 'https://pages.example/two', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+    ] }] }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.addInitScript(() => { globalThis.__providerTimeoutMs = 60; });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.testData.protectionRules = { locked: { protect: true } }; });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#ai-endpoint').waitFor();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#start-analysis').waitFor();
+    const places = () => page.evaluate(() => window.testTree[0].children[0].children[0].children.map(item => item.id));
+    assert.deepEqual(await places(), ['one', 'two']);
+    const acceptNext = async expected => {
+      const dialog = page.locator('#action-confirm');
+      await dialog.waitFor();
+      if (expected) await page.waitForFunction(title => document.querySelector('#action-confirm h2')?.textContent === title, expected);
+      const handle = await page.evaluateHandle(() => document.querySelector('#action-confirm'));
+      await page.evaluate(node => node.querySelector('.button.primary').click(), handle);
+      await page.waitForFunction(node => !node.isConnected, handle);
+      await handle.dispose();
+    };
+    const dismissNext = async () => {
+      const dialog = page.locator('#action-confirm');
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: '暂时不用' }).click();
+      await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    };
+    const content = value => ({ choices: [{ message: { content: JSON.stringify(value) } }] });
+    await page.evaluate(payload => { window.testReply = payload; }, { kind: 'down' });
+    await page.evaluate(() => {
+      window.__analysisRequests = 0;
+      window.fetch = async (url, options) => {
+        window.__analysisRequests += 1;
+        const reply = window.testReply || { kind: 'down' };
+        if (reply.kind === 'down') throw new TypeError('Failed to fetch');
+        if (reply.kind === 'slow') return new Promise((resolveHold, rejectHold) => {
+          const timer = setTimeout(() => rejectHold(new DOMException('The operation was aborted.', 'AbortError')), 30000);
+          options?.signal?.addEventListener('abort', () => { clearTimeout(timer); rejectHold(new DOMException('The operation was aborted.', 'AbortError')); }, { once: true });
+        });
+        const body = reply.json ? JSON.stringify(reply.json) : (reply.body || '');
+        return new Response(body, { status: reply.status, headers: { 'content-type': reply.json ? 'application/json' : 'text/plain' } });
+      };
+    });
+    const sent = () => page.evaluate(() => window.__analysisRequests || 0);
+
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('地址'));
+    let setup = await page.locator('#ai-status').textContent();
+    assert.match(setup, /地址/);
+    assert.match(setup, /没有发送/);
+    assert.equal(await sent(), 0);
+
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('模型'));
+    setup = await page.locator('#ai-status').textContent();
+    assert.match(setup, /模型/);
+    assert.doesNotMatch(setup, /地址、模型/);
+
+    await page.locator('#ai-model').fill('m-down');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('密钥'));
+    setup = await page.locator('#ai-status').textContent();
+    assert.match(setup, /密钥/);
+    assert.doesNotMatch(setup, /地址、模型和密钥/);
+    assert.equal(await sent(), 0);
+    assert.equal(setup.includes(fakeKey), false);
+
+    await page.locator('#ai-key').fill(fakeKey);
+    await page.locator('#start-analysis').click();
+    await dismissNext();
+    assert.equal(await sent(), 0);
+    assert.equal((await page.locator('#analysis-progress').textContent()).includes('失败原因'), false);
+    assert.deepEqual(await places(), ['one', 'two']);
+
+    await page.locator('#start-analysis').click();
+    await acceptNext();
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('连不上'));
+    let progress = `${await page.locator('#analysis-progress').textContent()} ${await page.locator('#analysis-failures').textContent()}`;
+    assert.match(progress, /连不上这个服务/);
+    assert.match(progress, /没有移动/);
+    assert.match(progress, /没有删除/);
+    assert.equal(progress.includes(fakeKey), false);
+    assert.equal((await page.locator('#analysis-failures').textContent()).includes(fakeKey), false);
+    assert.equal(await sent(), 1);
+    assert.deepEqual(await places(), ['one', 'two']);
+
+    const cases = [
+      ['m-401', { status: 401, body: 'no' }, /拒绝了密钥/],
+      ['m-403', { status: 403, body: 'no' }, /拒绝了这次访问/],
+      ['m-429', { status: 429, body: 'no' }, /请求太密/],
+      ['m-500', { status: 500, body: 'no' }, /返回了错误/],
+      ['m-bad', { status: 200, body: '{' }, /没法用/],
+      ['m-empty', { status: 200, json: { choices: [] } }, /没法用/],
+      ['m-short', { status: 200, json: content([{ id: 'one', summary: 'only one', tags: ['kept'], suggestedFolderId: 'shelf' }]) }, /没法用/],
+      ['m-gone', { status: 200, json: content([
+        { id: 'one', summary: 'gone folder', tags: ['kept'], suggestedFolderId: 'missing-folder' },
+        { id: 'two', summary: 'locked folder', tags: ['kept'], suggestedFolderId: 'locked' },
+      ]) }, /没法用/],
+    ];
+    for (const [kind, reply, pattern] of cases) {
+      await page.evaluate(next => { window.testReply = next; }, reply);
+      const before = await sent();
+      await page.locator('#retry-analysis').click();
+      await acceptNext('重试没完成的批次？');
+      await acceptNext('开始这次分析？');
+      await page.waitForFunction(count => window.__analysisRequests > count, before);
+      await page.waitForFunction(source => new RegExp(source).test(document.querySelector('#analysis-failures')?.textContent || ''), pattern.source);
+      progress = `${await page.locator('#analysis-progress').textContent()} ${await page.locator('#analysis-failures').textContent()}`;
+      assert.match(progress, pattern);
+      assert.match(progress, /没有移动/);
+      assert.match(progress, /没有删除/);
+      assert.equal(progress.includes(fakeKey), false);
+      assert.deepEqual(await places(), ['one', 'two']);
+      assert.equal(await sent(), before + 1);
+    }
+
+    await page.evaluate(() => { window.testReply = { kind: 'slow' }; });
+    const beforeSlow = await sent();
+    await page.locator('#retry-analysis').click();
+    await acceptNext('重试没完成的批次？');
+    await acceptNext('开始这次分析？');
+    await page.waitForFunction(count => window.__analysisRequests > count, beforeSlow);
+    await page.locator('#pause-analysis').click();
+    await page.waitForFunction(() => /这次停在这里/.test(document.querySelector('#analysis-progress')?.textContent || '') || /你停了这一批/.test(document.querySelector('#analysis-failures')?.textContent || ''));
+    progress = `${await page.locator('#analysis-progress').textContent()} ${await page.locator('#analysis-failures').textContent()}`;
+    assert.match(progress, /这次停在这里|你停了这一批/);
+    assert.match(progress, /没有移动/);
+    assert.equal(progress.includes(fakeKey), false);
+    assert.deepEqual(await places(), ['one', 'two']);
+
+    await page.evaluate(() => { window.testReply = { kind: 'slow' }; });
+    const beforeTimeout = await sent();
+    await page.locator('#retry-analysis').click();
+    await acceptNext('重试没完成的批次？');
+    await acceptNext('开始这次分析？');
+    await page.waitForFunction(() => /等太久/.test(document.querySelector('#analysis-progress')?.textContent || '') || /等太久/.test(document.querySelector('#analysis-failures')?.textContent || ''), null, { timeout: 4000 });
+    progress = `${await page.locator('#analysis-progress').textContent()} ${await page.locator('#analysis-failures').textContent()}`;
+    assert.match(progress, /等太久/);
+    assert.match(progress, /没有移动/);
+    assert.equal(progress.includes(fakeKey), false);
+    assert.equal(await sent(), beforeTimeout + 1);
+    assert.deepEqual(await places(), ['one', 'two']);
+
+    await page.evaluate(reply => { window.testReply = reply; }, { status: 200, json: content([
+      { id: 'one', summary: 'first note', tags: ['kept'], suggestedFolderId: null },
+      { id: 'two', summary: 'second note', tags: ['kept'], suggestedFolderId: null },
+    ]) });
+    const beforeOk = await sent();
+    await page.locator('#retry-analysis').click();
+    await acceptNext('重试没完成的批次？');
+    await acceptNext('开始这次分析？');
+    await page.waitForFunction(count => window.__analysisRequests > count, beforeOk);
+    await page.waitForFunction(() => /已完成 1/.test(document.querySelector('#analysis-progress')?.textContent || '') && /没完成 0/.test(document.querySelector('#analysis-progress')?.textContent || ''));
+    progress = await page.locator('#analysis-progress').textContent();
+    assert.doesNotMatch(progress, /失败原因/);
+    assert.equal(progress.includes(fakeKey), false);
+    const saved = await page.evaluate(() => window.testData.metadata || {});
+    assert.equal(saved.one.summary, 'first note');
+    assert.equal(saved.two.summary, 'second note');
+    assert.equal(JSON.stringify(saved).includes(fakeKey), false);
+    assert.deepEqual(await places(), ['one', 'two']);
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /Done 1/.test(document.querySelector('#analysis-progress')?.textContent || ''));
+    const english = await page.locator('#analysis-progress').textContent();
+    assert.match(english, /Not finished 0/);
+    assert.equal(english.includes(fakeKey), false);
+
+    await page.evaluate(() => { window.testData.metadata = {}; window.testData.analysisJob = null; });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').trim() === '');
+    await page.evaluate(() => { window.testReply = { status: 500, body: 'no' }; });
+    await page.evaluate(() => { const toast = document.querySelector('#toast'); if (toast) toast.hidden = true; });
+    const beforeStart = await page.evaluate(() => ({ job: window.testData.analysisJob ? { pending: window.testData.analysisJob.pending?.length, failed: window.testData.analysisJob.failed?.length, complete: window.testData.analysisJob.complete?.length } : null, disabled: document.querySelector('#start-analysis')?.disabled }));
+    await page.locator('#start-analysis').click();
+    const opened = await page.locator('#action-confirm h2').textContent({ timeout: 2500 }).catch(async () => 'none');
+    if (opened === 'none') {
+      const toast = await page.locator('#toast').textContent().catch(() => '');
+      const status = await page.locator('#ai-status').textContent().catch(() => '');
+      throw new Error('before ' + JSON.stringify(beforeStart) + ' toast ' + toast.slice(0, 180) + ' status ' + status.slice(0, 180));
+    }
+    await acceptNext(opened);
+    const next = await page.locator('#action-confirm h2').textContent({ timeout: 2500 }).catch(async () => 'none');
+    if (next !== 'none') await acceptNext(next);
+    await page.waitForFunction(() => /returned an error/.test(document.querySelector('#analysis-failures')?.textContent || ''));
+    const englishFail = `${await page.locator('#analysis-progress').textContent()} ${await page.locator('#analysis-failures').textContent()}`;
+    assert.match(englishFail, /Failure: batch 1: The service returned an error/);
+    assert.match(englishFail, /no bookmark was moved or deleted/);
+    assert.equal(englishFail.includes(fakeKey), false);
+    assert.deepEqual(await places(), ['one', 'two']);
+
+    const echoed = await page.evaluate(key => JSON.stringify(window.testData || {}).includes(key) || (document.body.innerText || '').includes(key), fakeKey);
+    assert.equal(echoed, false);
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const download = await downloadPromise;
+    const exportText = readFileSync(await download.path(), 'utf8');
+    assert.equal(exportText.includes(fakeKey), false);
+    assert.deepEqual(await places(), ['one', 'two']);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
