@@ -634,10 +634,14 @@ test('analysis failure copy says what happened and that bookmarks stay', () => {
   }
   assert.equal(strings.en.aiFailTimeout.includes('too long'), true);
   assert.equal(strings.zh.aiFailHttp.includes('错误'), true);
-  assert.match(strings.en.analysisNeedsSetup, /address, model or key is still missing/);
-  assert.match(strings.zh.analysisNeedsSetup, /还没填齐/);
-  assert.match(strings.en.testNeedsSetup, /still missing/);
-  assert.match(strings.zh.testNeedsSetup, /还没填齐/);
+  assert.match(strings.en.analysisNeedsSetup, /Fill in whichever is empty above/);
+  assert.equal(/still missing/.test(strings.en.analysisNeedsSetup), false);
+  assert.match(strings.zh.analysisNeedsSetup, /先补上缺的那一项/);
+  assert.equal(strings.zh.analysisNeedsSetup.includes('还没填齐'), false);
+  assert.match(strings.en.testNeedsSetup, /Fill in whichever is empty/);
+  assert.equal(/still missing/.test(strings.en.testNeedsSetup), false);
+  assert.match(strings.zh.testNeedsSetup, /先补上缺的那一项/);
+  assert.equal(strings.zh.testNeedsSetup.includes('还没填齐'), false);
   assert.match(app, /providerFailureCopy/);
   assert.match(app, /classifyProviderError/);
   assert.match(app, /forbidden/);
