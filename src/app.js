@@ -696,7 +696,7 @@ async function translate() {
   const continueToast = $('#toast');
   if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'welcomeContinue') continueToast.textContent = deniedContinueCopy();
   if (continueToast && !continueToast.hidden && (continueToast.dataset.toastKey === 'accessBaseline' || continueToast.dataset.toastKey === 'accessBaselineKept')) continueToast.textContent = accessRestoreCopy(null, continueToast.dataset.toastKey === 'accessBaselineKept');
-  if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'emptyLibraryGuide') continueToast.textContent = emptyLibraryImportCopy();
+  if (continueToast && !continueToast.hidden && (continueToast.dataset.toastKey === 'emptyLibraryGuide' || continueToast.dataset.toastKey === 'importCancel')) continueToast.textContent = importCancelCopy();
   if ($('#update-notice')?.dataset.kept === '1') showUpdateNotice().catch(() => {});
   document.querySelectorAll('[data-placeholder]').forEach(node => { node.placeholder = t(node.dataset.placeholder); });
   const checkButton = $('#check-links');
@@ -707,8 +707,11 @@ async function translate() {
   paintSearchToggle();
   paintRunAiLabel();
   // Rewriting option labels clears a select that is not on its first option.
+  // Read the stored choice first. Reading the control after the rewrite sees the
+  // first option, and a later import refresh would save that as the user's sort.
   const sortControl = $('#library-sort');
-  if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(sortControl.value);
+  const keptSort = storedLibrarySort(sortControl?.value || appliedLibrarySort);
+  if (sortControl) sortControl.value = appliedLibrarySort = keptSort;
   updateScopeOptions(); render(); await renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
   if (view !== 'library' && $('#library-count') && hasBookmarkPermission) renderLibrary();
 
@@ -9023,12 +9026,17 @@ function reportImportFault(kind) {
   applyImportReport(report, { announce: true });
   chrome.storage.local.set({ importReport: report }).catch(() => {});
 }
-function emptyLibraryImportCopy() {
+function importCancelCopy() {
+  const count = hasBookmarkPermission ? allBookmarks.length : (importNotice?.change?.total || 0);
+  const phrase = language === 'zh' ? `${count} 条` : englishCount(count, 'bookmark');
   const guide = wholeLibraryHasNoBookmarks() ? `${emptyLibraryGuideCopy()} ` : '';
   const rest = language === 'zh'
-    ? '导入仍在 Chrome 书签管理器里完成。这里只说明空文件和坏格式没有导入，书签计数不变。'
-    : 'Import still finishes in Chrome’s bookmark manager. This page only says an empty or unreadable file imported nothing, and the bookmark count stays.';
+    ? `没有选文件，所以没有导入。书签计数还是 ${phrase}。空文件和不是书签文件会另外说明。`
+    : `No file was chosen, so nothing was imported. The library count stays ${phrase}. An empty file or a file that is not bookmarks is named separately.`;
   return `${guide}${rest}`;
+}
+function emptyLibraryImportCopy() {
+  return importCancelCopy();
 }
 async function readChosenImport(file) {
   if (!file) return;
@@ -9062,7 +9070,7 @@ function installImportPicker() {
       return;
     }
     const empty = wholeLibraryHasNoBookmarks();
-    toast(emptyLibraryImportCopy(), empty ? { key: 'emptyLibraryGuide' } : undefined);
+    toast(importCancelCopy(), empty ? { key: 'emptyLibraryGuide' } : { key: 'importCancel' });
   });
   host.append(button);
 }

@@ -8670,6 +8670,7 @@ test('denied access keeps the page, the settings, and the earlier start', { skip
     const firstStart = await page.evaluate(() => window.testData.newBookmarksSince);
     assert.equal(typeof firstStart, 'number');
     assert.equal(await page.evaluate(() => window.testData.librarySort), 'title');
+
     assert.equal(await page.evaluate(() => window.testData.newOnly), true);
     await page.locator('#revoke-bookmarks').click();
     await page.clickConfirm(true);
@@ -16066,7 +16067,7 @@ test('an empty library names the same next step on every page, in both languages
     await page.locator('#import-bookmarks').click();
     await page.locator('#toast').waitFor({ state: 'visible' });
     assert.match(await page.locator('#toast').innerText(), guide);
-    assert.match(await page.locator('#toast').innerText(), /bookmark manager/);
+    assert.match(await page.locator('#toast').innerText(), /No file was chosen, so nothing was imported/);
     await page.locator('[data-view="health"]').click();
     await page.locator('#check-links').click();
     await page.locator('#toast').waitFor({ state: 'visible' });
@@ -16089,7 +16090,7 @@ test('an empty library names the same next step on every page, in both languages
     await page.locator('#import-bookmarks').click();
     await page.locator('#toast').waitFor({ state: 'visible' });
     assert.match(await page.locator('#toast').innerText(), zhGuide);
-    assert.match(await page.locator('#toast').innerText(), /书签管理器/);
+    assert.match(await page.locator('#toast').innerText(), /没有选文件，所以没有导入/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('[data-view="activity"]').click();
@@ -19243,6 +19244,198 @@ test('a listed search delete removes the rows that can move and restore puts eac
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browserHandle) await browserHandle.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('settings stay, search recounts, and import names a valid file, a bad file, a duplicate and a cancel', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: Date.now() },
+        { id: 'inner', title: 'Inner shelf', parentId: 'shelf', children: [
+          { id: 'inner-page', title: 'Inner page', url: 'https://pair.example/inner', parentId: 'inner', index: 0, dateAdded: Date.now() },
+        ] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: Date.now() },
+      ] },
+      { id: 'empty', title: 'Empty shelf', parentId: '1', children: [] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testData = { newBookmarksSince: 1, language: 'en' }; window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const storage = window.chrome.storage.local;
+      const readSaved = () => { try { return JSON.parse(localStorage.getItem('p253-view') || '{}'); } catch { return {}; } };
+      const viewKeys = ['language', 'librarySort', 'newOnly', 'searchEngines', 'analysisPageContent', 'newBookmarksSince'];
+      if (!localStorage.getItem('p253-view')) localStorage.setItem('p253-view', JSON.stringify({ language: 'en', newBookmarksSince: 1 }));
+      window.chrome.storage.local = {
+        ...storage,
+        onChanged: window.chrome.storage.onChanged,
+        get: async keys => {
+          const pageValue = await storage.get(keys);
+          const saved = readSaved();
+          const merged = { ...pageValue };
+          const wants = key => typeof keys === 'string' ? keys === key : Array.isArray(keys) ? keys.includes(key) : true;
+          for (const key of viewKeys) if (key in saved && wants(key)) merged[key] = saved[key];
+          return merged;
+        },
+        set: async values => {
+          const kept = readSaved();
+          for (const key of viewKeys) if (key in values) kept[key] = values[key];
+          localStorage.setItem('p253-view', JSON.stringify(kept));
+          await storage.set(values);
+        },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('3 bookmarks'));
+
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#analysis-page-content').check();
+    await page.locator('#engine-google').uncheck();
+    await page.locator('#engine-baidu').check();
+    await page.waitForFunction(() => window.testData.librarySort === 'title' && window.testData.newOnly === true && window.testData.analysisPageContent === true && (window.testData.searchEngines || []).slice().sort().join() === 'baidu,bing');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
+    assert.equal(await page.locator('#engine-google').isChecked(), false);
+    assert.equal(await page.locator('#engine-bing').isChecked(), true);
+    assert.equal(await page.locator('#engine-baidu').isChecked(), true);
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => /^3 bookmarks/.test(document.querySelector('#library-count')?.textContent || ''));
+    await page.locator('#new-only').uncheck();
+    await page.waitForFunction(() => window.testData.newOnly === false && /^3 bookmarks/.test(document.querySelector('#library-count')?.textContent || ''));
+
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    await page.locator('#search-input').fill('zzzz-none');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 3'));
+    await page.locator('#library-list').getByRole('button', { name: 'Clear search' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    assert.equal(await page.locator('#search-input').inputValue(), '');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').startsWith('3 bookmarks'));
+
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#import-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('No file was chosen'));
+    const canceled = await page.locator('#toast').innerText();
+    assert.match(canceled, /nothing was imported/);
+    assert.match(canceled, /The library count stays 3 bookmarks/);
+    assert.doesNotMatch(canceled, /empty or unreadable|This file is empty|not a bookmark file/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有选文件'));
+    const canceledZh = await page.locator('#toast').innerText();
+    assert.match(canceledZh, /所以没有导入/);
+    assert.match(canceledZh, /书签计数还是 3 条/);
+    assert.doesNotMatch(canceledZh, /空文件和坏格式没有导入/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+
+    await page.evaluate(() => {
+      window.__bookmarkImportOffer = { text: '   ' };
+      document.querySelector('#import-bookmarks').click();
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个文件是空的'));
+    assert.match(await page.locator('#toast').innerText(), /书签计数还是 3 条/);
+    await page.evaluate(() => {
+      window.__bookmarkImportOffer = { text: '<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>' };
+      document.querySelector('#import-bookmarks').click();
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不是书签文件'));
+    assert.match(await page.locator('#toast').innerText(), /书签计数还是 3 条/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const htmlDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlDownload.path(), 'utf8');
+    assert.equal((html.match(/<A /g) || []).length, 3);
+    assert.match(html, /NETSCAPE-Bookmark-file-1/);
+    await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.evaluate(body => {
+      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
+      const stack = ['1'];
+      return Promise.all(body.split('\n').map(async line => {
+        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+        if (folder) {
+          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+          stack.push(created.id);
+        } else if (link && link[1]) {
+          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+        }
+        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+      })).then(() => window.emitBookmark('imported'));
+    }, html);
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || document.querySelector('#toast')?.textContent || '').includes('新增'));
+    const replayText = await page.evaluate(() => `${document.querySelector('#import-notice')?.textContent || ''} ${document.querySelector('#toast')?.textContent || ''}`);
+    assert.match(replayText, /新增 3 条/);
+    assert.match(replayText, /现在一共 6 条/);
+    assert.match(replayText, /其中 3 个网址原来就有，现在算进重复组/);
+    assert.match(replayText, /没有合并，也没有删掉原来的/);
+    assert.match(replayText, /排序是按标题/);
+    assert.match(replayText, /这次导入没有改它们/);
+    const after = await page.evaluate(() => {
+      const walk = node => (node.children || []).reduce((sum, child) => sum + (child.url ? 1 : walk(child)), 0);
+      return walk(window.testTree[0]);
+    });
+    assert.equal(after, 6);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
