@@ -10195,7 +10195,8 @@ test('an import into a protected same-named folder keeps the old rule and does n
     const fresh = page.locator('#library-list .bookmark-row', { hasText: 'Fresh page' });
     const open = page.locator('#library-list .bookmark-row', { hasText: 'Open page' });
     assert.match(await fresh.innerText(), /不能移动或删除/);
-    assert.doesNotMatch(await open.innerText(), /不能移动或删除/);
+    assert.equal(await open.locator('.protected-marks').count(), 0);
+    assert.match(await open.locator('.move-left-out').innerText(), /第一个「Bookmarks bar \/ Shelf」不能移动或删除，所以不在这个列表里/);
     await page.locator('#search-input').fill('');
     await page.locator('[data-view="organize"]').click();
     const emptyRows = page.locator('#empty-folder-list .bookmark-row').filter({ hasText: 'Bookmarks bar / Shelf' });
@@ -19434,6 +19435,228 @@ test('settings stay, search recounts, and import names a valid file, a bad file,
     assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('saved profiles and folder rules apply, match a new bookmark, and stay after reload', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'guide', title: 'Guide page', url: 'https://pair.example/guide', parentId: 'shelf', index: 1, dateAdded: 20 },
+        { id: 'inner', title: 'Inner shelf', parentId: 'shelf', children: [
+          { id: 'inner-page', title: 'Inner page', url: 'https://pair.example/inner', parentId: 'inner', index: 0, dateAdded: 30 },
+        ] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://pair.example/loose', parentId: 'drawer', index: 0, dateAdded: 40 },
+        { id: 'aside', title: 'Aside page', url: 'https://other.example/aside', parentId: 'drawer', index: 1, dateAdded: 50 },
+      ] },
+      { id: 'empty', title: 'Empty shelf', parentId: '1', children: [] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const read = () => { try { return JSON.parse(sessionStorage.getItem('p256-store') || 'null'); } catch { return null; } };
+      const saved = read();
+      if (saved && typeof saved === 'object') Object.assign(window.testData, saved);
+      const set = window.chrome.storage.local.set.bind(window.chrome.storage.local);
+      window.chrome.storage.local.set = async values => {
+        await set(values);
+        sessionStorage.setItem('p256-store', JSON.stringify(window.testData));
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const openSettings = async () => {
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('details.fold').filter({ has: page.locator('#profile-name') }).evaluate(node => { node.open = true; });
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    };
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    await page.locator('#scope-select').selectOption('shelf');
+    await openSettings();
+    assert.deepEqual(await page.locator('#profile-select option').allTextContents(), ['Choose profile']);
+    assert.equal(await page.locator('#delete-profile').isDisabled(), false);
+    await page.locator('#delete-profile').click();
+    assert.equal(await page.locator('#toast').innerText(), '');
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 0);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('model-a');
+    await page.locator('#ai-key').fill('page-key');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was saved'));
+    await page.locator('#profile-name').fill('Desk setup');
+    await page.locator('#embedding-model').evaluate(node => { node.value = 'embed-a'; });
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles).includes('page-key')), false);
+    assert.equal(await page.locator('#ai-key').inputValue(), 'page-key');
+    await page.evaluate(() => {
+      const select = document.querySelector('#profile-select');
+      select.value = '';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.locator('#profile-name').fill('Desk setup');
+    await page.locator('#ai-endpoint').fill('https://other.example/v1');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('already has that name'));
+    assert.equal(await page.evaluate(() => window.testData.profiles.length), 1);
+    await page.locator('#profile-name').fill('Night setup');
+    await page.locator('#ai-model').fill('model-b');
+    await page.locator('#embedding-model').evaluate(node => { node.value = 'embed-b'; });
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => window.testData.profiles.length === 2);
+    const deskId = await page.evaluate(() => window.testData.profiles.find(item => item.name === 'Desk setup').id);
+    await page.locator('#profile-select').selectOption(deskId);
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('not redone'));
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://ai.example/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'model-a');
+    assert.equal(await page.locator('#embedding-model').inputValue(), 'embed-a');
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.match(await page.locator('#semantic-status').innerText(), /another model stays/);
+    await page.locator('[data-view="library"]').click();
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await openSettings();
+    await page.locator('#profile-select').selectOption(deskId);
+    await page.locator('#profile-name').fill('Desk renamed');
+    await page.locator('#ai-endpoint').fill('https://renamed.example/v1');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('Renamed this profile'));
+    assert.match(await page.locator('#ai-status').innerText(), /2 profiles saved/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('现在有 2 个配置'));
+    assert.deepEqual(await page.locator('#profile-select option').allTextContents(), ['选择配置', 'Desk renamed', 'Night setup']);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'zh-CN');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await openSettings();
+    assert.deepEqual(await page.evaluate(() => (window.testData.profiles || []).map(item => item.name)), ['Desk renamed', 'Night setup']);
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), '');
+    const renamedId = await page.evaluate(() => window.testData.profiles.find(item => item.name === 'Desk renamed').id);
+    await page.locator('#profile-select').selectOption(renamedId);
+    await page.waitForFunction(() => (document.querySelector('#ai-endpoint')?.value || '') === 'https://renamed.example/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'model-a');
+    assert.equal(await page.locator('#embedding-model').inputValue(), 'embed-a');
+    assert.match(await page.locator('#ai-status').innerText(), /这次没有发送请求/);
+    const nightId = await page.evaluate(() => window.testData.profiles.find(item => item.name === 'Night setup').id);
+    await page.locator('#profile-select').selectOption(nightId);
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('这个配置已从本机删掉'));
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://other.example/v1');
+    assert.deepEqual(await page.evaluate(() => window.testData.profiles.map(item => item.name)), ['Desk renamed']);
+    await page.locator('#profile-select').selectOption(renamedId);
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => (window.testData.profiles || []).length === 0);
+    assert.deepEqual(await page.locator('#profile-select option').allTextContents(), ['选择配置']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#protected-folder').selectOption('empty');
+    assert.equal(await page.locator('#rule-protect').isChecked(), false);
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').check();
+    await page.locator('#rule-noSearch').check();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('not saved yet'));
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => window.testData.protectionRules?.shelf?.protect === true && window.testData.protectionRules?.shelf?.noSearch === true);
+    await page.locator('#rule-noSearch').uncheck();
+    await page.locator('#rule-noCloud').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => window.testData.protectionRules.shelf.noCloud === true && window.testData.protectionRules.shelf.noSearch === false);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').uncheck();
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#library-list .bookmark-row').filter({ hasText: 'Inner page' }).getByText('Cannot be moved or removed').waitFor();
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' }).innerText(), /Not sent to AI/);
+    assert.doesNotMatch(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Aside page' }).innerText(), /Cannot be moved or removed/);
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.create({ parentId: 'inner', title: 'Fresh page', url: 'https://pair.example/fresh' });
+      window.emitBookmark('created');
+    });
+    const fresh = page.locator('#library-list .bookmark-row').filter({ hasText: 'Fresh page' });
+    await fresh.waitFor();
+    assert.match(await fresh.innerText(), /Cannot be moved or removed/);
+    assert.match(await fresh.innerText(), /Not sent to AI/);
+    assert.match(await page.locator('#library-count').innerText(), /6 bookmarks/);
+    assert.match(await page.locator('#library-count').innerText(), /4 bookmarks in this scope cannot be moved or removed/);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.textContent || '').includes('Nothing to tidy'));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('left out of this list'));
+    const loose = page.locator('#library-list .bookmark-row').filter({ hasText: 'Loose page' });
+    const targets = await loose.locator('select option').allTextContents();
+    assert.equal(targets.includes('Bookmarks bar / Shelf'), false);
+    assert.equal(targets.includes('Bookmarks bar / Empty shelf'), true);
+    assert.match(await loose.innerText(), /“Bookmarks bar \/ Shelf”, “Bookmarks bar \/ Shelf \/ Inner shelf” cannot be moved or removed, so those 2 are left out of this list/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' }).innerText(), /no move or delete here/);
+    await page.locator('#search-move-listed').click();
+    await page.locator('#search-move-folder').waitFor();
+    const batchTargets = await page.locator('#search-move-folder option').allTextContents();
+    assert.equal(batchTargets.includes('Bookmarks bar / Shelf'), false);
+    assert.match(await page.locator('#toast').innerText(), /Nothing was moved/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await page.locator('#library-count').innerText(), /所以这 2 个不在这个列表里/);
+    assert.match(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Loose page' }).innerText(), /「Bookmarks bar \/ Shelf」、「Bookmarks bar \/ Shelf \/ Inner shelf」不能移动或删除，所以这 2 个不在这个列表里/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').uncheck();
+    await page.locator('#rule-noCloud').uncheck();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => window.testData.protectionRules.shelf === undefined);
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('no rule now'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('规则已去掉'));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('已保存'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    assert.equal(await page.locator('#rule-protect').isChecked(), false);
+    assert.equal(await page.evaluate(() => Object.keys(window.testData.protectionRules).length), 0);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    assert.doesNotMatch(await page.locator('#library-list .bookmark-row').filter({ hasText: 'Inner page' }).innerText(), /不能移动或删除|Cannot be moved/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
