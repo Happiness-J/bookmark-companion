@@ -946,13 +946,17 @@ function rewriteHealthHold(text) {
     const summary = summarizeHealthResults(scopedBookmarks, checks);
     const suggestionCount = suggestions().length;
     const kept = $('#check-progress')?.dataset.healthRestore === 'kept';
+    const marked = duplicateHealthFacts().marked;
+    const markLine = zh
+      ? `其中失效 ${summary.failed} 条，标了再查 ${marked} 条。`
+      : `including ${englishCount(summary.failed, 'link that did not open', 'links that did not open')}. ${marked} ${marked === 1 ? 'is' : 'are'} marked to look at again. `;
     return zh
       ? (kept
-        ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。原来的链接结果跟着这条，这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`
-        : `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`)
+        ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条，${markLine}原来的链接结果跟着这条，这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`
+        : `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条，${markLine}这条还没有新的检查结果。这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`)
       : (kept
-        ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}.`
-        : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
+        ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}, ${markLine}The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}.`
+        : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}, ${markLine}This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
   }
   const removed = text.match(/已删掉 (\d+) 条重复|Removed (\d+) duplicate/);
   if (removed) {
@@ -3935,19 +3939,23 @@ function duplicateLinkResultCopy(bookmark) {
   const zh = language === 'zh';
   if (key === 'failed') {
     const tag = zh ? '打不开' : 'Did not open';
+    const marked = isMarkedForRecheck(check);
+    const mark = marked
+      ? (zh ? '已标再查。' : 'Marked to look at again. ')
+      : (zh ? '没有标再查。' : 'Not marked to look at again. ');
     return {
       tag,
       note: zh
-        ? `链接检查：${tag}。这只是这一条上的失效标记，不是打不开的证明，也不会单独删掉这一组。留下或删掉其余的，仍要先确认。`
-        : `Link check: ${tag}. This is only a broken mark on this bookmark. It is not proof the page is gone, and it does not remove the group by itself. Keeping one and removing the others still asks first.`,
+        ? `链接检查：${tag}。${mark}这只是这一条上的失效标记，不是打不开的证明，也不会单独删掉这一组。留下或删掉其余的，仍要先确认。`
+        : `Link check: ${tag}. ${mark}This is only a broken mark on this bookmark. It is not proof the page is gone, and it does not remove the group by itself. Keeping one and removing the others still asks first.`,
     };
   }
   const label = plain?.label || (zh ? '有结果' : 'Has a result');
   return {
     tag: label,
     note: zh
-      ? `链接检查：${label}。这不是失效。结果留在这一条上，删掉其余的仍要先确认。`
-      : `Link check: ${label}. That is not a broken mark. The result stays on this bookmark. Removing the others still asks first.`,
+      ? `链接检查：${label}。这不是失效，也没有再查标记。结果留在这一条上，删掉其余的仍要先确认。`
+      : `Link check: ${label}. That is not a broken mark, and it is not marked to look at again. The result stays on this bookmark. Removing the others still asks first.`,
   };
 }
 function linkResultCopy(bookmark) {
@@ -4124,9 +4132,12 @@ function duplicateHealthUndoCopy(detail) {
   const follow = followed
     ? (zh ? '原来的链接结果跟着这一条回来了，这次没有再打开地址。' : 'The earlier link result came back with this one. No address was opened again.')
     : (zh ? '这一条还没有链接结果回来，这次没有再打开地址。' : 'No link result came back with this one. No address was opened again.');
+  const markLine = zh
+    ? `其中 ${facts.marked} 条标了再查。`
+    : (facts.marked === 1 ? '1 is marked to look at again. ' : `${facts.marked} are marked to look at again. `);
   return zh
-    ? `${follow}当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，组里一共 ${facts.broken} 条失效。已保存的检查结果 ${facts.saved} 条，其中失效 ${facts.failed} 条。`
-    : `${follow} Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in those groups. Saved checks: ${facts.saved}, including ${englishCount(facts.failed, 'link that did not open', 'links that did not open')}.`;
+    ? `${follow}当前范围的重复组 ${facts.groups} 组里，${facts.withResult} 组已有链接结果，其中 ${facts.brokenGroups} 组含失效，组里一共 ${facts.broken} 条失效。${markLine}已保存的检查结果 ${facts.saved} 条，其中失效 ${facts.failed} 条。`
+    : `${follow} Of ${englishCount(facts.groups, 'duplicate group')} in this scope, ${facts.withResult} already ${facts.withResult === 1 ? 'has' : 'have'} a link result. ${facts.brokenGroups} of them ${facts.brokenGroups === 1 ? 'includes' : 'include'} a link that did not open, ${facts.broken} in those groups. ${markLine}Saved checks: ${facts.saved}, including ${englishCount(facts.failed, 'link that did not open', 'links that did not open')}.`;
 }
 function duplicateGroupPlan(group, type) {
   const key = duplicateGroupKey(group, type);
@@ -6210,13 +6221,17 @@ async function undoRemoval(entry, button) {
           node.textContent = healthDeleteRestoredCopy();
         } else {
           node.dataset.healthRestore = keptCheck ? 'kept' : 'none';
-          node.textContent = language === 'zh'
+          const marked = duplicateHealthFacts().marked;
+        const markLine = language === 'zh'
+          ? `其中失效 ${summary.failed} 条，标了再查 ${marked} 条。`
+          : `including ${englishCount(summary.failed, 'link that did not open', 'links that did not open')}. ${marked} ${marked === 1 ? 'is' : 'are'} marked to look at again. `;
+        node.textContent = language === 'zh'
           ? (keptCheck
-            ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。原来的链接结果跟着这条，这次没有再打开地址。目录建议现在 ${suggestionCount} 条${backInSuggestions ? '，这一条也回到建议里' : ''}。`
-            : `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条。这条还没有新的检查结果。这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`)
+            ? `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条，${markLine}原来的链接结果跟着这条，这次没有再打开地址。目录建议现在 ${suggestionCount} 条${backInSuggestions ? '，这一条也回到建议里' : ''}。`
+            : `已恢复这一条。当前范围里现在有 ${scopedBookmarks.length} 条。已保存的检查结果 ${summary.total} 条，${markLine}这条还没有新的检查结果。这次没有再打开地址。目录建议现在 ${suggestionCount} 条。`)
           : (keptCheck
-            ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}${backInSuggestions ? '. This one is suggested again' : ''}.`
-            : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}. This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
+            ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}, ${markLine}The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}${backInSuggestions ? '. This one is suggested again' : ''}.`
+            : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}, ${markLine}This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
         }
       }
     });

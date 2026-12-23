@@ -905,6 +905,15 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /That is not a link that did not open/);
   assert.match(app, /原来的链接结果跟着这条/);
   assert.match(app, /The earlier link result stays with it/);
+  assert.match(app, /已标再查/);
+  assert.match(app, /没有标再查/);
+  assert.match(app, /Marked to look at again/);
+  assert.match(app, /Not marked to look at again/);
+  assert.match(app, /也没有再查标记/);
+  assert.match(app, /not marked to look at again/);
+  assert.match(app, /标了再查 \$\{marked\} 条/);
+  assert.match(app, /其中 \$\{facts\.marked\} 条标了再查/);
+  assert.match(app, /marked to look at again/);
   assert.match(app, /目录建议按剩下的书签重算，现在 \$\{suggestionCount\} 条/);
   assert.match(app, /Folder suggestions refresh from the bookmarks that remain: \$\{suggestionCount\}/);
   assert.match(app, /if \(blocked\) return \{ bookmark, folder: null/);
