@@ -31,6 +31,7 @@ const strings = {
 };
 let language = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 let languageChoice = '';
+function noteLanguageChoice(value) { languageChoice = value; }
 const SEARCH_ENGINE_IDS = ['google', 'bing', 'ddg', 'baidu'];
 function storedObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -801,7 +802,7 @@ async function translate() {
   const protectionStatus = $('#protection-status');
   if (protectionStatus?.dataset.state === 'draft') showProtectionDraftStatus(protectionStatus.dataset.draftPeer === '1');
   else if (protectionStatus?.dataset.state === 'peer') showProtectionPeerStatus();
-  else if (protectionStatus?.dataset.state) showProtectionStatus(protectionStatus.dataset.state === 'saved');
+  else if ($('#protected-folder')?.options?.length) restoreProtectionStatus();
   const providerLine = currentProviderStatus();
   if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
   restoreEditorDrafts(drafts);
@@ -1059,11 +1060,16 @@ function updateScopeOptions() {
       ? t('exportBookmarks')
       : t('exportBookmarksScoped', { scope: libraryScopeName() });
   }
-  const protectedSelect = $('#protected-folder'); const protectedId = protectedSelect.value;
+  const protectedSelect = $('#protected-folder');
+  const remembered = readProtectionStatusMemory();
+  const protectedId = protectedSelect.dataset.chosen || protectedSelect.value || remembered?.folderId || '';
   protectedSelect.replaceChildren();
   for (const folder of allFolders) { const option = el('option','',folder.path); option.value = folder.id; protectedSelect.append(option); }
   if ([...protectedSelect.options].some(option => option.value === protectedId)) protectedSelect.value = protectedId;
+  if (protectedSelect.value) protectedSelect.dataset.chosen = protectedSelect.value;
+  protectionDraft = null;
   renderProtection();
+  restoreProtectionStatus();
 }
 
 function healthLineScope(detail) {
@@ -1552,6 +1558,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   } else if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
   else rewritePeerWork();
   if ($('#protection-status')?.dataset.state === 'peer') showProtectionPeerStatus();
+  else restoreProtectionStatus();
   const profileKind = $('#ai-status')?.dataset.providerStatus || '';
   if (profileKind === 'profile-saved') providerStatus('profile-saved', profileSavedCopy($('#ai-status')?.dataset.profileRenamed === '1'));
   else if (profileKind === 'profile-deleted') providerStatus('profile-deleted', language === 'zh'
@@ -2354,13 +2361,19 @@ function protectionChecksDiffer(left, right) {
   return RULES.some(rule => Boolean(left?.[rule]) !== Boolean(right?.[rule]));
 }
 function rememberProtectionDraft() {
-  const id = $('#protected-folder')?.value;
+  const select = $('#protected-folder');
+  const id = select?.dataset.chosen || select?.value;
+  if (select?.value) select.dataset.chosen = select.value;
   if (!id) { protectionDraft = null; return; }
   const current = currentProtectionChecks();
   protectionDraft = protectionChecksDiffer(current, protectionChecksFor(id)) ? { id, checks: current } : null;
   const node = $('#protection-status');
   if (protectionDraft) showProtectionDraftStatus();
-  else if (node?.dataset.state === 'draft') { delete node.dataset.state; node.textContent = ''; }
+  else if (node?.dataset.state === 'draft' || node?.textContent.includes('not saved yet') || node?.textContent.includes('还没保存')) {
+    delete node.dataset.state;
+    delete node.dataset.viewLanguage;
+    node.textContent = '';
+  }
 }
 
 function welcomeRuleCount() {
@@ -2475,9 +2488,14 @@ function renderProtection() {
   const stored = protectionChecksFor(selected);
   const drafted = protectionDraft?.id === selected ? protectionDraft.checks : null;
   const shown = drafted || stored;
-  for (const rule of RULES) {
-    const box = $(`#rule-${rule}`);
-    if (box) box.checked = Boolean(shown[rule]);
+  protectionPaint = true;
+  try {
+    for (const rule of RULES) {
+      const box = $(`#rule-${rule}`);
+      if (box) box.checked = Boolean(shown[rule]);
+    }
+  } finally {
+    protectionPaint = false;
   }
   if (drafted && protectionChecksDiffer(drafted, stored)) showProtectionDraftStatus($('#protection-status')?.dataset.draftPeer === '1');
 }
@@ -8733,11 +8751,57 @@ $('#skip-shown-suggestions')?.addEventListener('click', event => skipShownSugges
 $('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions());
 $('#protected-folder').addEventListener('change', () => {
   protectionDraft = null;
+  const select = $('#protected-folder');
+  if (select?.value) select.dataset.chosen = select.value;
   const node = $('#protection-status');
   if (node?.dataset.state === 'draft') { delete node.dataset.state; node.textContent = ''; }
   renderProtection();
+  restoreProtectionStatus();
 });
-for (const rule of RULES) $(`#rule-${rule}`)?.addEventListener('change', rememberProtectionDraft);
+let protectionPaint = false;
+for (const rule of RULES) $(`#rule-${rule}`)?.addEventListener('change', () => {
+  if (protectionPaint) return;
+  rememberProtectionDraft();
+  queueMicrotask(() => { if (!protectionPaint) rememberProtectionDraft(); });
+  setTimeout(() => { if (!protectionPaint) rememberProtectionDraft(); }, 250);
+});
+
+
+
+const PROTECTION_STATUS_KEY = 'bookmark-companion-protection-status';
+function readProtectionStatusMemory() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(PROTECTION_STATUS_KEY) || 'null');
+    if (!saved || (saved.state !== 'saved' && saved.state !== 'cleared' && saved.state !== 'all')) return null;
+    return { state: saved.state, folderId: String(saved.folderId || '') };
+  } catch { return null; }
+}
+function writeProtectionStatusMemory(state, folderId) {
+  try {
+    const previous = readProtectionStatusMemory();
+    const nextId = folderId || previous?.folderId || '';
+    sessionStorage.setItem(PROTECTION_STATUS_KEY, JSON.stringify({ state, folderId: nextId }));
+  } catch { /* a private window can refuse session storage; the sentence still shows this time */ }
+}
+function restoreProtectionStatus() {
+  const node = $('#protection-status');
+  const select = $('#protected-folder');
+  if (!node || !select) return;
+  if (node.dataset.state === 'draft' || node.dataset.state === 'peer') return;
+  const memory = node.dataset.state ? null : readProtectionStatusMemory();
+  const state = node.dataset.state || memory?.state || '';
+  if (state !== 'saved' && state !== 'cleared' && state !== 'all') return;
+  const folderId = node.dataset.folderId || memory?.folderId || select.value || '';
+  if (folderId && [...select.options].some(option => option.value === folderId) && select.value !== folderId) {
+    select.value = folderId;
+    renderProtection();
+  }
+  const sameLanguage = node.dataset.viewLanguage === protectionViewLanguage();
+  if (node.textContent.trim() && node.dataset.localSave === '1' && node.dataset.state === state && sameLanguage) return;
+  const folderReady = state === 'all' || Boolean(select.selectedOptions?.[0]?.textContent?.trim());
+  if (!folderReady) return;
+  showProtectionStatus(state === 'all' ? 'all' : state === 'saved');
+}
 function protectionFolderPhrase() {
   const select = $('#protected-folder');
   const option = select?.selectedOptions?.[0];
@@ -8745,18 +8809,25 @@ function protectionFolderPhrase() {
   if (!path) return '';
   return language === 'zh' ? `「${path}」` : `“${path}”`;
 }
+function protectionViewLanguage() {
+  if (languageChoice === 'en' || languageChoice === 'zh') return languageChoice;
+  if (document.documentElement.lang === 'zh-CN') return 'zh';
+  if (document.documentElement.lang === 'en') return 'en';
+  return language;
+}
 function protectionStatusMessage(active) {
+  const viewLanguage = protectionViewLanguage();
   const folder = protectionFolderPhrase();
   const named = folder
-    ? (language === 'zh' ? `这一条写在${folder}上。` : ` This one is on ${folder}.`)
+    ? (viewLanguage === 'zh' ? `这一条写在${folder}上。` : ` This one is on ${folder}.`)
     : '';
-  const saved = language === 'zh'
+  const saved = viewLanguage === 'zh'
     ? `已保存。${named}整理建议、重复处理和链接检查里的删除都按新规则重画。旧的建议不再能移动或删除。切过去就能看到新的标记。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。`
     : `Saved.${named} Folder suggestions, duplicate removal and link-check removal now follow the new rule. An older suggestion can no longer move or remove it. The new marks are there when you open that page. An open search page still shows the old list until you refresh it.`;
-  const cleared = language === 'zh'
+  const cleared = viewLanguage === 'zh'
     ? `${folder ? folder + '的规则已去掉。' : '这个目录的规则已去掉。'}整理建议、重复处理和链接检查里的删除都已重画。切过去就不再标旧规则。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。`
     : `${folder ? folder + ' has no rule now.' : 'This folder has no rule now.'} Folder suggestions, duplicate removal and link-check removal were redrawn. The old marks are gone when you open that page. An open search page still shows the old list until you refresh it.`;
-  const every = language === 'zh'
+  const every = viewLanguage === 'zh'
     ? '全部目录规则都已去掉。整理建议、重复处理和链接检查里的删除都已重画。切过去就不再标旧规则。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
     : 'Every folder rule is gone. Folder suggestions, duplicate removal and link-check removal were redrawn. The old marks are gone when you open that page. An open search page still shows the old list until you refresh it.';
   if (active === 'all') return every;
@@ -8765,8 +8836,15 @@ function protectionStatusMessage(active) {
 function showProtectionStatus(active) {
   const node = $('#protection-status');
   if (!node) return;
-  node.dataset.state = active ? 'saved' : 'cleared';
+  const state = active === 'all' ? 'all' : (active ? 'saved' : 'cleared');
+  const select = $('#protected-folder');
+  const listed = select?.selectedOptions?.[0]?.value || '';
+  node.dataset.state = state;
   node.dataset.localSave = '1';
+  node.dataset.viewLanguage = protectionViewLanguage();
+  if (listed) node.dataset.folderId = listed;
+  else if (!node.dataset.folderId) node.dataset.folderId = '';
+  writeProtectionStatusMemory(state, node.dataset.folderId || '');
   node.textContent = protectionStatusMessage(active);
 }
 function savedProfileId() {
@@ -8822,7 +8900,10 @@ $('#save-protection').addEventListener('click',async()=>{
     showDeniedProtection();
     return toast(welcomeRuleCopy(), { key: 'welcomeRules' });
   }
-  const id = $('#protected-folder').value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive) return;
+  const folderSelect = $('#protected-folder');
+  const chosenId = folderSelect?.dataset.chosen || '';
+  if (chosenId && [...folderSelect.options].some(option => option.value === chosenId)) folderSelect.value = chosenId;
+  const id = folderSelect.value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive) return;
   const values = Object.fromEntries(RULES.map(rule=>[rule,$(`#rule-${rule}`).checked]));
   const active = RULES.some(rule => values[rule]);
   try {
@@ -8835,6 +8916,7 @@ $('#save-protection').addEventListener('click',async()=>{
     });
     protectionDraft = null;
     showProtectionStatus(active);
+    renderProtection();
     batchSelection.clear();
     ruleListsStale = false;
     renderLibrary();
@@ -9221,7 +9303,7 @@ function rewriteSectionClearToast() {
 function switchLanguage() {
   const previous = language;
   const next = language === 'zh' ? 'en' : 'zh';
-  languageChoice = next;
+  noteLanguageChoice(next);
   language = next;
   const heldFailure = $('#toast')?.dataset.storageFailure || '';
   translate();
@@ -9256,11 +9338,14 @@ function switchLanguage() {
     journeyToast.textContent = [suggestionJourneyCopy(), tags, ...decision].filter(Boolean).join(' ');
   }
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
-    if (languageChoice === next) languageChoice = '';
+    if (language !== next) return;
+    if (protectionDraft) showProtectionDraftStatus();
+    else restoreProtectionStatus();
+    if (languageChoice === next) noteLanguageChoice('');
     if (view === 'organize') showBatchResult();
   }).catch(error => {
     if (languageChoice !== next) return;
-    languageChoice = '';
+    noteLanguageChoice('');
     if (heldFailure) {
       const node = $('#toast');
       if (node) {

@@ -22450,3 +22450,109 @@ test('welcome, settings and search keep the chosen reminder across a language sw
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+test('a no-cloud rule keeps its folder path after reload and a language switch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 420, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const saved = sessionStorage.getItem('p281-rules');
+      window.testData = window.testData || {};
+      if (saved) window.testData.protectionRules = JSON.parse(saved);
+      const storage = window.chrome.storage.local;
+      const originalSet = storage.set.bind(storage);
+      storage.set = async values => {
+        if (values && Object.prototype.hasOwnProperty.call(values, 'protectionRules')) {
+          sessionStorage.setItem('p281-rules', JSON.stringify(values.protectionRules));
+          window.testData.protectionRules = values.protectionRules;
+        }
+        return originalSet(values);
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings > summary').click();
+    await page.locator('#protected-folder').waitFor({ state: 'visible' });
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#rule-noCloud').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /This one is on/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.match(await page.locator('#protection-status').innerText(), /“Bookmarks bar \/ Drawer”/);
+    const savedNow = await page.evaluate(() => ({
+      rules: window.testData.protectionRules || null,
+      noCloud: document.querySelector('#rule-noCloud')?.checked === true,
+      folder: document.querySelector('#protected-folder')?.value || '',
+    }));
+    assert.equal(savedNow.noCloud, true);
+    assert.equal(JSON.stringify(savedNow.rules), JSON.stringify({ drawer: { protect: false, noCloud: true, noCheck: false, noSearch: false } }));
+    const before = await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id)));
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings > summary').click();
+    await page.waitForFunction(() => /This one is on/.test(document.querySelector('#protection-status')?.textContent || ''));
+    const kept = await page.evaluate(() => ({
+      folder: document.querySelector('#protected-folder')?.selectedOptions?.[0]?.textContent || '',
+      value: document.querySelector('#protected-folder')?.value || '',
+      noCloud: document.querySelector('#rule-noCloud')?.checked === true,
+      protect: document.querySelector('#rule-protect')?.checked === true,
+      status: document.querySelector('#protection-status')?.textContent || '',
+      rules: window.testData?.protectionRules || null,
+      chosen: document.querySelector('#protected-folder')?.dataset.chosen || '',
+    }));
+
+    assert.equal(kept.folder, 'Bookmarks bar / Drawer');
+    assert.equal(kept.noCloud, true);
+    assert.equal(kept.protect, false);
+    assert.match(kept.status, /“Bookmarks bar \/ Drawer”/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /这一条写在/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.match(await page.locator('#protection-status').innerText(), /「Bookmarks bar \/ Drawer」/);
+    assert.equal(await page.locator('#rule-noCloud').isChecked(), true);
+    const narrow = await page.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+      live: document.querySelector('#protection-status')?.getAttribute('aria-live') || '',
+    }));
+    assert.equal(narrow.overflow, false);
+    assert.equal(narrow.live, 'polite');
+    const after = await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id)));
+    assert.deepEqual(after, before);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
