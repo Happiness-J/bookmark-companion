@@ -215,6 +215,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     // The refusal stays until the next action, so switching language still rewrites it.
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 4200)));
     assert.equal(await page.locator('#toast').isVisible(), true);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这一页可以继续'));
     assert.match(await page.locator('#toast').textContent(), /同一个按钮/);
@@ -22874,6 +22875,133 @@ test('search by meaning pauses, names a changed bookmark, and a failed search st
     assert.deepEqual(before.map(item => item.id), ['kept', 'aside', 'held']);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`) || url.startsWith('https://meaning.example/')), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('keyboard live regions, confirm focus and omnibox copy stay in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Shelf',parentId:'1',children:[
+      {id:'a',title:'Kept page',url:'https://pair.example/kept',parentId:'2',index:0,dateAdded:3},
+      {id:'b',title:'Fresh page',url:'https://pair.example/fresh',parentId:'2',index:1,dateAdded:2}
+    ]},
+    {id:'3',title:'Drawer',parentId:'1',children:[
+      {id:'d',title:'Kept page copy',url:'https://pair.example/kept',parentId:'3',index:0,dateAdded:4}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData = Object.assign(window.testData || {}, { upgradeNotice: 'update' }); });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const notice = await page.locator('#update-notice').innerText();
+    assert.match(notice, /Updated/);
+    assert.match(notice, /Bookmarks were not changed/);
+    const order = [];
+    await page.locator('[data-view="library"]').focus();
+    for (let step = 0; step < 7; step += 1) {
+      const id = await page.evaluate(() => document.activeElement?.dataset?.view || document.activeElement?.id || '');
+      order.push(id);
+      const box = await page.evaluate(() => {
+        const node = document.activeElement;
+        const rect = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return { outline: style.outlineStyle, overflow: rect.right > innerWidth + 1 || rect.left < -1, width: rect.width };
+      });
+      assert.notEqual(box.outline, 'none', id);
+      assert.equal(box.overflow, false, id);
+      assert.ok(box.width > 0, id);
+      await page.keyboard.press('Tab');
+    }
+    assert.deepEqual(order, ['library', 'organize', 'inbox', 'duplicates', 'health', 'activity', 'settings']);
+    await page.locator('[data-view="inbox"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('item'));
+    assert.equal(await page.locator('#inbox-count').getAttribute('aria-live'), 'polite');
+    const inbox = await page.locator('#inbox-count').innerText();
+    assert.match(inbox, /0 items to review|0 item/);
+    await page.locator('[data-view="settings"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#advanced-settings summary').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#analysis-progress').getAttribute('aria-live'), 'polite');
+    assert.equal(await page.locator('#analysis-progress').evaluate(node => node.hidden), false);
+    await page.locator('[data-view="health"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#check-links').focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), 'Not now');
+    await page.keyboard.press('Tab');
+    assert.match(await page.evaluate(() => document.activeElement?.textContent || ''), /Continue the check/);
+    await page.keyboard.press('Tab');
+    assert.match(await page.evaluate(() => document.activeElement?.textContent || ''), /EN|中文|Language/);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), 'Not now');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#health-confirm'));
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'check-links');
+    assert.equal(await page.locator('#check-progress').getAttribute('aria-live'), 'polite');
+    await page.setViewportSize({ width: 390, height: 700 });
+    await page.locator('[data-view="library"]').focus();
+    for (const view of ['organize', 'inbox', 'duplicates', 'health', 'activity', 'settings']) {
+      await page.keyboard.press('Tab');
+      const seen = await page.evaluate(() => {
+        const node = document.activeElement;
+        const nav = node.closest('nav');
+        const rect = node.getBoundingClientRect();
+        const navRect = nav.getBoundingClientRect();
+        return {
+          view: node.dataset.view || '',
+          inside: rect.left >= navRect.left - 2 && rect.right <= navRect.right + 2,
+        };
+      });
+      assert.equal(seen.view, view);
+      assert.equal(seen.inside, true, view);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('#language-toggle').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zhNotice = await page.locator('#update-notice').innerText();
+    assert.match(zhNotice, /已升级/);
+    assert.match(zhNotice, /书签没有改动/);
+    const copy = readFileSync(resolve(root, 'src/background.js'), 'utf8');
+    assert.match(copy, /Type keywords to search bookmarks/);
+    assert.match(copy, /输入关键词搜索书签/);
+    assert.match(copy, /Press Enter to open the first match/);
+    assert.match(copy, /按回车打开第一条匹配/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
