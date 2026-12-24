@@ -4171,15 +4171,39 @@ function renderSuggestionMoves(container, list) {
     skip.addEventListener('click',()=>skipSuggestion(suggestion.bookmark.id));
     if (suggestion.folder) {
     const select = el('select','move-select'); select.hidden = true; select.setAttribute('aria-label',t('manual')); select.dataset.bookmarkId = suggestion.bookmark.id;
-    for (const folder of allFolders.filter(item => !item.managed && !protectedFolders.has(item.id) && item.id !== suggestion.bookmark.parentId)) { const option = el('option','',folder.path); option.value = folder.id; select.append(option); }
-    const chosen = selectedDestinations.get(suggestion.bookmark.id);
-    select.value = [...select.options].some(option=>option.value===chosen) ? chosen : suggestion.folder.id;
-    select.addEventListener('change',()=>selectedDestinations.set(suggestion.bookmark.id,select.value));
+    const chosen = selectedDestinations.get(suggestion.bookmark.id) || suggestion.folder.id;
+    const stay = el('option','', language === 'zh' ? '换个文件夹' : 'Change folder');
+    stay.value = '';
+    select.append(stay);
+    const fill = () => {
+      if (select.dataset.moveReady === '1') return;
+      const picked = selectedDestinations.get(suggestion.bookmark.id) || suggestion.folder.id;
+      select.replaceChildren();
+      for (const folder of allFolders.filter(item => !item.managed && !protectedFolders.has(item.id) && item.id !== suggestion.bookmark.parentId)) { const option = el('option','',folder.path); option.value = folder.id; select.append(option); }
+      if ([...select.options].some(option => option.value === picked)) select.value = picked;
+      select.dataset.moveReady = '1';
+    };
+    const release = () => {
+      if (select.dataset.moveReady !== '1') return;
+      const stayAgain = el('option','', language === 'zh' ? '换个文件夹' : 'Change folder');
+      stayAgain.value = '';
+      select.replaceChildren(stayAgain);
+      delete select.dataset.moveReady;
+    };
+    select.addEventListener('change',()=>{ if (select.value) selectedDestinations.set(suggestion.bookmark.id, select.value); });
     const button = el('button','button primary small-button',t('move'));
-    button.addEventListener('click',()=>moveBookmark(suggestion.bookmark,select.value,button));
+    button.addEventListener('click',()=>{
+      const folderId = selectedDestinations.get(suggestion.bookmark.id) || suggestion.folder.id;
+      moveBookmark(suggestion.bookmark, folderId, button);
+    });
     const change = el('button','button text-button folder-toggle',t('changeFolder'));
     change.type = 'button';
-    change.addEventListener('click',()=>{ select.hidden = !select.hidden; });
+    change.addEventListener('click',()=>{
+      const opening = select.hidden;
+      if (opening) fill();
+      else release();
+      select.hidden = !opening;
+    });
     actions.append(checkbox,button,skip,change,select);
     } else actions.append(checkbox, skip);
     row.append(actions); container.append(row);

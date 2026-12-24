@@ -4765,6 +4765,7 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
       };
       return walk(window.testTree[0])?.parentId || '';
     });
+    await sameRow.locator('button', { hasText: 'Change folder' }).click();
     await page.evaluate(parentId => {
       const box = document.querySelector('#organize-list select[data-bookmark-id]');
       const option = document.createElement('option');
@@ -8182,6 +8183,13 @@ test('protection stays out of suggestions, analysis counts, and a skipped batch'
     await page.locator('[data-view="organize"]').click();
     await page.locator('#select-shown-suggestions').click();
     await page.locator('#apply-suggestions').click();
+    const confirm = page.locator('#action-confirm');
+    const opened = await confirm.waitFor({ state: 'visible', timeout: 4000 }).then(() => true).catch(() => false);
+    if (opened) {
+      const body = await confirm.innerText();
+      if (!/cannot be moved or removed/.test(body)) throw new Error(body.slice(0, 400));
+      await page.clickConfirm(true);
+    }
     await page.waitForFunction(() => (document.querySelector('#organize-result')?.textContent || '').includes('cannot be moved or removed'));
     const result = await page.locator('#organize-result').innerText();
     assert.match(result, /Moved 0/);
@@ -22551,6 +22559,135 @@ test('a no-cloud rule keeps its folder path after reload and a language switch',
     assert.deepEqual(after, before);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
+test('organize folder menus stay closed until asked, and a changed destination still asks before moving', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const children = [];
+    const homeBooks = [];
+    for (let index = 0; index < 8; index += 1) {
+      homeBooks.push({ id: `home-${index}`, title: `Home page ${index}`, url: `https://pile.example/home/${index}`, parentId: 'home', index });
+    }
+    children.push({ id: 'home', title: 'Home', parentId: '1', children: homeBooks });
+    const shelfBooks = [];
+    for (let index = 0; index < 120; index += 1) {
+      shelfBooks.push({
+        id: `shelf-${index}`,
+        title: index === 0 ? 'Noted page' : (index === 1 ? 'Held page' : `Shelf page ${index}`),
+        url: `https://pile.example/shelf/${index}`,
+        parentId: 'shelf',
+        index,
+      });
+    }
+    children.push({ id: 'shelf', title: 'Shelf', parentId: '1', children: shelfBooks });
+    for (let index = 0; index < 40; index += 1) {
+      const drawers = [];
+      for (let drawer = 0; drawer < 5; drawer += 1) {
+        drawers.push({ id: `d-${index}-${drawer}`, title: `Drawer ${index}-${drawer}`, parentId: `s-${index}`, children: [] });
+      }
+      children.push({ id: `s-${index}`, title: `Shelf ${index}`, parentId: '1', children: drawers });
+    }
+    children.push({ id: 'locked', title: 'Locked', parentId: '1', children: [] });
+    children.push({ id: 'drawer', title: 'Drawer', parentId: '1', children: [] });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.protectionRules = { locked: { protect: true } };
+      const metadata = {
+        'shelf-0': { note: 'Carry this note', tags: ['guide'], suggestedFolderId: 'drawer' },
+        'shelf-1': { tags: ['guide'], suggestedFolderId: 'locked' },
+      };
+      for (let index = 2; index < 120; index += 1) metadata['shelf-' + index] = { suggestedFolderId: 'drawer' };
+      window.testData.metadata = metadata;
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('120 suggestions'), null, { timeout: 20000 });
+    const closed = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#organize-list .bookmark-row').length,
+      nodes: document.querySelectorAll('#organize-list *').length,
+      selects: document.querySelectorAll('#organize-list .move-select').length,
+      options: document.querySelectorAll('#organize-list .move-select option').length,
+      ready: document.querySelectorAll('#organize-list .move-select[data-move-ready="1"]').length,
+      placeholder: document.querySelector('#organize-list .move-select option')?.textContent || '',
+      more: document.querySelector('#organize-list .load-more')?.textContent || '',
+    }));
+    assert.equal(closed.rows, 100);
+    assert.equal(closed.ready, 0);
+    assert.equal(closed.options, closed.selects);
+    assert.equal(closed.placeholder, 'Change folder');
+    assert.match(closed.more, /100 \/ 120/);
+    assert.ok(closed.nodes < 2500, `closed nodes ${closed.nodes}`);
+    const held = page.locator('#organize-list .bookmark-row', { hasText: 'Held page' });
+    assert.match(await held.innerText(), /cannot be moved or removed/);
+    assert.equal(await held.locator('select').count(), 0);
+    const noted = page.locator('#organize-list .bookmark-row', { hasText: 'Noted page' });
+    await noted.getByRole('button', { name: 'Change folder' }).click();
+    const opened = await noted.locator('select').evaluate(node => ({
+      hidden: node.hidden,
+      ready: node.dataset.moveReady || '',
+      options: node.options.length,
+      locked: [...node.options].some(option => option.textContent.includes('Locked')),
+      drawer: [...node.options].some(option => option.value === 'drawer'),
+      shelf: [...node.options].some(option => option.value === 'shelf'),
+      nodes: document.querySelectorAll('#organize-list *').length,
+    }));
+    assert.equal(opened.hidden, false);
+    assert.equal(opened.ready, '1');
+    assert.equal(opened.locked, false);
+    assert.equal(opened.drawer, true);
+    assert.equal(opened.shelf, false);
+    assert.ok(opened.options > 200 && opened.options < 260, `options ${opened.options}`);
+    assert.ok(opened.nodes < 3000, `open nodes ${opened.nodes}`);
+    await noted.locator('select').selectOption('home');
+    await noted.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const confirm = (await page.locator('#action-confirm').innerText()).replace(/\s+/g, ' ');
+    assert.match(confirm, /Move this bookmark/);
+    assert.match(confirm, /Bookmarks bar \/ Home/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was changed'));
+    const stayed = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'shelf-0'));
+    assert.equal(stayed, true);
+    await noted.getByRole('button', { name: 'Change folder' }).click();
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#organize-list .move-select[data-move-ready="1"]').length), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-list .move-select option')?.textContent || '') === '换个文件夹');
+    const zh = await page.locator('#organize-count').innerText();
+    assert.match(zh, /120 条/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
