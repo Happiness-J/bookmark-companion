@@ -29,7 +29,9 @@ test('export payload defaults missing sections instead of dropping them', () => 
   assert.deepEqual(payload, {
     version: 1,
     exportedAt: '2026-11-26T10:00:00.000Z',
-    metadata: {}, checks: {}, history: [], protectionRules: {}, profiles: [], profilesOmittedForKey: 0, analysisJob: null,
+    metadata: {}, checks: {}, history: [], protectionRules: {}, profiles: [], profilesOmittedForKey: 0,
+    omittedBad: { notes: 0, partialNotes: 0, checks: 0, activity: 0, rules: 0, profiles: 0, analysis: 0 },
+    analysisJob: null,
   });
 });
 
@@ -39,7 +41,8 @@ test('export payload only includes the documented keys', () => {
   assert.equal('language' in payload, false);
   assert.equal('searchEnabled' in payload, false);
   assert.equal('newBookmarksSince' in payload, false);
-  assert.deepEqual(Object.keys(payload).sort(), ['analysisJob', 'checks', 'exportedAt', 'history', 'metadata', 'profiles', 'profilesOmittedForKey', 'protectionRules', 'version']);
+  assert.deepEqual(Object.keys(payload).sort(), ['analysisJob', 'checks', 'exportedAt', 'history', 'metadata', 'omittedBad', 'profiles', 'profilesOmittedForKey', 'protectionRules', 'version']);
+  assert.deepEqual(payload.omittedBad, { notes: 0, partialNotes: 0, checks: 0, activity: 0, rules: 0, profiles: 0, analysis: 0 });
 });
 
 
@@ -183,7 +186,71 @@ test('clear confirmation counts notes, summaries, tags and the whole index separ
     emptyFolders: 1,
     views: 2,
     presets: 0,
+    omitted: { notes: 0, checks: 0, activity: 0, analysis: 0, emptyFolders: 0, views: 0, presets: 0 },
   });
+});
+
+test('export and clear recount omit a wrong type and keep the readable part', () => {
+  const stored = {
+    metadata: {
+      good: { note: 'kept', summary: 12, tags: ['maple', 4] },
+      gone: 'not-an-entry',
+    },
+    checks: { good: { status: 'online', checkedAt: 'yesterday' }, gone: 'not-a-check' },
+    history: [null, { id: 'moved', title: 'Kept' }],
+    protectionRules: { shelf: { protect: true }, bad: 'nope' },
+    profiles: [
+      { id: 'plain', name: 'Plain' },
+      { id: 'keyed', apiKey: 'not-a-real-key' },
+      'not-a-profile',
+    ],
+    analysisJob: 'not-a-job',
+    emptyFolderActions: ['not-a-map'],
+    reviewTemplates: [{ id: 'view', name: 'View' }, 'not-a-view'],
+    localModelPresets: [{ id: 'local', endpoint: 'http://127.0.0.1:9/v1', model: 'local' }, { id: 'broken' }],
+  };
+  const payload = buildExportPayload(stored, new Date('2026-12-24T01:02:00.000Z'));
+  assert.deepEqual(payload.metadata.good, { note: 'kept', tags: ['maple'] });
+  assert.equal('gone' in payload.metadata, false);
+  assert.equal(JSON.stringify(payload).includes('not-a-real-key'), false);
+  assert.equal(payload.analysisJob, null);
+  assert.equal(payload.history.length, 1);
+  assert.deepEqual(exportSectionCounts(stored, payload).omittedBad, {
+    notes: 1, partialNotes: 1, checks: 1, activity: 1, rules: 1, profiles: 1, analysis: 1,
+  });
+  const counts = clearDataCounts(stored, 0);
+  assert.equal(counts.notes, 1);
+  assert.equal(counts.summaries, 0);
+  assert.equal(counts.tags, 1);
+  assert.equal(counts.checks, 1);
+  assert.equal(counts.activity, 1);
+  assert.equal(counts.analysis, 0);
+  assert.equal(counts.emptyFolders, 0);
+  assert.equal(counts.views, 1);
+  assert.equal(counts.presets, 2);
+  assert.equal(counts.omitted.notes, 1);
+  assert.equal(counts.omitted.checks, 1);
+  assert.equal(counts.omitted.emptyFolders, 1);
+  assert.equal(counts.omitted.views, 1);
+  assert.equal(counts.omitted.presets, 0);
+  assert.equal(JSON.stringify(payload.metadata).includes('12'), false);
+  assert.equal(JSON.stringify(payload.metadata).includes('"4"'), false);
+  const sections = sectionClearCounts(stored);
+  assert.equal(sections.rules, 1);
+  assert.equal(sections.profiles, 2);
+  assert.equal(sections.notes, 1);
+  assert.equal(sections.summaries, 0);
+  assert.equal(sections.tags, 1);
+  assert.equal(sections.omitted.notes, 2);
+  assert.equal(sections.omitted.rules, 1);
+  assert.equal(sections.omitted.profiles, 1);
+  const whole = clearDataCounts({ metadata: 'not-a-map', checks: [], history: { id: 1 }, profiles: { id: 'one' } }, 0);
+  assert.equal(whole.omitted.notes, 1);
+  assert.equal(whole.omitted.checks, 0);
+  assert.equal(whole.omitted.activity, 1);
+  assert.equal(whole.notes, 0);
+  assert.equal(whole.checks, 0);
+  assert.equal(whole.activity, 0);
 });
 
 test('clear confirmation treats a missing index count as zero and ignores rules', () => {
@@ -226,6 +293,7 @@ test('section counts follow the exported rows and omit a profile that carries a 
   }, new Date('2026-12-23T00:00:00.000Z'));
   assert.deepEqual(exportSectionCounts({}, payload), {
     notes: 1, summaries: 1, tags: 1, checks: 2, activity: 2, rules: 1, profiles: 1, omitted: 1,
+    omittedBad: { notes: 0, partialNotes: 0, checks: 0, activity: 0, rules: 0, profiles: 0, analysis: 0 },
   });
   assert.equal(JSON.stringify(payload).includes('not-a-real-key'), false);
 });
@@ -241,7 +309,10 @@ test('a separate clear counts notes, rules and profiles without mixing them', ()
     checks: { a: { status: 'online' } },
     history: [{ id: 'h1' }],
   };
-  assert.deepEqual(sectionClearCounts(data), { notes: 1, summaries: 1, tags: 2, rules: 2, profiles: 2 });
+  assert.deepEqual(sectionClearCounts(data), {
+    notes: 1, summaries: 1, tags: 2, rules: 2, profiles: 2,
+    omitted: { notes: 0, rules: 0, profiles: 0 },
+  });
   const next = metadataWithoutNotes(data.metadata);
   assert.deepEqual(next.a, { suggestedFolderId: 'shelf' });
   assert.deepEqual(next.b, {});

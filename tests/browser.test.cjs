@@ -18204,19 +18204,25 @@ test('an update names kept data once, export counts round-trip, and a full store
     ]).then(([file]) => file);
     const payload = JSON.parse(readFileSync(await jsonDownload.path(), 'utf8'));
     assert.equal(payload.metadata.kept.note, 'Still here');
-    assert.equal(payload.checks.again, 'not-a-check');
+    assert.equal(payload.checks.again, undefined);
+    assert.equal(payload.protectionRules.bad, undefined);
     assert.equal(payload.profiles.length, 1);
     assert.equal(payload.profilesOmittedForKey, 1);
+    assert.equal(payload.omittedBad.checks, 1);
+    assert.equal(payload.omittedBad.rules, 1);
     assert.equal(JSON.stringify(payload).includes('should-not-load'), false);
+    assert.equal(JSON.stringify(payload).includes('not-a-check'), false);
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('1 条笔记'));
     const jsonToast = await page.locator('#toast').innerText();
     assert.match(jsonToast, /1 条摘要/);
     assert.match(jsonToast, /1 条标签/);
-    assert.match(jsonToast, /检查结果 2 条/);
+    assert.match(jsonToast, /检查结果 1 条/);
     assert.match(jsonToast, /操作记录 1 条/);
-    assert.match(jsonToast, /目录规则 2 条/);
+    assert.match(jsonToast, /目录规则 1 条/);
     assert.match(jsonToast, /已保存配置 1 条/);
     assert.match(jsonToast, /没有写入 1 条/);
+    assert.match(jsonToast, /读不全的也不写入：笔记 0 条/);
+    assert.match(jsonToast, /检查结果 1 条，操作记录 0 条，目录规则 1 条/);
     assert.match(jsonToast, /不能把该文件再读回来/);
     const before = await page.evaluate(() => window.testTree[0].children[0].children.length);
     const imported = await page.evaluate(async html => {
@@ -21544,6 +21550,130 @@ test('analysis suggestions accept, reject, skip and recount, and a large library
     assert.deepEqual(wideErrors, []);
     assert.equal(wideRequests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     await wide.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('simulated storage keeps readable rows, names what was omitted, and a failed write leaves bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Shelf', parentId: '0', children: [
+      { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: '1', index: 0 },
+      { id: 'plain', title: 'Plain page', url: 'https://pair.example/plain', parentId: '1', index: 1 },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      Object.assign(window.testData, {
+        upgradeNotice: 'update',
+        metadata: {
+          kept: { note: 'still here', summary: 12, tags: ['maple', 4] },
+          plain: 'not-an-entry',
+        },
+        checks: { kept: { status: 'online', checkedAt: 'yesterday' }, plain: 'not-a-check' },
+        history: [null, { id: 'moved', title: 'Kept page', bookmarkId: 'kept', fromPath: 'Shelf', toPath: 'Shelf', state: 'applied' }],
+        protectionRules: { '1': { protect: true }, bad: 'nope' },
+        profiles: [
+          { id: 'plain-setup', name: 'Plain setup', baseUrl: 'https://ai.example/v1', model: 'model-one' },
+          { id: 'keyed', name: 'Keyed setup', baseUrl: 'https://ai.example/v1', model: 'model-one', apiKey: 'secret-value' },
+          'not-a-profile',
+        ],
+        analysisJob: 'not-a-job',
+        emptyFolderActions: ['not-a-map'],
+        reviewTemplates: [{ id: 'saved-view', name: 'Saved view', scope: 'all', filters: { new: true } }, 'not-a-view'],
+        localModelPresets: [{ id: 'local-one', name: 'Local one', endpoint: 'http://127.0.0.1:9/v1', model: 'local-model' }, { id: 'broken-preset' }],
+      });
+      const original = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async values => {
+        if (window.failNextStorageWrite) {
+          window.failNextStorageWrite = false;
+          const error = new Error('quota');
+          error.name = 'QuotaExceededError';
+          throw error;
+        }
+        return original(values);
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#update-notice').waitFor({ state: 'visible' });
+    const notice = await page.locator('#update-notice').innerText();
+    assert.match(notice, /Updated/);
+    assert.match(notice, /could not be read stays out of the counts/);
+    assert.match(notice, /Bookmarks were not changed/);
+    const stored = await page.locator('#storage-notice').innerText();
+    assert.match(stored, /saved note/);
+    assert.match(stored, /folder rule/);
+    assert.match(stored, /Bookmarks stay|bookmarks stay/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => { window.chrome.downloads = undefined; });
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => /could not be read are left out/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 8000 });
+    const exported = await page.locator('#toast').innerText();
+    assert.match(exported, /1 with a note/);
+    assert.match(exported, /1 notes,/);
+    assert.match(exported, /1 notes that kept only the readable fields/);
+    assert.match(exported, /1 checks,/);
+    assert.match(exported, /1 activity records,/);
+    assert.match(exported, /1 folder rules,/);
+    assert.match(exported, /1 saved profiles and 1 analysis jobs/);
+    assert.match(exported, /Left out for that reason: 1/);
+    assert.match(exported, /Bookmarks stay in Chrome/);
+    assert.equal(/secret-value/.test(exported), false);
+    const file = await page.evaluate(async () => {
+      const data = await window.chrome.storage.local.get(['metadata', 'checks', 'history', 'protectionRules', 'profiles', 'analysisJob']);
+      return JSON.stringify(data);
+    });
+    assert.equal(file.includes('secret-value'), true);
+    await page.locator('[data-view="library"]').click();
+    await page.evaluate(() => { window.failNextStorageWrite = true; });
+    await page.locator('#library-list').getByRole('button', { name: 'Edit note' }).click();
+    await page.locator('[data-note-editor] textarea').fill('a new note');
+    await page.locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => /nearly full/.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /the note was not saved/);
+    assert.match(failed, /were not replaced with an unreadable copy/);
+    assert.match(failed, /Bookmarks were not changed/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.kept.note), 'still here');
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.map(item => item.id).join(',')), 'kept,plain');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已升级/.test(document.querySelector('#update-notice')?.textContent || ''));
+    assert.match(await page.locator('#update-notice').innerText(), /读不全的仍不计入条数/);
+    assert.match(await page.locator('#storage-notice').innerText(), /读不全/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm').waitFor();
+    const clearDialog = await page.locator('#action-confirm').innerText();
+    assert.match(clearDialog, /笔记 1 条/);
+    assert.match(clearDialog, /摘要 0 条/);
+    assert.match(clearDialog, /标签 1 条/);
+    assert.match(clearDialog, /重数时跳过读不全的：笔记 1 条，检查结果 1 条，操作记录 1 条，AI 任务 1 个，已记下的空目录 1 条/);
+    assert.match(clearDialog, /书签没有改动/);
+    assert.equal(clearDialog.includes('secret-value'), false);
+    assert.equal(clearDialog.includes('not-a-check'), false);
+    await page.clickConfirm(false);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

@@ -717,6 +717,16 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, /\{rules\}/);
     assert.match(copy, /\{profiles\}/);
     assert.match(copy, /\{omitted\}/);
+    assert.match(copy, /\{badNotes\}/);
+    assert.match(copy, /\{partialNotes\}/);
+    assert.match(copy, /\{badChecks\}/);
+    assert.match(copy, /\{badActivity\}/);
+    assert.match(copy, /\{badRules\}/);
+    assert.match(copy, /\{badProfiles\}/);
+    assert.match(copy, /\{badAnalysis\}/);
+    assert.match(copy, language === 'zh' ? /读不全的也不写入/ : /could not be read are left out/);
+    assert.match(copy, language === 'zh' ? /书签仍在 Chrome/ : /Bookmarks stay in Chrome/);
+
     assert.match(copy, language === 'zh' ? /不能把该文件再读回来/ : /cannot read that file back in/);
     assert.match(copy, language === 'zh' ? /再导入 HTML 书签也不会改/ : /importing an HTML bookmark file does not change/);
     assert.match(shown(language, 'exportUnconfirmed'), /\{file\}/);
