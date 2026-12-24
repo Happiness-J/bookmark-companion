@@ -7345,7 +7345,7 @@ async function toggleSearch() {
     try { await chrome.scripting.unregisterContentScripts({ ids:['bookmark-search'] }); } catch { /* Already unregistered. */ }
     paintSearchToggle();
     await renderPermissionStatus();
-    return toast(t('searchDisabled'));
+    return toast(t('searchDisabled'), { key: 'searchDisabled' });
   }
   const accepted = await confirmAction({ title: t('confirmSearch'), titleKey: 'confirmSearch', body: t('searchPrivacy'), bodyKey: 'searchPrivacy' });
   if (!accepted) return;
@@ -7367,8 +7367,8 @@ async function toggleSearch() {
     await chrome.storage.local.set({ searchEnabled, searchEngines:engines.map(item=>item.id) });
     paintSearchToggle();
     await renderPermissionStatus();
-    toast(t('searchEnabled'));
-  } catch { await renderPermissionStatus(); toast(t('grantError')); }
+    toast(t('searchEnabled'), { key: 'searchEnabled' });
+  } catch { await renderPermissionStatus(); toast(t('grantError'), { key: 'grantError' }); }
 }
 
 

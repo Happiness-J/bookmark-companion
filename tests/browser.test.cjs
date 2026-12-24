@@ -22309,3 +22309,144 @@ test('a full tag blocks the whole listed batch, and undo brings the note and tag
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('welcome, settings and search keep the chosen reminder across a language switch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+        { id: 'guide', title: 'Guide page', url: 'https://pair.example/guide', parentId: 'shelf', index: 1, dateAdded: 10 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 30 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 760 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const storage = window.chrome.storage.local;
+      const readSaved = () => { try { return JSON.parse(localStorage.getItem('p280-view') || '{}'); } catch { return {}; } };
+      window.chrome.storage.local = {
+        ...storage,
+        get: async keys => {
+          const pageValue = await storage.get(keys);
+          const saved = readSaved();
+          const pick = source => {
+            if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+            if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+            return { ...(keys || {}), ...source };
+          };
+          return { ...pick(pageValue), ...pick(saved) };
+        },
+        set: async values => {
+          localStorage.setItem('p280-view', JSON.stringify({ ...readSaved(), ...values }));
+          await storage.set(values);
+        },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#onboarding').isVisible(), false);
+    await page.locator('#refresh-button').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('Aside page'));
+    await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem('p280-view') || '{}');
+      saved.metadata = { aside: { note: 'private shelf note words', summary: 'hand summary only' } };
+      localStorage.setItem('p280-view', JSON.stringify(saved));
+      window.testData.metadata = saved.metadata;
+    });
+    await page.locator('#refresh-button').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('Aside page'));
+    await page.locator('[data-view="library"]').evaluate(node => node.click());
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#search-input').fill('Kept');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === true && document.querySelector('#library-sort')?.value === 'title');
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort')?.value === 'title' && (document.querySelector('#library-sort')?.selectedOptions[0]?.textContent || '').includes('按标题'));
+    assert.equal(await page.locator('#library-sort').isDisabled(), true);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === false);
+    assert.deepEqual(await page.locator('#library-list .bookmark-title').allTextContents(), ['Aside page', 'Guide page', 'Kept page']);
+    await page.locator('#search-input').fill('private shelf note');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('笔记'));
+    assert.deepEqual(await page.locator('#library-list .bookmark-title').allTextContents(), ['Aside page']);
+    assert.match(await page.locator('#library-list').innerText(), /笔记/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /笔记命中不会进入向量索引/);
+    const narrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(narrow <= 0, true);
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#analysis-page-content').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#engine-ddg').evaluate(node => node.click());
+    await page.locator('#toggle-search').evaluate(node => node.click());
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#action-confirm').innerText(), /开启所选搜索页的提醒/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('Enable reminders'));
+    await page.locator('#action-confirm button').last().evaluate(node => node.click());
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'searchEnabled');
+    assert.match(await page.locator('#toast').innerText(), /Search reminders enabled/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('搜索提醒已开启'));
+    assert.match(await page.locator('#engine-lock-note').innerText(), /搜索提醒开着/);
+    assert.equal(await page.evaluate(() => window.testData.searchEnabled), true);
+    await page.locator('#toggle-search').evaluate(node => node.click());
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'searchDisabled');
+    assert.match(await page.locator('#toast').innerText(), /搜索页提醒已关闭/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Search reminders are off'));
+    assert.equal(await page.evaluate(() => window.testData.searchEnabled), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const kept = await page.evaluate(() => ({
+      sort: document.querySelector('#library-sort').value,
+      page: document.querySelector('#analysis-page-content').checked,
+      engines: ['google', 'bing', 'ddg', 'baidu'].filter(id => document.querySelector(`#engine-${id}`).checked),
+      welcome: document.querySelector('#onboarding').hidden,
+    }));
+    assert.equal(kept.sort, 'title');
+    assert.equal(kept.page, true);
+    assert.deepEqual(kept.engines, ['google', 'bing', 'ddg']);
+    assert.equal(kept.welcome, true);
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#embedding-model').fill('embed-model');
+    await page.locator('#ai-key').fill('not-a-real-key');
+    await page.locator('#build-index').evaluate(node => node.click());
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    await page.locator('#action-confirm button').last().evaluate(node => node.click());
+    await page.waitForFunction(() => (window.testRequests || []).some(item => String(item.url).includes('/embeddings')));
+    const sent = await page.evaluate(() => (window.testRequests || []).map(item => String(item.body || '')).join('\n'));
+    assert.equal(sent.includes('private shelf'), false);
+    assert.match(sent, /hand summary only/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
