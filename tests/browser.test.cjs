@@ -22164,3 +22164,148 @@ test('import and export name a chosen file, an unreadable file, a large file, an
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a full tag blocks the whole listed batch, and undo brings the note and tags back', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const fullTags = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'full', title: 'Full page', url: 'https://batch.example/full', parentId: 'shelf', index: 0 },
+        { id: 'open', title: 'Open page', url: 'https://batch.example/pair/open', parentId: 'shelf', index: 1 },
+        { id: 'spare', title: 'Spare page', url: 'https://batch.example/pair/spare', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const row = title => page.locator('#library-list .bookmark-row').filter({ hasText: title });
+    await row('Full page').getByRole('button', { name: 'Add note' }).click();
+    await row('Full page').locator('[data-note-editor] textarea').fill('violet note about the full page');
+    await row('Full page').locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.full?.note === 'violet note about the full page');
+    await row('Full page').getByRole('button', { name: 'Add tags' }).click();
+    await row('Full page').locator('[data-tag-editor] input').fill(fullTags.join(', '));
+    await row('Full page').locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.full?.tags?.length === 8);
+    await row('Full page').getByRole('button', { name: 'Write summary' }).click();
+    await row('Full page').locator('[data-summary-editor] textarea').fill('hand brief about the full page');
+    await row('Full page').locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.full?.summary === 'hand brief about the full page');
+    await row('Open page').getByRole('button', { name: 'Add tags' }).click();
+    await row('Open page').locator('[data-tag-editor] input').fill('Guide');
+    await row('Open page').locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.open?.tags?.join() === 'Guide');
+    await page.locator('#search-input').fill('batch.example');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
+    await page.evaluate(() => { document.querySelector('#search-shared-tag').value = 'pond'; });
+    const before = await page.evaluate(() => document.querySelector('#search-shared-tag')?.value || '');
+    assert.equal(before, 'pond');
+    await page.locator('#search-tag-listed').click();
+    await page.waitForTimeout(400);
+    const after = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+    assert.match(after, /already has 8 tags/);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.full.tags), fullTags);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.open.tags), ['Guide']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.spare), undefined);
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const zhToast = await page.locator('#toast').innerText();
+    assert.match(zhToast, /一条都没有加/);
+    await page.locator('#search-input').fill('pair/');
+    await page.locator('#library-list .bookmark-row').nth(1).waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    await page.locator('#search-shared-tag').fill('guide');
+    await page.locator('#search-tag-listed').click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const chinese = await confirm.innerText();
+    assert.match(chinese, /给列出的这些结果加上这个标签/);
+    assert.match(chinese, /1 条/);
+    assert.match(chinese, /已经有这个标签/);
+    assert.match(chinese, /保留原来的写法/);
+    assert.match(chinese, /Spare page/);
+    assert.doesNotMatch(chinese, /bookmark/);
+    await confirm.getByRole('button', { name: 'EN' }).click();
+    await page.waitForFunction(() => /Add this tag to the listed results/.test(document.querySelector('#action-confirm')?.textContent || ''));
+    const english = await confirm.innerText();
+    assert.match(english, /1 bookmark\./);
+    assert.match(english, /1 bookmark already/);
+    assert.match(english, /keep their own spelling/);
+    assert.doesNotMatch(english, /1 条/);
+    await confirm.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.open.tags), ['Guide']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.spare), undefined);
+    await page.locator('#search-input').fill('pair/');
+    await page.locator('#search-shared-tag').fill('guide');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /Added “guide”/.test(document.querySelector('#toast')?.textContent || ''));
+    const added = await page.evaluate(() => window.testData.metadata);
+    assert.deepEqual(added.open.tags, ['Guide']);
+    assert.deepEqual(added.spare.tags, ['guide']);
+    assert.deepEqual(added.full.tags, fullTags);
+    assert.equal(added.full.note, 'violet note about the full page');
+    assert.equal(added.full.summary, 'hand brief about the full page');
+    await page.locator('#search-input').fill('pair/');
+    await page.locator('#search-shared-tag').fill('   ');
+    await page.locator('#search-tag-listed').click();
+    await page.waitForFunction(() => /Type a tag first/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => { document.querySelector('#search-shared-tag').removeAttribute('maxlength'); document.querySelector('#search-shared-tag').value = 'x'.repeat(41); });
+    await page.locator('#search-tag-listed').click();
+    await page.waitForFunction(() => /over 40 characters/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => Object.values(window.testData.metadata).some(entry => Array.isArray(entry.tags) && entry.tags.some(tag => String(tag).length > 40))), false);
+    await page.locator('#search-input').fill('Full page');
+    await page.locator('#search-shared-tag').fill('pond');
+    await page.locator('#search-tag-listed').click();
+    await page.waitForFunction(() => /already has 8 tags/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.full.tags), fullTags);
+    await page.locator('#library-list .bookmark-row').filter({ hasText: 'Full page' }).getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => !window.testData.metadata.full);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => Object.values(window.testData.metadata || {}).some(entry => entry.note === 'violet note about the full page'));
+    const restored = await page.evaluate(() => Object.values(window.testData.metadata).find(entry => entry.note === 'violet note about the full page'));
+    assert.equal(restored.summary, 'hand brief about the full page');
+    assert.deepEqual(restored.tags, fullTags);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('violet note');
+    await page.waitForFunction(() => /Full page/.test(document.querySelector('#library-list')?.textContent || ''));
+    const listed = await page.locator('#library-list').innerText();
+    assert.match(listed, /Note: violet note about the full page/);
+    assert.match(listed, /Summary you edited: hand brief about the full page/);
+    assert.match(listed, /Tags you edited/);
+    assert.match(listed, /seveneight/);
+        assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

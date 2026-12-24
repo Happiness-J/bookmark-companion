@@ -679,8 +679,28 @@ function restoreConfirmReturn(target) {
   if (!opener && target.id) opener = document.getElementById(target.id);
   if (opener) dialog.returnFocus = opener;
 }
+function searchBatchDraft() {
+  const tag = $('#search-shared-tag');
+  const folder = $('#search-new-folder');
+  return {
+    tag: tag?.value || '',
+    tagFocused: Boolean(tag && tag === document.activeElement),
+    folder: folder?.value || '',
+    folderFocused: Boolean(folder && folder === document.activeElement),
+  };
+}
+function restoreSearchBatchDraft(draft) {
+  if (!draft) return;
+  const tag = $('#search-shared-tag');
+  const folder = $('#search-new-folder');
+  if (tag && !tag.value) tag.value = draft.tag || '';
+  if (folder && !folder.value) folder.value = draft.folder || '';
+  if (draft.tagFocused && tag) tag.focus();
+  else if (draft.folderFocused && folder) folder.focus();
+}
 async function translate() {
   const drafts = editorDrafts();
+  const searchDraft = searchBatchDraft();
   const selectionFocus = selectionFocusTarget();
   const confirmFocus = confirmFocusTarget();
   const confirmTarget = confirmReturnTarget();
@@ -785,6 +805,7 @@ async function translate() {
   const providerLine = currentProviderStatus();
   if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
   restoreEditorDrafts(drafts);
+  restoreSearchBatchDraft(searchDraft);
   restoreConfirmReturn(confirmTarget);
   restoreConfirmFocus(confirmFocus);
   if (selectionFocus) document.getElementById(selectionFocus)?.focus();
@@ -814,59 +835,8 @@ async function translate() {
   }
   document.querySelectorAll('.confirm-dialog').forEach(dialog => {
     if (rewriteHealthConfirm(dialog)) return;
-    if (rewriteHealthDeleteConfirm(dialog)) return;
     if (dialog.dataset.confirmLive) { rewriteLiveConfirm(dialog); return; }
-    dialog.querySelectorAll('[data-i18n]').forEach(node => {
-      if (!node.dataset.confirmArgs && node.tagName !== 'H2') node.textContent = t(node.dataset.i18n);
-      let args = null;
-      try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
-      if (node.dataset.i18n === 'batchMoveTitle' && args && Number.isInteger(args.count)) args = { count: countPhrase(args.count, 'bookmark') };
-      if (node.dataset.i18n === 'healthDeleteTitle' && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
-      if ((node.dataset.i18n === 'duplicateProtectedHere' || node.dataset.i18n === 'duplicateRemoveOthers') && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
-      const text = node.tagName === 'H2' ? t(node.dataset.i18n, args || undefined).trim() : t(node.dataset.i18n, args || undefined);
-      if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
-      else node.textContent = text;
-    });
-    rewriteDuplicateConfirm(dialog);
-    dialog.querySelectorAll('[data-confirm-body]').forEach(node => {
-      let args = null;
-      try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
-      if (node.dataset.confirmBody === 'duplicateBatchProtected' && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
-      if (node.dataset.confirmBody === 'searchDeleteBody' && args && Number.isInteger(args.removable)) {
-        const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
-        args = { ...args, removable: phrase(args.removable), protected: phrase(args.protected) };
-      }
-      if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.count)) {
-        const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
-        args = { ...args, count: phrase(args.count) };
-        const scope = Number.isInteger(args.selected) ? healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped }) : '';
-        node.dataset.confirmRest = scope;
-      }
-      if (node.dataset.confirmBody === 'batchUndoBody' && args) {
-        const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
-        args = { ...args, moved: phrase(args.moved), count: phrase(args.count), protected: phrase(args.protected) };
-      }
-      if (node.dataset.confirmBody === 'batchMoveBody' && args) {
-        const rawCount = Number.isInteger(args.count) ? args.count : Number(String(args.count).split(' ')[0]);
-        const rawLeft = Number.isInteger(args.left) ? args.left : Number(String(args.left).split(' ')[0]);
-        const rawBlocked = Number.isInteger(args.blocked) ? args.blocked : 0;
-        args = {
-          count: language === 'zh' ? rawCount : englishCount(rawCount, 'bookmark'),
-          shown: args.shown,
-          hidden: args.hidden,
-          max: args.max,
-          ...batchAcceptArgs({ left: rawLeft, blocked: rawBlocked }),
-        };
-      }
-      const lead = node.dataset.confirmBody ? t(node.dataset.confirmBody, args || undefined) : '';
-      let rest = node.dataset.confirmRest || '';
-      if (rest === 'protected-delete-scope') rest = protectedDeleteBlockCopy(protectedDeleteFacts(), false);
-      if (rest === 'protected-delete-blocked') rest = protectedDeleteBlockCopy();
-      if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
-        rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
-      }
-      node.textContent = [lead, rest].filter(Boolean).join('\n\n');
-    });
+    translateConfirmDialog(dialog);
     const clearBody = dialog.querySelector('[data-clear-counts]');
     if (clearBody) {
       let counts = null;
@@ -1328,6 +1298,65 @@ async function showUpdateNotice() {
   node.textContent = t('updatedKept');
   if (stored.upgradeNotice === 'update') chrome.storage.local.remove('upgradeNotice').catch(() => {});
 }
+function translateConfirmDialog(dialog) {
+  if (!dialog || dialog.dataset.confirmLive || dialog.id === 'health-confirm') return;
+  if (rewriteHealthDeleteConfirm(dialog)) return;
+  dialog.querySelectorAll('[data-i18n]').forEach(node => {
+    if (!node.dataset.confirmArgs && node.tagName !== 'H2') node.textContent = t(node.dataset.i18n);
+    let args = null;
+    try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
+    if (node.dataset.i18n === 'batchMoveTitle' && args && Number.isInteger(args.count)) args = { count: countPhrase(args.count, 'bookmark') };
+    if (node.dataset.i18n === 'healthDeleteTitle' && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
+    if ((node.dataset.i18n === 'duplicateProtectedHere' || node.dataset.i18n === 'duplicateRemoveOthers') && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
+    const text = node.tagName === 'H2' ? t(node.dataset.i18n, args || undefined).trim() : t(node.dataset.i18n, args || undefined);
+    if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
+    else node.textContent = text;
+  });
+  rewriteDuplicateConfirm(dialog);
+  dialog.querySelectorAll('[data-confirm-body]').forEach(node => {
+    let args = null;
+    try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
+    if (node.dataset.confirmBody === 'duplicateBatchProtected' && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
+    if (node.dataset.confirmBody === 'searchDeleteBody' && args && Number.isInteger(args.removable)) {
+      const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
+      args = { ...args, removable: phrase(args.removable), protected: phrase(args.protected) };
+    }
+    if (node.dataset.confirmBody === 'searchTagBody' && args && Number.isInteger(args.ready)) {
+      const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
+      args = { ...args, ready: phrase(args.ready), already: phrase(args.already), protected: phrase(args.protected) };
+    }
+    if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.count)) {
+      const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
+      args = { ...args, count: phrase(args.count) };
+      const scope = Number.isInteger(args.selected) ? healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped }) : '';
+      node.dataset.confirmRest = scope;
+    }
+    if (node.dataset.confirmBody === 'batchUndoBody' && args) {
+      const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
+      args = { ...args, moved: phrase(args.moved), count: phrase(args.count), protected: phrase(args.protected) };
+    }
+    if (node.dataset.confirmBody === 'batchMoveBody' && args) {
+      const rawCount = Number.isInteger(args.count) ? args.count : Number(String(args.count).split(' ')[0]);
+      const rawLeft = Number.isInteger(args.left) ? args.left : Number(String(args.left).split(' ')[0]);
+      const rawBlocked = Number.isInteger(args.blocked) ? args.blocked : 0;
+      args = {
+        count: language === 'zh' ? rawCount : englishCount(rawCount, 'bookmark'),
+        shown: args.shown,
+        hidden: args.hidden,
+        max: args.max,
+        ...batchAcceptArgs({ left: rawLeft, blocked: rawBlocked }),
+      };
+    }
+    const lead = node.dataset.confirmBody ? t(node.dataset.confirmBody, args || undefined) : '';
+    let rest = node.dataset.confirmRest || '';
+    if (rest === 'protected-delete-scope') rest = protectedDeleteBlockCopy(protectedDeleteFacts(), false);
+    if (rest === 'protected-delete-blocked') rest = protectedDeleteBlockCopy();
+    if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
+      rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
+    }
+    node.textContent = [lead, rest].filter(Boolean).join('\n\n');
+  });
+}
 async function refresh({ reportImport = false, keepTarget = false } = {}) {
   if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
   if ($('#action-confirm') || $('#health-confirm')) {
@@ -1339,7 +1368,10 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     ({ bookmarks: scopedBookmarks, folders: scopedFolders } = scopeFromLoadedTree($('#scope-select').value));
     await followStoredView();
     if (serial !== confirmRewriteSerial) return;
-    document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
+    document.querySelectorAll('.confirm-dialog').forEach(dialog => {
+      if (dialog.dataset.confirmLive) rewriteLiveConfirm(dialog);
+      else translateConfirmDialog(dialog);
+    });
     return;
   }
 
@@ -5216,8 +5248,8 @@ function dropRemovedLocal(bookmarkId) {
 async function tagSearchResults(shown, button, rawTag) {
   if (operationActive || !Array.isArray(shown) || !shown.length) return;
   const tag = String(rawTag || '').trim();
-  if (!tag) return toast(t('searchTagNeed'));
-  if (tag.length > 40) return toast(t('searchTagLong'));
+  if (!tag) return toast(t('searchTagNeed'), { key: 'searchTagNeed' });
+  if (tag.length > 40) return toast(t('searchTagLong'), { key: 'searchTagLong' });
   const protectedRows = shown.filter(bookmark => hasRule(bookmark, 'protect') || bookmark.managed);
   const openRows = shown.filter(bookmark => !bookmark.managed && !hasRule(bookmark, 'protect'));
   const protectedCount = language === 'zh' ? protectedRows.length : englishCount(protectedRows.length, 'bookmark');
@@ -5234,9 +5266,9 @@ async function tagSearchResults(shown, button, rawTag) {
     already: language === 'zh' ? already : englishCount(already, 'bookmark'),
     left: protectedCount,
   }));
-  if (ready.length > HEALTH_DELETE_LIMIT) return toast(t('searchTagTooMany', { count: ready.length, max: HEALTH_DELETE_LIMIT }));
+  if (ready.length > HEALTH_DELETE_LIMIT) return toast(t('searchTagTooMany', { count: ready.length, max: HEALTH_DELETE_LIMIT }), { key: 'searchTagTooMany', args: { count: ready.length, max: HEALTH_DELETE_LIMIT } });
   const preview = addSharedTag(ready.map(bookmark => metadata[bookmark.id]), tag);
-  if (!preview.ok) return toast(preview.reason === 'too-many' ? t('searchTagFull') : t('searchTagLong'));
+  if (!preview.ok) return toast(preview.reason === 'too-many' ? t('searchTagFull') : t('searchTagLong'), { key: preview.reason === 'too-many' ? 'searchTagFull' : 'searchTagLong' });
   const previewCount = Math.min(ready.length, 8);
   const body = t('searchTagBody', {
     tag,
