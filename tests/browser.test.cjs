@@ -22693,3 +22693,189 @@ test('organize folder menus stay closed until asked, and a changed destination s
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('search by meaning pauses, names a changed bookmark, and a failed search stays after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true, args: ['--no-sandbox'] });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://meaning.example/kept', parentId: 'shelf', index: 0 },
+        { id: 'aside', title: 'Aside page', url: 'https://meaning.example/aside', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://meaning.example/held', parentId: 'shelf', index: 2 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = { kept: { note: 'private note stays home' } };
+      window.testData.protectionRules = {};
+      window.__embedMode = 'hold';
+      window.__embedBodies = [];
+      const realFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        const target = String(url);
+        if (target.includes('/embeddings')) {
+          window.__embedBodies.push(String(options?.body || ''));
+          const mode = window.__embedMode;
+          if (mode === 'hold') {
+            await new Promise((resolveHold, rejectHold) => {
+              const timer = setTimeout(() => rejectHold(new Error('hold timed out')), 20000);
+              options?.signal?.addEventListener('abort', () => { clearTimeout(timer); rejectHold(new DOMException('The operation was aborted.', 'AbortError')); }, { once: true });
+              window.__releaseEmbed = () => { clearTimeout(timer); resolveHold(); };
+            });
+          }
+          if (mode === 'down') throw new TypeError('Failed to fetch');
+          if (mode === 'bad') return new Response('not-json', { status: 200, headers: { 'content-type': 'text/plain' } });
+          if (mode === 'http') return new Response(JSON.stringify({ error: 'nope' }), { status: 500, headers: { 'content-type': 'application/json' } });
+          const input = JSON.parse(options.body).input;
+          return new Response(JSON.stringify({ data: input.map((_, index) => ({ index, embedding: [1, 0.2] })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return realFetch(url, options);
+      };
+    });
+    const places = () => page.evaluate(() => window.testTree[0].children[0].children[0].children.map(item => ({ id: item.id, parentId: item.parentId, title: item.title })));
+    const before = await places();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#embedding-model').waitFor();
+    await page.locator('#ai-endpoint').fill('https://meaning.example/v1');
+    await page.locator('#embedding-model').fill('meaning-embed');
+    await page.locator('#ai-key').fill('fake-key-p283');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-semantic').click();
+    await page.locator('#build-index').waitFor();
+    const confirm = async expected => {
+      const dialog = page.locator('#action-confirm');
+      await dialog.waitFor();
+      if (expected) await page.waitForFunction(text => (document.querySelector('#action-confirm')?.innerText || '').includes(text), expected);
+      const handle = await page.evaluateHandle(() => document.querySelector('#action-confirm'));
+      await page.evaluate(node => node.querySelector('.button.primary').click(), handle);
+      await page.waitForFunction(node => !node.isConnected, handle);
+      await handle.dispose();
+    };
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('3 bookmarks'));
+    const englishConfirm = await page.locator('#action-confirm').innerText();
+    assert.match(englishConfirm, /3 bookmarks/);
+    assert.match(englishConfirm, /about 1 batch/);
+    assert.equal(englishConfirm.includes('private note'), false);
+    assert.equal(englishConfirm.includes('fake-key'), false);
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('3 条书签'));
+    const chineseConfirm = await page.locator('#action-confirm').innerText();
+    assert.match(chineseConfirm, /3 条书签/);
+    assert.match(chineseConfirm, /大约 1 批/);
+    assert.equal(chineseConfirm.includes('private note'), false);
+    await confirm();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('正在建立索引'));
+    await page.waitForFunction(() => window.__embedBodies.length === 1);
+    await page.locator('#pause-index').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('索引停在这里'));
+    const paused = await page.locator('#semantic-status').textContent();
+    assert.match(paused, /看过 0 \/ 3/);
+    assert.match(paused, /书签没有改动/);
+    assert.equal(await page.evaluate(() => window.__embedBodies.length), 1);
+    await page.evaluate(() => { window.testTree[0].children[0].children[0].children.find(item => item.id === 'aside').title = 'Aside renamed'; });
+    await page.evaluate(() => { window.__embedMode = 'ok'; });
+    await page.locator('#build-index').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('3 条书签'));
+    await confirm();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('重新扫描'));
+    const restart = await page.locator('#action-confirm').innerText();
+    assert.match(restart, /暂停后的书签内容已变化/);
+    assert.match(restart, /不会删除旧索引/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'EN' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm h2')?.textContent || '').includes('Scan this index again'));
+    assert.match(await page.locator('#action-confirm').innerText(), /does not delete old records/);
+    await confirm();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('Index finished'));
+    const built = await page.locator('#semantic-status').textContent();
+    assert.match(built, /Looked at 3 of 3/);
+    assert.match(built, /Newly saved 3/);
+    assert.match(built, /not a note you wrote/);
+    const sentBody = await page.evaluate(() => window.__embedBodies.join('\n'));
+    assert.equal(sentBody.includes('private note'), false);
+    assert.equal(sentBody.includes('fake-key'), false);
+    assert.match(sentBody, /Aside renamed/);
+    await page.locator('#semantic-query').fill('kept');
+    await page.locator('#semantic-search').click();
+    await confirm('Query will be sent');
+    await page.waitForFunction(() => document.querySelectorAll('#semantic-results .bookmark-row').length === 3);
+    const listed = await page.locator('#semantic-status').textContent();
+    assert.match(listed, /Showing 3/);
+    assert.match(listed, /3 of 3 indexable/);
+    assert.match(listed, /The search text was sent/);
+    assert.match(listed, /not a note you wrote/);
+    const order = await page.locator('#semantic-results .bookmark-row').allTextContents();
+    assert.equal(order.length, 3);
+    assert.match(order[0], /Similarity/);
+    assert.match(order[0], /A note is not in the vector/);
+    await page.evaluate(() => { window.__embedMode = 'http'; });
+    await page.locator('#semantic-search').click();
+    await confirm('Query will be sent');
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('returned an error'));
+    const failed = await page.locator('#semantic-status').textContent();
+    assert.match(failed, /Nothing is listed/);
+    assert.match(failed, /No bookmark was moved or deleted/);
+    assert.match(failed, /index is still there/);
+    assert.match(failed, /Index finished/);
+    assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('returned an error'));
+    const afterRefresh = await page.locator('#semantic-status').textContent();
+    assert.match(afterRefresh, /returned an error/);
+    assert.match(afterRefresh, /No bookmark was moved or deleted/);
+    assert.equal(afterRefresh.includes('Reopening this page'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('服务返回了错误'));
+    const zhFailed = await page.locator('#semantic-status').textContent();
+    assert.match(zhFailed, /没有列出结果/);
+    assert.match(zhFailed, /没有移动，也没有删除/);
+    assert.match(zhFailed, /索引建完/);
+    assert.equal(zhFailed.includes('重新打开这一页'), false);
+    await page.evaluate(() => { window.__embedMode = 'down'; });
+    await page.locator('#semantic-search').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.innerText || '').includes('搜索词将发送'));
+    await confirm();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('连不上这个服务'));
+    assert.match(await page.locator('#semantic-status').textContent(), /没有移动，也没有删除/);
+    await page.evaluate(() => { window.__embedMode = 'bad'; });
+    await page.locator('#semantic-search').click();
+    await confirm();
+    await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('返回的内容没法用'));
+    assert.match(await page.locator('#semantic-status').textContent(), /索引也还在/);
+    assert.deepEqual(await places(), [
+      { id: 'kept', parentId: 'shelf', title: 'Kept page' },
+      { id: 'aside', parentId: 'shelf', title: 'Aside renamed' },
+      { id: 'held', parentId: 'shelf', title: 'Held page' },
+    ]);
+    assert.deepEqual(before.map(item => item.id), ['kept', 'aside', 'held']);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`) || url.startsWith('https://meaning.example/')), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

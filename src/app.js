@@ -1553,7 +1553,10 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     try {
       const own = JSON.parse($('#semantic-status').dataset.detail);
       if (own?.kind === 'cleared') rewriteClearStatus();
-      else rememberSemanticStatus({ external: true }).catch(()=>{});
+      else if (['search', 'search-failure', 'index', 'index-deleted', 'engine-note'].includes(own?.kind)) {
+        const rewritten = semanticStatusFromDetail(own);
+        if (rewritten) $('#semantic-status').textContent = rewritten;
+      } else rememberSemanticStatus({ external: true }).catch(()=>{});
     } catch { rememberSemanticStatus({ external: true }).catch(()=>{}); }
   } else if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
   else rewritePeerWork();
@@ -6907,9 +6910,9 @@ function semanticStatusFromDetail(detail) {
   if (detail.kind === 'cleared') return clearedIndexLine(detail.accessStill === true);
   if (detail.kind === 'search-failure') {
     const [what, next] = providerFailureCopy(detail.code || 'http-error', language);
-    const kept = language === 'zh' ? '所以这次没有列出结果。书签没有改动，索引也还在。' : 'Nothing is listed. Bookmarks were not changed and the index is still there.';
+    const kept = language === 'zh' ? '所以这次没有列出结果。书签没有移动，也没有删除，索引也还在。' : 'Nothing is listed. No bookmark was moved or deleted, and the index is still there.';
     const reason = detail.stopped
-      ? (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有改动，索引也还在。' : 'This search stopped here, so nothing is listed. Bookmarks were not changed and the index is still there.')
+      ? (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有移动，也没有删除，索引也还在。' : 'This search stopped here, so nothing is listed. No bookmark was moved or deleted, and the index is still there.')
       : (language === 'zh' ? `${what}${kept}${next}` : `${what} ${kept} ${next}`);
     const progress = `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`;
     return `${reason} ${progress}`;
@@ -7101,10 +7104,10 @@ async function semanticAction(build) {
         : 'Indexing stopped here. Closing the page does not continue it. What is already saved can still be searched. Choose “Build or resume index” to go on. Bookmarks were not changed.'));
     } else if (!build && (badVectors || embedFailed || failed)) {
       const [what, next] = providerFailureCopy(badVectors ? 'invalid-results' : classifyProviderError(error), language);
-      const kept = language === 'zh' ? '所以这次没有列出结果。书签没有改动，索引也还在。' : 'Nothing is listed. Bookmarks were not changed and the index is still there.';
+      const kept = language === 'zh' ? '所以这次没有列出结果。书签没有移动，也没有删除，索引也还在。' : 'Nothing is listed. No bookmark was moved or deleted, and the index is still there.';
       const searchFailure = badVectors || embedFailed
         ? (language === 'zh' ? `${what}${kept}${next}` : `${what} ${kept} ${next}`)
-        : (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有改动，索引也还在。' : 'This search stopped here, so nothing is listed. Bookmarks were not changed and the index is still there.');
+        : (language === 'zh' ? '这次搜索停在这里，没有列出结果。书签没有移动，也没有删除，索引也还在。' : 'This search stopped here, so nothing is listed. No bookmark was moved or deleted, and the index is still there.');
       const savedProgress = await stoppedIndexLine(store, baseUrl, model);
       const savedIndex = store ? await getSemanticIndexState({ store, baseUrl, model }).catch(() => null) : null;
       showSemanticStatus(savedProgress ? `${searchFailure} ${savedProgress}` : searchFailure, savedIndex?.state ? {

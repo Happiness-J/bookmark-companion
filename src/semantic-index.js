@@ -16,7 +16,7 @@ const FAILURES = new Set(['PROTECTION_DENIED', 'EMBED_FAILED', 'INVALID_VECTORS'
 function error(code) { const e = new Error(code); e.code = code; return e; }
 
 const EMBED_FAILURE_COPY = {
-  EMBED_FAILED: ['索引请求失败，这一批没有写入。可以再点「建立或继续索引」。', 'The index request failed, so this batch was not saved. Choose “Build or resume index” to try again.'],
+  EMBED_FAILED: ['索引请求失败，这一批没有写入。书签没有移动，也没有删除。可以再点「建立或继续索引」。', 'The index request failed, so this batch was not saved. No bookmark was moved or deleted. Choose “Build or resume index” to try again.'],
   EMBED_TIMEOUT: ['等太久，没有回应。这一批没有写入。可以再点「建立或继续索引」。', 'It took too long to answer, so this batch was not saved. Choose “Build or resume index” to try again.'],
   EMBED_UNAUTHORIZED: ['服务拒绝了密钥。这一批没有写入。核对密钥后，再点「建立或继续索引」。', 'The service rejected the key, so this batch was not saved. Check the key, then choose “Build or resume index”.'],
   EMBED_FORBIDDEN: ['服务拒绝了这次访问。这一批没有写入。核对这个密钥有没有这项权限，再点「建立或继续索引」。', 'The service refused this request, so this batch was not saved. Check that this key is allowed to do this, then choose “Build or resume index”.'],

@@ -136,6 +136,7 @@ test('progress copy counts bookmarks walked, newly saved and already saved', () 
 
   assert.match(embed, /index request failed/);
   assert.match(embed, /this batch was not saved/i);
+  assert.match(embed, /No bookmark was moved or deleted/);
   const rejected = semanticProgressLine({ status: 'failed', cursor: 0, total: 2, indexed: 0, skipped: 0, failure: 'EMBED_UNAUTHORIZED' }, 'zh');
   assert.match(rejected, /拒绝了密钥/);
   assert.match(rejected, /核对密钥/);
