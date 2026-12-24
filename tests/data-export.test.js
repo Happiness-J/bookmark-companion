@@ -1,7 +1,7 @@
 // Run directly with Node's built-in test runner; no browser or network required.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportSectionCounts, extensionDataExportFilename, metadataWithoutNotes, sectionClearCounts, serializeExportPayload } from '../src/data-export.js';
+import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportDownloadSaved, exportSectionCounts, extensionDataExportFilename, metadataWithoutNotes, sectionClearCounts, serializeExportPayload } from '../src/data-export.js';
 
 const sampleData = {
   metadata: { b1: { summary: 'Example summary', tags: ['example'] } },
@@ -322,4 +322,16 @@ test('a separate clear counts notes, rules and profiles without mixing them', ()
   assert.equal(sectionClearCounts({}).notes, 0);
   assert.equal(sectionClearCounts({}).rules, 0);
   assert.equal(sectionClearCounts({}).profiles, 0);
+});
+
+test('a cancelled download is not saved when an older file has the same name', () => {
+  const name = 'bookmark-companion-data-2026-12-25-2104.json';
+  assert.equal(exportDownloadSaved([
+    { filename: `/tmp/${name}`, state: 'interrupted' },
+    { filename: `/tmp/${name}`, state: 'complete' },
+  ]), false);
+  assert.equal(exportDownloadSaved([
+    { filename: `/tmp/${name}`, state: 'complete' },
+  ]), true);
+  assert.equal(exportDownloadSaved([]), false);
 });

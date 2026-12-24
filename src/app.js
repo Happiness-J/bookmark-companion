@@ -10,7 +10,7 @@ import { fetchPageEvidence } from './page-analysis.js';
 import { deriveSummaryEvidence } from './summary-evidence.js';
 import { checkLink, suggestReview, markForRecheck, clearRecheckFlag, isMarkedForRecheck, emptyHealthCounts, tallyHealthCheck, healthCheckOutcome, describeHealthCheck, summarizeHealthResults, filterHealthResults, readableHealthCheck, healthFilterKey, healthProgressLine, healthResumeLine, healthRunPlan, markStoppedHealthItems, reattachHealthCheck, healthTallyLine, HEALTH_CHECK_CONCURRENCY, HEALTH_LIST_LIMIT, HEALTH_DELETE_LIMIT } from './link-health.js';
 import { readLiveEligibility } from './live-guard.js';
-import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportSectionCounts, extensionDataExportFilename, metadataWithoutNotes, sectionClearCounts, serializeExportPayload } from './data-export.js';
+import { buildExportPayload, clearDataCounts, clearExtensionData, CLEARED_STORAGE_STATE, EXPORT_KEYS, exportDownloadSaved, exportSectionCounts, extensionDataExportFilename, metadataWithoutNotes, sectionClearCounts, serializeExportPayload } from './data-export.js';
 import { bookmarkCsvFilename, bookmarkExportCounts, bookmarkExportFilename, buildBookmarkCsv, buildBookmarkHtml, classifyBookmarkImportText } from './bookmark-html.js';
 import { createSelectionState, fuzzySearchBookmarks, isSelectionKey, matchReasons, mergeRankedResults } from './fuzzy-search.js';
 import { addSharedTag, applyUserNote, applyUserSummary, applyUserTags, mergeAnalysisResult, noteText, reattachMetadata } from './bookmark-notes.js';
@@ -9440,9 +9440,7 @@ function downloadExport(filename, blob, message) {
   setTimeout(() => {
     chrome.downloads.search({ filenameRegex: escaped + '$', orderBy: ['-startTime'], limit: 5 }).then(items => {
       URL.revokeObjectURL(url);
-      const wanted = new RegExp(escaped + '$');
-      const match = (items || []).find(item => item && (item.state === 'complete' || item.state === 'in_progress') && wanted.test(String(item.filename || '').replaceAll('\\', '/')));
-      toast(match ? named : t('exportUnconfirmed', { file: filename }));
+      toast(exportDownloadSaved(items) ? named : t('exportUnconfirmed', { file: filename }));
     }).catch(() => {
       URL.revokeObjectURL(url);
       toast(t('exportUnconfirmed', { file: filename }));

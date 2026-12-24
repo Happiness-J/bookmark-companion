@@ -173,6 +173,14 @@ export function serializeExportPayload(payload) {
   return JSON.stringify(payload, null, 2);
 }
 
+// downloads.search returns the newest match first. An older file from the same
+// minute still ends with this name, so only the newest row can say this export
+// was saved. A cancelled or failed row does not.
+export function exportDownloadSaved(items) {
+  const [latest] = Array.isArray(items) ? items : [];
+  return Boolean(latest && (latest.state === 'complete' || latest.state === 'in_progress'));
+}
+
 // Local clock, same fields as the bookmark HTML filename, so two exports in
 // the same minute do not share a name and the toast can name this file.
 export function extensionDataExportFilename(date = new Date()) {

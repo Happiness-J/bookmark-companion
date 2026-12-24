@@ -22160,6 +22160,27 @@ test('import and export name a chosen file, an unreadable file, a large file, an
     const offFile = readFileSync(await dataWhileOff.path(), 'utf8');
     assert.equal(offFile.includes('secret-key-value'), false);
     assert.equal(offFile.includes('violet note'), true);
+    const savedName = dataWhileOff.suggestedFilename();
+    const queueSameName = name => page.evaluate(filename => {
+      window.testDownloads = [
+        { filename: `/tmp/${filename}`, state: 'interrupted', startTime: '2026-12-25T21:05:00.000Z' },
+        { filename: `/tmp/${filename}`, state: 'complete', startTime: '2026-12-25T21:04:00.000Z' },
+      ];
+    }, name);
+    await queueSameName(savedName);
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => /download list does not show/.test(document.querySelector('#toast')?.textContent || ''));
+    const shadowed = await page.locator('#toast').innerText();
+    assert.match(shadowed, new RegExp(savedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(shadowed, /This JSON file has/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await queueSameName(savedName);
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('如果下载列表里没有这个名字'));
+    assert.match(await page.locator('#toast').innerText(), new RegExp(savedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.evaluate(() => { window.permissionDecision = true; });
     await page.locator('#grant-bookmarks').click();
     await page.locator('#onboarding').waitFor({ state: 'hidden' });
