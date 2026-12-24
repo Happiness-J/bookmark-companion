@@ -826,6 +826,14 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.equal(strings.zh.healthCountLine, '已列出 {shown} / 这个筛选 {total} 条');
   assert.match(strings.en.healthScopeLine, /Saved checks/);
   assert.match(strings.zh.healthScopeLine, /这个筛选/);
+  assert.equal(strings.en.healthFilterReview, 'Check again yourself');
+  assert.equal(strings.zh.healthFilterReview, '待复查');
+  assert.match(strings.en.healthBreakdown, /Check again yourself \{review\}/);
+  assert.match(strings.zh.healthBreakdown, /待复查 \{review\}/);
+  assert.match(strings.en.healthNext, /Next:/);
+  assert.match(strings.zh.healthNext, /下一步/);
+  assert.match(app, /health-breakdown/);
+  assert.match(app, /health-next/);
   assert.match(strings.en.healthDeleteTooMany, /At most \{max\}/);
   assert.match(strings.zh.healthDeleteCap, /一次最多/);
   assert.equal(strings.en.inboxListed, '{count} to review · {listed} listed');

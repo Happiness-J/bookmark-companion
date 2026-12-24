@@ -3402,7 +3402,7 @@ test('a large link check shows finished progress, keeps each result, and explain
     assert.equal(await page.getByRole('button', { name: 'Remove bookmark' }).count(), 0);
     await page.getByRole('button', { name: 'Did not open', exact: true }).click();
     assert.equal(await page.getByRole('button', { name: 'Remove bookmark' }).count(), failedCount);
-    await page.getByRole('button', { name: 'Needs a look' }).click();
+    await page.getByRole('button', { name: 'Check again yourself' }).click();
     assert.equal(await page.getByRole('button', { name: 'Remove bookmark' }).count(), 0);
     assert.equal((await page.locator('#health-list').innerText()).includes('not a public web page'), false);
     await page.getByRole('button', { name: 'Not checked this time' }).click();
@@ -23102,6 +23102,201 @@ test('a second toolbar or address-bar open focuses the existing app page', { ski
     assert.deepEqual(opened.windowUpdates, [{windowId:7, properties:{focused:true}}]);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('duplicate keep, five link states, and health counts stay named in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const added = 1710000000000;
+    const shelf = [];
+    for (let i = 0; i < 21; i += 1) {
+      const url = `https://lane.example/row-${i}`;
+      shelf.push({ id: `keep-${i}`, title: `Keep ${i}`, url, parentId: 'shelf', index: i, dateAdded: added + i });
+      shelf.push({ id: `drop-${i}`, title: `Drop ${i}`, url, parentId: 'shelf', index: 21 + i, dateAdded: added - i - 1 });
+    }
+    shelf.push(
+      { id: 'open-page', title: 'Open page', url: 'https://lane.example/open', parentId: 'shelf', index: 50, dateAdded: added + 90 },
+      { id: 'gone-page', title: 'Gone page', url: 'https://lane.example/gone', parentId: 'shelf', index: 51, dateAdded: added + 80 },
+      { id: 'login-page', title: 'Login page', url: 'https://lane.example/login', parentId: 'shelf', index: 52, dateAdded: added + 70 },
+      { id: 'blocked-page', title: 'Blocked page', url: 'https://lane.example/blocked', parentId: 'shelf', index: 53, dateAdded: added + 60 },
+      { id: 'hop-page', title: 'Hop page', url: 'https://lane.example/hop', parentId: 'shelf', index: 54, dateAdded: added + 50 },
+      { id: 'slow-page', title: 'Slow page', url: 'https://lane.example/slow', parentId: 'shelf', index: 55, dateAdded: added + 40 },
+    );
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'shared-old', title: 'Shared older', url: 'https://lane.example/row-0#older', parentId: 'drawer', index: 0, dateAdded: added - 90 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [
+        { id: 'locked-copy', title: 'Locked copy', url: 'https://lane.example/held', parentId: 'locked', index: 0, dateAdded: added - 30 },
+        { id: 'open-copy', title: 'Open copy', url: 'https://lane.example/held#copy', parentId: 'locked', index: 1, dateAdded: added - 20 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = { 'gone-page': { note: 'reed note', tags: ['birch'] } };
+      window.testData.protectionRules = { locked: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href, redirect: options && options.redirect });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.includes('/slow')) return new Promise(() => {});
+        if (href.includes('/gone')) return new Response('', { status: 404 });
+        if (href.includes('/login')) return new Response('', { status: 401 });
+        if (href.includes('/blocked')) return new Response('', { status: 403 });
+        if (href.includes('/hop')) return new Response('', { status: 302, headers: { location: 'https://lane.example/landed' } });
+        return new Response('', { status: 200 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('#duplicates-list .duplicate-group').first().waitFor();
+    const boxes = page.locator('#duplicates-list .duplicate-group input[type="checkbox"]');
+    const boxCount = await boxes.count();
+    assert.equal(boxCount >= 21, true);
+    for (let i = 0; i < 21; i += 1) {
+      if (await boxes.nth(i).isDisabled()) continue;
+      await boxes.nth(i).check();
+    }
+    await page.getByRole('button', { name: /Confirm and process 2[01] selected/ }).click();
+    await page.waitForFunction(() => /At most 20 groups at once/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.title === 'Drop 0')), true);
+    for (let i = 0; i < boxCount; i += 1) {
+      if (await boxes.nth(i).isChecked()) await boxes.nth(i).uncheck();
+    }
+    const keptTitle = async () => page.evaluate(() => {
+      const card = [...document.querySelectorAll('#duplicates-list .duplicate-group')].find(node => node.textContent.includes('Keep 0'));
+      const picked = card && card.querySelector('input[type="radio"]:checked');
+      const row = picked && picked.closest('.bookmark-row');
+      return row ? row.querySelector('.bookmark-title')?.textContent || '' : '';
+    });
+    await page.getByRole('button', { name: 'Keep the newest on this page' }).click();
+    await page.waitForFunction(() => /newest/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await keptTitle(), 'Keep 0');
+    await page.getByRole('button', { name: 'Keep the oldest on this page' }).click();
+    await page.waitForFunction(() => /oldest/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await keptTitle(), 'Shared older');
+    const lockedCard = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Locked copy' });
+    assert.equal(await lockedCard.locator('input[type="checkbox"]').isDisabled(), true);
+    assert.match(await lockedCard.innerText(), /Cannot be moved or removed|cannot be removed/);
+
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#check-links').click();
+    const health = page.locator('#health-confirm');
+    await health.waitFor();
+    await health.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => /still waiting/.test(document.querySelector('#check-progress')?.textContent || '') && /Looked at [1-9]/.test(document.querySelector('#check-progress')?.textContent || ''));
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => /正在检查/.test(document.querySelector('#check-progress')?.textContent || ''));
+    assert.match(await page.locator('#check-progress').innerText(), /这次范围一共/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /这句是「Bookmarks bar \/ Shelf」的检查/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const away = await page.locator('#check-progress').innerText();
+    assert.match(away, /那次范围一共/);
+    assert.match(away, /正在等回应/);
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => /检查已停下/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 15000 });
+    const stopped = await page.locator('#check-progress').innerText();
+    assert.match(stopped, /这次没查到/);
+    assert.match(stopped, /不会接着这次没查完的请求/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: '全部结果' }).click();
+    const listed = await page.locator('#health-list').innerText();
+    assert.match(listed, /可达/);
+    assert.match(listed, /打不开/);
+    assert.match(listed, /待复查/);
+    assert.match(listed, /发生了跳转/);
+    assert.match(listed, /这次没查到/);
+    assert.match(listed, /下一步/);
+    const tally = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
+    assert.equal(tally[0] >= 1, true);
+    assert.equal(tally[1] >= 1, true);
+    assert.equal(tally[2] >= 2, true);
+    assert.equal(tally[3] >= 1, true);
+    assert.equal(tally[5] >= 1, true);
+    const breakdown = await page.locator('#health-breakdown').innerText();
+    assert.match(breakdown, new RegExp(`可达 ${tally[0]}`));
+    assert.match(breakdown, new RegExp(`打不开 ${tally[1]}`));
+    assert.match(breakdown, new RegExp(`待复查 ${tally[2]}`));
+    assert.match(breakdown, new RegExp(`发生了跳转 ${tally[3]}`));
+    assert.match(breakdown, new RegExp(`这次没查到 ${tally[5]}`));
+    await page.getByRole('button', { name: '待复查', exact: true }).click();
+    const review = await page.locator('#health-list').innerText();
+    assert.match(review, /Login page/);
+    assert.match(review, /Blocked page/);
+    assert.match(review, /要登录|拦住/);
+    assert.doesNotMatch(review, /Needs a look/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: 'Check again yourself' }).click();
+    const reviewEn = await page.locator('#health-list').innerText();
+    assert.match(reviewEn, /Login page/);
+    assert.match(reviewEn, /sign in/);
+    assert.match(reviewEn, /blocked this check/);
+    assert.match(await page.locator('#health-breakdown').innerText(), /Check again yourself/);
+    assert.match(await page.locator('#health-next').innerText(), /Next:/);
+    assert.doesNotMatch(reviewEn, /Needs a look/);
+    await page.getByRole('button', { name: 'Did not open' }).click();
+    const goneRow = page.locator('#health-list .bookmark-row').filter({ hasText: 'Gone page' });
+    await goneRow.waitFor();
+    assert.match(await goneRow.innerText(), /reed note|birch/);
+    await goneRow.getByRole('button', { name: 'Mark for recheck' }).click();
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('Marked for recheck'));
+    await goneRow.getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed/.test((document.querySelector('#toast')?.textContent || '') + (document.querySelector('#check-progress')?.textContent || '')));
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list .bookmark-row').filter({ hasText: 'Gone page' }).getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => /note|tag|link/i.test(document.querySelector('#toast')?.textContent || ''));
+    const back = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const item = shelf.children.find(child => child.title === 'Gone page');
+      const meta = item && window.testData.metadata[item.id];
+      const check = item && window.testData.checks[item.id];
+      return { note: meta && meta.note, tags: meta && meta.tags, status: check && check.status, flagged: Boolean(check && check.reviewFlaggedAt) };
+    });
+    assert.equal(back.note, 'reed note');
+    assert.deepEqual(back.tags, ['birch']);
+    assert.equal(back.status, 'not-found');
+    assert.equal(back.flagged, true);
+    assert.equal(requests.some(url => url.includes('/landed')), false);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
