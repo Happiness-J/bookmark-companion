@@ -21679,3 +21679,238 @@ test('simulated storage keeps readable rows, names what was omitted, and a faile
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('duplicate keep choices, a slow check, and inbox counts stay named after a scope change', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const added = 1700000000000;
+    const shelf = [];
+    for (let i = 0; i < 20; i += 1) {
+      const url = `https://cap.example/row-${i}`;
+      shelf.push({ id: `keep-${i}`, title: `Keep ${i}`, url, parentId: 'shelf', index: i, dateAdded: added + i });
+      shelf.push({ id: `drop-${i}`, title: `Drop ${i}`, url, parentId: 'shelf', index: 20 + i, dateAdded: added - i - 1 });
+    }
+    shelf.push(
+      { id: 'shared-new', title: 'Shared newer', url: 'https://pair.example/shared', parentId: 'shelf', index: 40, dateAdded: added + 80 },
+      { id: 'slow-page', title: 'Slow page', url: 'https://status.example/slow', parentId: 'shelf', index: 41, dateAdded: added + 70 },
+      { id: 'open-page', title: 'Open page', url: 'https://status.example/open', parentId: 'shelf', index: 42, dateAdded: added + 60 },
+      { id: 'gone-page', title: 'Gone page', url: 'https://status.example/gone', parentId: 'shelf', index: 43, dateAdded: added + 50 },
+      { id: 'login-page', title: 'Login page', url: 'https://status.example/login', parentId: 'shelf', index: 44, dateAdded: added + 40 },
+      { id: 'hop-page', title: 'Hop page', url: 'https://status.example/hop', parentId: 'shelf', index: 45, dateAdded: added + 30 },
+      { id: 'accept-page', title: 'Accept page', url: 'https://inbox.example/accept', parentId: 'shelf', index: 46, dateAdded: added + 20 },
+      { id: 'skip-page', title: 'Skip page', url: 'https://inbox.example/skip', parentId: 'shelf', index: 47, dateAdded: added + 10 },
+    );
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'shared-old', title: 'Shared older', url: 'https://pair.example/shared#older', parentId: 'drawer', index: 0, dateAdded: added - 80 },
+        { id: 'drawer-only', title: 'Drawer only', url: 'https://pair.example/drawer', parentId: 'drawer', index: 1, dateAdded: added - 70 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [
+        { id: 'locked-copy', title: 'Locked copy', url: 'https://pair.example/locked', parentId: 'locked', index: 0, dateAdded: added - 20 },
+        { id: 'open-copy', title: 'Open copy', url: 'https://pair.example/locked#copy', parentId: 'locked', index: 1, dateAdded: added - 10 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = {
+        'gone-page': { note: 'pond note', tags: ['maple'] },
+        'accept-page': { note: 'carry note', tags: ['guide'], suggestedFolderId: 'drawer' },
+        'skip-page': { note: 'leave note', tags: ['oak'], suggestedFolderId: 'drawer' },
+      };
+      window.testData.protectionRules = { locked: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href, redirect: options && options.redirect });
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.includes('/slow')) return new Promise(() => {});
+        if (href.includes('/gone')) return new Response('', { status: 404 });
+        if (href.includes('/login')) return new Response('', { status: 401 });
+        if (href.includes('/hop')) return new Response('', { status: 302, headers: { location: 'https://status.example/landed' } });
+        return new Response('', { status: 200 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('#duplicates-list .duplicate-group').first().waitFor();
+    const boxes = page.locator('#duplicates-list .duplicate-group input[type="checkbox"]');
+    const boxCount = await boxes.count();
+    assert.equal(boxCount >= 21, true);
+    for (let i = 0; i < 21; i += 1) {
+      if (await boxes.nth(i).isDisabled()) continue;
+      await boxes.nth(i).check();
+    }
+    await page.getByRole('button', { name: /Confirm and process 2[01] selected/ }).click();
+    await page.waitForFunction(() => /At most 20 groups at once/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Select fewer groups first/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.title === 'Drop 0')), true);
+
+    for (let i = 0; i < boxCount; i += 1) {
+      if (await boxes.nth(i).isChecked()) await boxes.nth(i).uncheck();
+    }
+    const keptTitle = async () => page.evaluate(() => {
+      const card = [...document.querySelectorAll('#duplicates-list .duplicate-group')].find(node => node.textContent.includes('Shared newer'));
+      const picked = card && card.querySelector('input[type="radio"]:checked');
+      const row = picked && picked.closest('.bookmark-row');
+      return row ? row.querySelector('.bookmark-title')?.textContent || '' : '';
+    });
+    await page.getByRole('button', { name: 'Keep the newest on this page' }).click();
+    await page.waitForFunction(() => /newest/.test(document.querySelector('#toast')?.textContent || ''));
+    const shared = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Shared newer' });
+    assert.equal(await keptTitle(), 'Shared newer');
+    await page.getByRole('button', { name: 'Keep the oldest on this page' }).click();
+    await page.waitForFunction(() => /oldest/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await keptTitle(), 'Shared older');
+    await page.evaluate(() => {
+      const card = [...document.querySelectorAll('#duplicates-list .duplicate-group')].find(node => node.textContent.includes('Shared newer'));
+      const row = [...card.querySelectorAll('.bookmark-row')].find(node => node.querySelector('.bookmark-title')?.textContent === 'Shared newer');
+      row.querySelector('input[type="radio"]').click();
+    });
+    await shared.locator('input[type="checkbox"]').check();
+    await page.getByRole('button', { name: 'Confirm and process 1 selected' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    assert.match(await confirm.innerText(), /Shared newer/);
+    assert.match(await confirm.innerText(), /Shared older/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const confirmZh = await confirm.innerText();
+    assert.match(confirmZh, /留下/);
+    assert.match(confirmZh, /删掉/);
+    assert.match(confirmZh, /Shared newer/);
+    await confirm.getByRole('button', { name: '暂时不用' }).click();
+    await confirm.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const shelf = bar.children.find(item => item.id === 'shelf');
+      const drawer = bar.children.find(item => item.id === 'drawer');
+      return shelf.children.some(item => item.title === 'Shared newer') && drawer.children.some(item => item.title === 'Shared older');
+    }), true);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const lockedCard = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Locked copy' });
+    assert.equal(await lockedCard.locator('input[type="checkbox"]').isDisabled(), true);
+    assert.equal(await lockedCard.locator('button').last().isDisabled(), true);
+    assert.match(await lockedCard.innerText(), /cannot be removed|Only bookmarks/);
+
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#check-links').click();
+    const health = page.locator('#health-confirm');
+    await health.waitFor();
+    assert.match(await health.innerText(), /Shelf/);
+    await health.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => /Looked at [1-9]/.test(document.querySelector('#check-progress')?.textContent || '') && /still waiting/.test(document.querySelector('#check-progress')?.textContent || ''));
+    assert.match(await page.locator('#check-progress').innerText(), /This scope has \d+ bookmarks/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /This line is for/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const moved = await page.locator('#check-progress').innerText();
+    assert.match(moved, /This line is for “Bookmarks bar \/ Shelf”/);
+    assert.match(moved, /That scope has \d+ bookmarks/);
+    assert.match(moved, /still waiting/);
+    assert.doesNotMatch(moved, /This scope has/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => /这句是/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const movedZh = await page.locator('#check-progress').innerText();
+    assert.match(movedZh, /这句是「Bookmarks bar \/ Shelf」的检查/);
+    assert.match(movedZh, /那次范围一共 \d+ 条/);
+    assert.match(movedZh, /正在等回应/);
+    const seenWhileAway = await page.locator('#check-progress').innerText();
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => /检查已停下/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 15000 });
+    const stopped = await page.locator('#check-progress').innerText();
+    assert.match(seenWhileAway, /这句是「Bookmarks bar \/ Shelf」的检查/);
+    assert.match(stopped, /这次没查到/);
+    assert.match(stopped, /这次检查没有删除书签/);
+    assert.match(stopped, /不会接着这次没查完的请求/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => /检查已停下/.test(document.querySelector('#check-progress')?.textContent || ''));
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: 'Did not open' }).click();
+    await page.locator('#health-list .bookmark-row').filter({ hasText: 'Gone page' }).waitFor();
+    const goneRow = page.locator('#health-list .bookmark-row').filter({ hasText: 'Gone page' });
+    assert.match(await goneRow.innerText(), /pond note|maple/);
+    await goneRow.getByRole('button', { name: 'Mark for recheck' }).click();
+    await page.waitForFunction(() => (document.querySelector('#health-list')?.innerText || '').includes('Marked for recheck'));
+    await goneRow.getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /removed|Removed/.test((document.querySelector('#toast')?.textContent || '') + (document.querySelector('#check-progress')?.textContent || '')));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Gone page')), false);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list .bookmark-row').filter({ hasText: 'Gone page' }).getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => /note|tag|link|address/i.test(document.querySelector('#toast')?.textContent || ''));
+    const back = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const item = shelf.children.find(child => child.title === 'Gone page');
+      const meta = item && window.testData.metadata[item.id];
+      const check = item && window.testData.checks[item.id];
+      return { note: meta && meta.note, tags: meta && meta.tags, status: check && check.status, flagged: check && check.reviewFlaggedAt };
+    });
+    assert.equal(back.note, 'pond note');
+    assert.deepEqual(back.tags, ['maple']);
+    assert.equal(back.status, 'not-found');
+    assert.equal(Number.isFinite(back.flagged), true);
+
+    await page.locator('[data-view="inbox"]').click();
+    const accept = page.locator('#inbox-list .bookmark-row').filter({ hasText: 'Accept page' });
+    await accept.getByRole('button', { name: 'Move here' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Accepted 1/.test(document.querySelector('#inbox-count')?.textContent || ''));
+    assert.match(await page.locator('#inbox-count').innerText(), /note|tag/i);
+    const skip = page.locator('#inbox-list .bookmark-row').filter({ hasText: 'Skip page' });
+    await skip.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => /Ignored 1/.test(document.querySelector('#inbox-count')?.textContent || ''));
+    assert.equal(await skip.getByRole('button', { name: 'Move here' }).count(), 0);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => /待处理/.test(document.querySelector('#inbox-count')?.textContent || ''));
+    const marks = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const read = title => {
+        const item = shelf.children.find(child => child.title === title);
+        const check = item && window.testData.checks[item.id];
+        return check ? { status: check.status || check.kind || '', http: check.httpStatus || 0 } : null;
+      };
+      return { open: read('Open page'), login: read('Login page'), hop: read('Hop page'), slow: read('Slow page') };
+    });
+    assert.equal(marks.open && marks.open.status === 'online', true);
+    assert.equal(marks.login && marks.login.status === 'auth', true);
+    assert.equal(marks.hop && marks.hop.status === 'redirect', true);
+    assert.equal(!marks.slow || marks.slow.status === 'not-checked' || marks.slow.status === 'unreachable', true);
+    assert.equal(requests.some(url => url.includes('landed')), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

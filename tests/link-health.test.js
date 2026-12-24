@@ -473,7 +473,12 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.match(healthProgressLine({ language: 'en', looked: 1, skipped: 0, failed: 0, notChecked: 2, stopped: true }), /starts this scope over/);
   const elsewhere = healthProgressLine({ language: 'en', handled: 4, planned: 5, looked: 4, skipped: 0, failed: 0, inFlight: 1, scopeTotal: 5, scopeName: 'Shelf' });
   assert.match(elsewhere, /This line is for “Shelf”/);
-  assert.match(elsewhere, /This scope has 5 bookmarks/);
+  assert.match(elsewhere, /That scope has 5 bookmarks/);
+  assert.doesNotMatch(elsewhere, /This scope has/);
+  const elsewhereZh = healthProgressLine({ language: 'zh', handled: 4, planned: 5, looked: 4, skipped: 0, failed: 0, inFlight: 1, scopeTotal: 5, scopeName: 'Shelf' });
+  assert.match(elsewhereZh, /这句是「Shelf」的检查/);
+  assert.match(elsewhereZh, /那次范围一共 5 条/);
+  assert.doesNotMatch(elsewhereZh, /这次范围一共/);
   assert.match(healthProgressLine({ language: 'zh', handled: 4, planned: 5, looked: 4, skipped: 0, failed: 0, scopeName: 'Shelf', stopped: true }), /这句是「Shelf」的检查/);
   assert.doesNotMatch(healthProgressLine({ language: 'en', handled: 1, planned: 1, looked: 1, stopped: false }), /This line is for/);
   assert.match(healthTallyLine({ total: 1200 }, 40, 'zh'), /一共 1200 条/);

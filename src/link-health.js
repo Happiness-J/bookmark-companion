@@ -374,9 +374,9 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     ? (open ? `还有 ${open} 条正在等回应。` : '没有正在等回应的。')
     : (open ? `${open} ${open === 1 ? 'is' : 'are'} still waiting for an answer. ` : 'No bookmark is waiting for an answer. ');
   const scope = Math.max(0, Number(scopeTotal) || 0);
-  const scopeLine = scope
-    ? (zh ? `这次范围一共 ${scope} 条。` : `This scope has ${englishHealthCount(scope, 'bookmark')}. `)
-    : '';
+  const scopeLine = !scope ? '' : named
+    ? (zh ? `那次范围一共 ${scope} 条。` : `That scope has ${englishHealthCount(scope, 'bookmark')}. `)
+    : (zh ? `这次范围一共 ${scope} 条。` : `This scope has ${englishHealthCount(scope, 'bookmark')}. `);
   return zh
     ? `${namedLine}${scopeLine}正在检查 ${handled} / ${planned}。${counts}。${waiting}`
     : `${namedLine}${scopeLine}Checking ${handled} / ${planned}. ${counts}. ${waiting}`.trim();

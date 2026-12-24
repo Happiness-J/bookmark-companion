@@ -7854,7 +7854,7 @@ async function checkLinks() {
     handled: counts.looked + counts.skipped + counts.failed, planned: items.length,
     looked: counts.looked, skipped: counts.skipped, failed: counts.failed, broken,
     inFlight, notChecked, beyondLimit: plan.beyondLimit, scopeTotal: scopedBookmarks.length,
-    scopeId: $('#scope-select')?.value || 'all', scopeName: libraryScopeName(),
+    scopeId: $('#scope-select')?.value || 'all', scopeName: libraryScopePath(),
     stopped: stopped === undefined ? null : stopped
   });
   const progressLine = (stopped) => {
