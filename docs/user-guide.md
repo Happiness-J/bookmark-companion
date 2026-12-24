@@ -98,7 +98,10 @@
 
 ## 快捷键
 
-按 `Alt+Shift+B` 打开插件页面。
+按 `Alt+Shift+U` 打开插件页面。macOS 上的建议键是 `Control+Shift+U`。
+
+Chrome 自己用 `Alt+Shift+B` 聚焦书签栏，所以扩展不能把这组键登记成快捷键。建议键只在安装或更新、且这组键空闲、用户没有改过它时自动生效。打开 `chrome://extensions/shortcuts`，找到 Bookmark Companion 的 Open Bookmark Companion。这一行应是 `Alt+Shift+U`。空着时手动选它；若提示已被占用，换一组空闲键。已经装过旧版的档案会保留原来的空项或旧键，不会因这次更新自动改掉。
+
 
 ## 整理建议
 

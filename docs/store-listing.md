@@ -23,13 +23,13 @@ Understand and safely organize your Chrome bookmarks, and rediscover them while 
 
 英文：
 
-Bookmark Companion helps you find and tidy bookmarks already in Chrome. Search stays on this device and matches titles, addresses, folders, notes, summaries and tags. Type bm and a space in the address bar to search bookmarks. Alt+Shift+B opens the extension.
+Bookmark Companion helps you find and tidy bookmarks already in Chrome. Search stays on this device and matches titles, addresses, folders, notes, summaries and tags. Type bm and a space in the address bar to search bookmarks. Alt+Shift+U opens the extension. On macOS the suggested shortcut is Control+Shift+U.
 
 Suggestions say where a bookmark might fit. Nothing moves, and nothing is deleted, until you confirm that one action. Duplicate groups ask you to keep one first. Link check runs only after you start it and never deletes a bookmark. Optional AI and search-by-meaning stay off until you fill in your own address and confirm. The key stays in the open page and is not saved.
 
 中文：
 
-Bookmark Companion 用来查找和整理已经在 Chrome 里的书签。搜索留在这台电脑上，按标题、网址、目录、笔记、摘要和标签匹配。地址栏输入 bm 再加一个空格，可以直接搜书签。Alt+Shift+B 打开插件。
+Bookmark Companion 用来查找和整理已经在 Chrome 里的书签。搜索留在这台电脑上，按标题、网址、目录、笔记、摘要和标签匹配。地址栏输入 bm 再加一个空格，可以直接搜书签。Alt+Shift+U 打开插件。macOS 上的建议键是 Control+Shift+U。
 
 整理建议会写明可能放进哪个目录。不经你确认，不会移动，也不会删除。重复项要先选留下的一条。链接检查只有你动手才开始，也不会删除书签。AI 和按意思找默认关闭，要先填你自己的地址并确认。密钥只留在当前打开的页面，不会保存。
 

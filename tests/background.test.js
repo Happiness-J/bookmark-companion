@@ -301,3 +301,14 @@ test('a fresh install opens the options page and does not mark an update', async
   assert.equal(created.at(-1).url, 'index.html');
   assert.equal(storedUpdates.length, before);
 });
+
+test('the action shortcut avoids the browser bookmark accelerator', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const command = manifest.commands._execute_action;
+  assert.equal(manifest.action.default_popup, undefined);
+  assert.equal(command.description, 'Open Bookmark Companion');
+  assert.equal(command.suggested_key.default, 'Alt+Shift+U');
+  assert.equal(command.suggested_key.mac, 'MacCtrl+Shift+U');
+  assert.equal(JSON.stringify(manifest).includes('Alt+Shift+B'), false);
+});

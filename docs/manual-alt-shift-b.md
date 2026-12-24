@@ -1,31 +1,30 @@
-# Alt+Shift+B 物理按键清单
+# 打开插件的快捷键清单
 
-对应版本 0.2.17。这是用户手动步，只备清单，不在这里试按键。
+对应版本 0.2.17。建议键从 `Alt+Shift+B` 改为 `Alt+Shift+U`。macOS 上是 `Control+Shift+U`。
 
-声明在 `manifest.json` 的 `commands._execute_action`。建议键是 `Alt+Shift+B`，说明是 Open Bookmark Companion。工具栏按钮的标题也是 Bookmark Companion。用户手册写：按这个组合打开插件页面。
+Chrome 在 Linux、Windows 和 ChromeOS 上用 `Alt+Shift+B` 聚焦书签栏。这组键不会登记给扩展。`chrome.commands.getAll()` 因此返回空快捷键，按下也没有插件页面。
 
-Chrome 把建议键交给用户确认。另一只扩展占着同一组键时，这项可能是空的。清单只核对这项有没有落到当前档案，不改别的快捷键。
+`_execute_action` 仍由工具栏按钮的 `action.onClicked` 处理，没有 `default_popup`。它打开 `index.html`。Chrome 不给 `_execute_action` 派发 `commands.onCommand`。
+
+建议键只在安装或更新时、这组键空着、且用户没有改过这项时自动登记。已经装过的档案会留着原来的空项或旧键。代码不能替用户改掉。
 
 ## 准备
 
-1. 用一只只装了这份未打包扩展的浏览器档案。不要用日常档案。
-2. 打开 `chrome://extensions/shortcuts`。
-3. 找到 Bookmark Companion 里「Open Bookmark Companion」那一行。
+1. 打开 `chrome://extensions`，确认 Bookmark Companion 已启用，版本是 0.2.17，来源仍指向这次更新的文件夹。
+2. 点扩展卡片上的刷新，再打开 `chrome://extensions/shortcuts`。
+3. 找到 Bookmark Companion 里 Open Bookmark Companion 那一行。
 
 ## 步骤与预期
 
-1. 看这一行的键。预期是 Alt+Shift+B。空着或变成别的组合，先记下来，不要在这一步改。
-2. 打开一个普通网页标签，焦点放在页面里，不要放在地址栏。按下 Alt+Shift+B。预期打开 Bookmark Companion 的选项页。已经开着时，预期切到那一页，不另开一页。
-3. 焦点改到地址栏，再按一次。预期仍是打开或切到选项页，不把 `B` 打进地址栏。
-4. 回到快捷键页，把这一行改成另一组空闲组合，再到普通网页按新组合。预期同样打开选项页。
-5. 把这一行改回 Alt+Shift+B，再按一次。预期恢复成原来的组合。
+1. 这一行应是 `Alt+Shift+U`。macOS 上应是 `Control+Shift+U`。空着时手动选它。提示已被占用时，换一组空闲键，不要改占着它的另一只扩展。
+2. 打开一个普通网页，焦点放在页面里，不要放在地址栏。按下刚确认的组合。预期打开 Bookmark Companion。
+3. 焦点改到地址栏，再按一次。预期仍打开插件页面，不把字母打进地址栏。
+4. 再按一次 `Alt+Shift+B`。预期只聚焦 Chrome 书签栏，不打开插件。
 
 ## 失败时先看哪里
 
-- 快捷键页没有这一行：扩展没装上，或装的不是这份 0.2.17。先看扩展页的名称和版本。
-- 这一行是空的：建议键没有落到这个档案。选 Alt+Shift+B；若提示已被占用，先记下占用它的名字，再换一组空闲键复测，测完改回。
-- 按下后没有页面：看是不是焦点在输入框里，或系统/桌面先吃掉了这组键。换到普通网页再按一次。
-- 打开的是别的扩展：这组键被别的扩展登记了。不要改那只扩展，只把 Bookmark Companion 改到空闲键复测。
-- 页面打开但不是选项页：核对 `manifest.json` 的 `options_page` 仍是 `index.html`，以及 `_execute_action` 仍指向打开动作。
-
-本轮没有按这组键，也没有打开用户日常档案。
+- 快捷键页没有这一行：扩展没装上，或装的不是这份 0.2.17。先看扩展页的名称、版本和加载路径。
+- 这一行仍是空的：旧档案没有自动补上新建议键。手动选 `Alt+Shift+U`。
+- 按下后没有页面：看焦点是不是在输入框里，或系统先用了这组键。换到普通网页再按一次。
+- 打开的是别的扩展：这组键被别的扩展登记了。只把 Bookmark Companion 改到空闲键。
+- 页面不是插件页：核对 `options_page` 仍是 `index.html`，工具栏按钮没有弹出页。
