@@ -1507,6 +1507,14 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   } else if (!peerDetailNow.clear) rememberSemanticStatus({ external: true }).catch(()=>{});
   else rewritePeerWork();
   if ($('#protection-status')?.dataset.state === 'peer') showProtectionPeerStatus();
+  const profileKind = $('#ai-status')?.dataset.providerStatus || '';
+  if (profileKind === 'profile-saved') providerStatus('profile-saved', profileSavedCopy($('#ai-status')?.dataset.profileRenamed === '1'));
+  else if (profileKind === 'profile-deleted') providerStatus('profile-deleted', language === 'zh'
+    ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
+    : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
+  else if (profileKind === 'profile') providerStatus('profile', language === 'zh'
+    ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
+    : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
   if (pendingPeerIndex && !peerBusy) {
     pendingPeerIndex = false;
     confirmPeerIndexGone().catch(()=>{});
@@ -8638,13 +8646,24 @@ $('#protected-folder').addEventListener('change', () => {
   renderProtection();
 });
 for (const rule of RULES) $(`#rule-${rule}`)?.addEventListener('change', rememberProtectionDraft);
+function protectionFolderPhrase() {
+  const select = $('#protected-folder');
+  const option = select?.selectedOptions?.[0];
+  const path = option?.textContent?.trim() || '';
+  if (!path) return '';
+  return language === 'zh' ? `「${path}」` : `“${path}”`;
+}
 function protectionStatusMessage(active) {
+  const folder = protectionFolderPhrase();
+  const named = folder
+    ? (language === 'zh' ? `这一条写在${folder}上。` : ` This one is on ${folder}.`)
+    : '';
   const saved = language === 'zh'
-    ? '已保存。整理建议、重复处理和链接检查里的删除都按新规则重画。旧的建议不再能移动或删除。切过去就能看到新的标记。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
-    : 'Saved. Folder suggestions, duplicate removal and link-check removal now follow the new rule. An older suggestion can no longer move or remove it. The new marks are there when you open that page. An open search page still shows the old list until you refresh it.';
+    ? `已保存。${named}整理建议、重复处理和链接检查里的删除都按新规则重画。旧的建议不再能移动或删除。切过去就能看到新的标记。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。`
+    : `Saved.${named} Folder suggestions, duplicate removal and link-check removal now follow the new rule. An older suggestion can no longer move or remove it. The new marks are there when you open that page. An open search page still shows the old list until you refresh it.`;
   const cleared = language === 'zh'
-    ? '这个目录的规则已去掉。整理建议、重复处理和链接检查里的删除都已重画。切过去就不再标旧规则。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
-    : 'This folder has no rule now. Folder suggestions, duplicate removal and link-check removal were redrawn. The old marks are gone when you open that page. An open search page still shows the old list until you refresh it.';
+    ? `${folder ? folder + '的规则已去掉。' : '这个目录的规则已去掉。'}整理建议、重复处理和链接检查里的删除都已重画。切过去就不再标旧规则。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。`
+    : `${folder ? folder + ' has no rule now.' : 'This folder has no rule now.'} Folder suggestions, duplicate removal and link-check removal were redrawn. The old marks are gone when you open that page. An open search page still shows the old list until you refresh it.`;
   const every = language === 'zh'
     ? '全部目录规则都已去掉。整理建议、重复处理和链接检查里的删除都已重画。切过去就不再标旧规则。已经打开的搜索页还是旧的，刷新那一页才会去掉旧提示。'
     : 'Every folder rule is gone. Folder suggestions, duplicate removal and link-check removal were redrawn. The old marks are gone when you open that page. An open search page still shows the old list until you refresh it.';

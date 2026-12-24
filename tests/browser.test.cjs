@@ -387,7 +387,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#save-protection').click();
     await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('已保存'));
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved. Folder suggestions, duplicate removal'));
+    await page.waitForFunction(() => /Saved\..*Folder suggestions, duplicate removal/.test(document.querySelector('#protection-status')?.textContent || ''));
     await page.locator('#rule-protect').uncheck();
     await page.locator('#save-protection').click();
     await page.waitForFunction(() => window.testData.protectionRules['3'] === undefined);
@@ -16058,7 +16058,6 @@ test('an empty library names the same next step on every page, in both languages
       { id: '2', title: 'Other bookmarks', parentId: '0', index: 1, children: [] },
     ] }];
     await context.addInitScript(chromeMock, tree);
-    await context.addInitScript(() => { window.testGrantDefault = true; });
     const page = await context.newPage();
     installPageDialog(page);
     const errors = [];
@@ -21133,6 +21132,184 @@ test('welcome, empty library, settings and search stay consistent in both langua
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort').value === 'title' && (document.querySelector('#library-sort')?.selectedOptions[0]?.textContent || '').includes('按标题'));
     assert.deepEqual(await titles(), ['Guide page', 'Kept page']);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('profiles, folder rules and keyboard focus stay named in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'guide', title: 'Guide page', url: 'https://pair.example/guide', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        kept: { suggestedFolderId: 'drawer' },
+        guide: { suggestedFolderId: 'drawer' },
+      };
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').waitFor({ state: 'visible' });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('secret-key');
+    await page.locator('#profile-name').fill('Guide setup');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.equal(await page.locator('#ai-key').inputValue(), 'secret-key');
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles || []).includes('secret-key')), false);
+    await page.locator('#profile-name').fill('Guide setup renamed');
+    await page.locator('#ai-model').fill('guide-model-b');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('Renamed this profile'));
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 1);
+    assert.equal(await page.evaluate(() => (window.testData.profiles || [])[0].name), 'Guide setup renamed');
+    await page.locator('#profile-select').selectOption({ index: 0 });
+    await page.locator('#profile-name').fill('Second setup');
+    await page.locator('#ai-endpoint').fill('https://pair.example/v2');
+    await page.locator('#ai-model').fill('second-model');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('2 profiles saved'));
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 2);
+    await page.locator('#profile-select').selectOption({ label: 'Guide setup renamed' });
+    await page.locator('#profile-name').fill('Second setup');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('already has that name'));
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).map(item => item.name).sort().join('|')), 'Guide setup renamed|Second setup');
+    await page.locator('#profile-select').selectOption({ label: 'Second setup' });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v2');
+    await page.locator('#ai-model').fill('second-model');
+    await page.locator('#profile-name').fill('Second setup');
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('not redone'));
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('deleted from this device'));
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 1);
+    assert.equal(await page.locator('#ai-model').inputValue(), 'second-model');
+    await page.locator('#advanced-settings > summary').click();
+    await page.locator('#protected-folder').waitFor({ state: 'visible' });
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /Saved\..*Drawer/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.match(await page.locator('#protection-status').innerText(), /“Bookmarks bar \/ Drawer”/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('page');
+    const libraryKept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await libraryKept.locator('.move-select').focus();
+    const libraryOptions = await libraryKept.locator('.move-select option').allTextContents();
+    assert.equal(libraryOptions.some(text => text.includes('Drawer')), false);
+    assert.match(await libraryKept.innerText(), /left out/);
+    assert.match(await libraryKept.innerText(), /Drawer/);
+    const guideRow = page.locator('#library-list .bookmark-row').filter({ hasText: 'Guide page' });
+    const guideMove = guideRow.locator('.move-select');
+    await guideMove.focus();
+    await guideMove.selectOption({ label: 'Bookmarks bar' });
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /Guide page/);
+    const tabOrder = [];
+    for (let i = 0; i < 4; i += 1) {
+      tabOrder.push((await page.evaluate(() => (document.activeElement?.textContent || '').trim())));
+      await page.keyboard.press('Tab');
+    }
+    const focusState = await page.evaluate(() => ({
+      inside: Boolean(document.querySelector('#action-confirm')?.contains(document.activeElement)),
+      modal: document.querySelector('#action-confirm')?.getAttribute('aria-modal') || '',
+      current: (document.activeElement?.textContent || '').trim(),
+    }));
+    const allowed = ['English', '中文 / EN', 'Not now', 'Continue', '暂时不用', '继续', '中文'];
+    if (!focusState.inside || focusState.modal !== 'true' || !tabOrder.every(name => allowed.includes(name))) {
+      throw new Error(JSON.stringify({ tabOrder, focusState }));
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.match(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') || ''), /Another folder/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'guide')), true);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="organize"]').click();
+    const organizeText = await page.locator('#organize-list').innerText();
+    assert.match(organizeText, /cannot be moved or removed/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'guide')), true);
+    const live = await page.evaluate(() => [...document.querySelectorAll('[role="status"][aria-live="polite"]')].map(node => node.id).filter(Boolean));
+    assert.ok(live.includes('toast'));
+    assert.ok(live.includes('organize-count'));
+    await page.setViewportSize({ width: 420, height: 800 });
+    const narrow = await page.evaluate(() => ({
+      block: getComputedStyle(document.querySelector('.app-shell')).display,
+      width: document.querySelector('.main').getBoundingClientRect().width,
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+    }));
+    assert.equal(narrow.block, 'block');
+    assert.ok(narrow.width <= 420);
+    assert.equal(narrow.overflow, false);
+    await page.locator('#refresh-button').focus();
+    await page.keyboard.press('Tab');
+    const focusRing = await page.evaluate(() => {
+      const active = document.activeElement;
+      const visible = active && active.matches(':focus-visible');
+      const style = active ? getComputedStyle(active) : null;
+      return {
+        tag: active?.id || active?.tagName || '',
+        visible: Boolean(visible),
+        outline: style?.outlineStyle || '',
+        width: style?.outlineWidth || '',
+      };
+    });
+    if (!focusRing.visible || focusRing.outline === 'none' || focusRing.width === '0px') throw new Error(JSON.stringify(focusRing));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    assert.match(await page.locator('#ai-status').innerText(), /已从本机删掉/);
+    await page.locator('#advanced-settings > summary').click();
+    const zhFolder = await page.locator('#protected-folder option').evaluateAll(nodes => nodes.map(node => node.textContent).find(text => text.includes('Drawer')) || '');
+    assert.match(zhFolder, /Drawer/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('page');
+    const zhKept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await zhKept.locator('.move-select').focus();
+    assert.match(await zhKept.innerText(), /Drawer/);
+    assert.match(await zhKept.innerText(), /不在这个列表里/);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
   } finally {
