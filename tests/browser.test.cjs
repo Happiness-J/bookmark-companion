@@ -21317,3 +21317,235 @@ test('profiles, folder rules and keyboard focus stay named in both languages', {
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('analysis suggestions accept, reject, skip and recount, and a large library keeps the listed ceiling', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const added = Date.now();
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'noted', title: 'Noted page', url: 'https://pair.example/noted', parentId: 'shelf', index: 0, dateAdded: added + 5000 },
+        { id: 'tagged', title: 'Tagged page', url: 'https://pair.example/tagged', parentId: 'shelf', index: 1, dateAdded: added + 4000 },
+        { id: 'plain', title: 'Plain page', url: 'https://pair.example/plain', parentId: 'shelf', index: 2, dateAdded: added - 8000 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 3, dateAdded: added - 7000 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'anchor', title: 'Anchor page', url: 'https://pair.example/anchor', parentId: 'drawer', index: 0 },
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 1 },
+        { id: 'pad-a', title: 'Pad one', url: 'https://pair.example/pad-a', parentId: 'drawer', index: 2 },
+        { id: 'pad-b', title: 'Pad two', url: 'https://pair.example/pad-b', parentId: 'drawer', index: 3 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.newBookmarksSince = Date.now() - 1000;
+      window.testData.metadata = {
+        noted: { note: 'Carry this note', tags: ['guide'], suggestedFolderId: 'drawer' },
+        tagged: { tags: ['guide'], suggestedFolderId: 'drawer' },
+        plain: { suggestedFolderId: 'drawer' },
+        held: { note: 'Stay note', tags: ['held'], suggestedFolderId: 'locked' },
+      };
+      window.testData.protectionRules = { locked: { protect: true } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.textContent || '').includes('4 suggestions'));
+    assert.equal(await page.locator('#organize-list').getByText('Held page').count(), 1);
+    assert.match(await page.locator('#organize-list .bookmark-row', { hasText: 'Held page' }).innerText(), /cannot be moved or removed/);
+    const noted = page.locator('#organize-list .bookmark-row', { hasText: 'Noted page' });
+    await noted.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was changed'));
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'noted')), true);
+    await noted.getByRole('button', { name: 'Move here' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Accepted 1 suggestion this time'));
+    const one = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
+    assert.match(one, /Moved 1 suggestion/);
+    assert.match(one, /This scope “Shelf” has 3 folder suggestions now/);
+    assert.match(one, /The note and the tags went with it/);
+    assert.match(one, /Nothing was copied/);
+    assert.doesNotMatch(one, /Carry this note|guide/);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Accepted 1 folder suggestion'));
+    const inbox = (await page.locator('#inbox-count').innerText()).replace(/\s+/g, ' ');
+    assert.match(inbox, /2 items to review/);
+    assert.match(inbox, /Review recounts the current view/);
+    assert.match(inbox, /The note and the tags went with it/);
+    assert.doesNotMatch(inbox, /Carry this note|guide|Stay note/);
+    await page.locator('[data-view="organize"]').click();
+    const tagged = page.locator('#organize-list .bookmark-row', { hasText: 'Tagged page' });
+    const plain = page.locator('#organize-list .bookmark-row', { hasText: 'Plain page' });
+    await tagged.locator('input[type="checkbox"]').check();
+    await plain.locator('input[type="checkbox"]').check();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Held page' }).locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /2 bookmarks can move/);
+    assert.match(ask, /1 selected suggestion has a folder that cannot be moved or removed/);
+    assert.doesNotMatch(ask, /Locked/);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Nothing was moved'));
+    assert.match(await page.locator('#toast').innerText(), /1 selected suggestion has a folder that cannot be moved or removed/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'tagged')), true);
+    await page.locator('#apply-suggestions').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('Accepted 2 suggestions this time'));
+    const batch = (await page.locator('#organize-result .batch-suggestion-recount').innerText()).replace(/\s+/g, ' ');
+    assert.match(batch, /This scope “Shelf” has 1 folder suggestion now/);
+    assert.match(batch, /0 skipped folder suggestions in all/);
+    assert.match(batch, /1 suggestion has a folder that cannot be moved or removed/);
+    assert.match(await page.locator('#organize-result .batch-tag-keep').innerText(), /1 bookmark has tags/);
+    assert.doesNotMatch(await page.locator('#organize-result').innerText(), /guide|Carry this note/);
+    assert.equal(await page.locator('#organize-list').getByText('Held page').count(), 1);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.filter(item => ['noted', 'tagged', 'plain'].includes(item.id)).length), 3);
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Held page' }).getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped 1 suggestion this time'));
+    const skipped = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
+    assert.match(skipped, /This scope “Shelf” has 0 folder suggestions now/);
+    assert.match(skipped, /1 skipped folder suggestion in all/);
+    assert.match(skipped, /Nothing was moved/);
+    assert.match(skipped, /The note and the tags stay where this bookmark is/);
+    assert.doesNotMatch(skipped, /Stay note/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这次跳过了 1 条'));
+    const skippedZh = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
+    assert.match(skippedZh, /目录建议现在 0 条/);
+    assert.match(skippedZh, /已跳过的目录建议一共 1 条/);
+    assert.match(skippedZh, /笔记和标签还在原地/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1');
+    await page.locator('#organize-result').getByRole('button', { name: 'Undo this batch' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#organize-result .batch-suggestion-recount')?.innerText || '').includes('Undid 2 suggestions this time'));
+    assert.match(await page.locator('#organize-count').innerText(), /2 suggestions/);
+    assert.equal(await page.locator('#organize-list').getByText('Held page').count(), 0);
+    const kept = await page.evaluate(() => ({
+      noted: window.testData.metadata.noted,
+      tagged: window.testData.metadata.tagged,
+      held: window.testData.metadata.held,
+      shelf: window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.id),
+    }));
+    assert.equal(kept.noted.note, 'Carry this note');
+    assert.deepEqual(kept.noted.tags, ['guide']);
+    assert.deepEqual(kept.tagged.tags, ['guide']);
+    assert.equal(kept.held.note, 'Stay note');
+    assert.deepEqual(kept.shelf.filter(id => id === 'tagged' || id === 'plain').sort(), ['plain', 'tagged']);
+    assert.equal(kept.shelf.includes('noted'), false);
+    await page.locator('[data-view="activity"]').click();
+    const single = page.locator('#activity-list .bookmark-row', { hasText: 'Noted page' });
+    await single.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Put 1 bookmark back'));
+    const undoneOne = (await page.locator('#toast').innerText()).replace(/\s+/g, ' ');
+    assert.match(undoneOne, /Put 1 bookmark back/);
+    assert.match(undoneOne, /Accepted 1 suggestion this time/);
+    assert.doesNotMatch(undoneOne, /Moved 1 suggestion/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'noted')), true);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => /\b3 items to review\b/.test(document.querySelector('#inbox-count')?.textContent || ''));
+    const inboxBack = (await page.locator('#inbox-count').innerText()).replace(/\s+/g, ' ');
+    assert.match(inboxBack, /Bookmarks bar \/ Shelf/);
+    assert.match(inboxBack, /The note and the tags still follow this bookmark/);
+    assert.doesNotMatch(inboxBack, /went with it to the new folder/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('3 条待处理'));
+    const inboxZh = await page.locator('#inbox-count').innerText();
+    assert.match(inboxZh, /笔记和标签还跟着这条/);
+    assert.doesNotMatch(inboxZh, /跟着这条去了新目录/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForTimeout(400);
+    const allInbox = (await page.locator('#inbox-count').innerText()).replace(/\s+/g, ' ');
+    assert.match(allInbox, /7 条待处理/);
+    assert.match(allInbox, /「看哪里」已不在刚才的范围/);
+    assert.match(allInbox, /笔记和标签还跟着这条/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+
+    const wide = await browser.newContext({ locale: 'en-US' });
+    const books = [];
+    for (let index = 0; index < 5200; index += 1) {
+      books.push({
+        id: `pile-${index}`,
+        title: index === 7 ? 'Spot page' : `Pile page ${index}`,
+        url: `https://pile.example/item/${index}`,
+        parentId: 'pile',
+        index,
+      });
+    }
+    const wideTree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'pile', title: 'Pile', parentId: '1', children: books },
+    ] }] }];
+    await wide.addInitScript(() => { window.testGrantDefault = true; });
+    await wide.addInitScript(chromeMock, wideTree);
+    await wide.addInitScript(() => { window.testData.language = 'en'; });
+    const widePage = await wide.newPage();
+    installPageDialog(widePage);
+    const wideErrors = [];
+    const wideRequests = [];
+    widePage.on('pageerror', error => wideErrors.push(String(error)));
+    widePage.on('request', request => wideRequests.push(request.url()));
+    await widePage.goto(`http://127.0.0.1:${port}/index.html`);
+    await widePage.locator('#workspace').waitFor({ state: 'visible' });
+    await widePage.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 5200'), null, { timeout: 20000 });
+    const ceiling = await widePage.evaluate(() => ({
+      rows: document.querySelectorAll('#library-list .bookmark-row').length,
+      nodes: document.querySelectorAll('#library-list *').length,
+      count: document.querySelector('#library-count')?.textContent || '',
+      options: document.querySelectorAll('#library-list .move-select option').length,
+      selects: document.querySelectorAll('#library-list .move-select').length,
+      ready: document.querySelectorAll('#library-list .move-select[data-move-ready="1"]').length,
+    }));
+    assert.equal(ceiling.rows, 50);
+    assert.match(ceiling.count, /listed 50 of 5200/);
+    assert.match(ceiling.count, /Showing 5200 of 5200/);
+    assert.equal(ceiling.ready, 0);
+    assert.equal(ceiling.options, ceiling.selects);
+    assert.ok(ceiling.nodes < 2500, `nodes ${ceiling.nodes}`);
+    await widePage.locator('#search-input').fill('Spot page');
+    await widePage.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 5200'), null, { timeout: 20000 });
+    assert.equal(await widePage.locator('#library-list .bookmark-row').count(), 1);
+    await widePage.locator('#library-list select.move-select').first().focus();
+    const opened = await widePage.evaluate(() => {
+      const node = document.querySelector('#library-list .move-select');
+      return { ready: node?.dataset.moveReady || '', options: node?.options.length || 0, nodes: document.querySelectorAll('#library-list *').length };
+    });
+    assert.equal(opened.ready, '1');
+    assert.ok(opened.options > 1 && opened.options < 20, `options ${opened.options}`);
+    assert.ok(opened.nodes < 2500, `menu nodes ${opened.nodes}`);
+    await widePage.keyboard.press('Escape');
+    assert.deepEqual(wideErrors, []);
+    assert.equal(wideRequests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await wide.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

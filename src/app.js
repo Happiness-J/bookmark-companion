@@ -424,13 +424,21 @@ function syncBookmarkDenial() {
   if (!toastNode || toastNode.hidden || !toastNode.dataset.toastKey) return;
   let args;
   try { args = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { args = undefined; }
+  if (toastNode.dataset.toastKey === 'suggestionUndoOne' && args?.id) {
+    toastNode.textContent = suggestionUndoOneCopy(args.id);
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
   if (toastNode.dataset.toastKey === 'batchSkipShownDone') {
-    toastNode.textContent = suggestionJourneyCopy();
+    const skipMeta = acceptedSuggestionNote?.kind === 'ignored' ? suggestionMetaLine(metadata[acceptedSuggestionNote.id], { moved: false, ignored: true }) : '';
+    const skipDecision = acceptedSuggestionNote?.kind === 'ignored' ? ignoredSuggestionCopy() : '';
+    toastNode.textContent = [suggestionJourneyCopy(), skipMeta, skipDecision].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
   if (toastNode.dataset.toastKey === 'batchSuggestionTags') {
-    toastNode.textContent = [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(batchMoveResult?.appliedIds || []))].filter(Boolean).join(' ');
+    const acceptDecision = acceptedSuggestionNote?.kind === 'accepted' ? acceptedSuggestionCopy() : '';
+    toastNode.textContent = [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(batchMoveResult?.appliedIds || [])), acceptDecision].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -1192,7 +1200,12 @@ async function updateScope({reset = true} = {}) {
     const journeyToast = $('#toast');
     if (journeyToast && !journeyToast.hidden && ['batchSkipShownDone', 'batchSuggestionTags', 'batchUndoDone'].includes(journeyToast.dataset.toastKey)) {
       const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
-      journeyToast.textContent = [suggestionJourneyCopy(), tags].filter(Boolean).join(' ');
+      const decision = journeyToast.dataset.toastKey === 'batchSkipShownDone' && acceptedSuggestionNote?.kind === 'ignored'
+        ? [suggestionMetaLine(metadata[acceptedSuggestionNote.id], { moved: false, ignored: true }), ignoredSuggestionCopy()]
+        : journeyToast.dataset.toastKey === 'batchSuggestionTags' && acceptedSuggestionNote?.kind === 'accepted'
+          ? [acceptedSuggestionCopy()]
+          : [];
+      journeyToast.textContent = [suggestionJourneyCopy(), tags, ...decision].filter(Boolean).join(' ');
     }
   }
   const grantToast = $('#toast');
@@ -1994,7 +2007,8 @@ function metadataFollowCopy(entry, { moved, ignored, justMoved }) {
   return zh ? `${named}还跟着这条。` : `${named[0].toUpperCase()}${named.slice(1)} still ${singular ? 'follows' : 'follow'} this bookmark.`;
 }
 function suggestionMetaLine(entry, { moved, ignored }) {
-  return metadataFollowCopy(entry, { moved, ignored });
+  const undone = acceptedSuggestionNote && history.some(item => item?.bookmarkId === acceptedSuggestionNote.id && item.undone && activitySettled(item) && item.fromPath && item.toPath);
+  return metadataFollowCopy(entry, { moved: moved && !undone, ignored });
 }
 function suggestionDecisionCopy(kind, items) {
   const note = acceptedSuggestionNote;
@@ -3661,6 +3675,14 @@ function suggestionJourneyFacts(kind) {
     scope: libraryScopeName(),
   };
 }
+function suggestionUndoOneCopy(id) {
+  if (!id) return '';
+  const saved = suggestionJourney;
+  suggestionJourney = { kind: 'accepted', acted: 1, bookmarkId: id, scopeId: $('#scope-select')?.value || 'all' };
+  const line = suggestionJourneyCopy();
+  suggestionJourney = saved;
+  return line;
+}
 function suggestionJourneyCopy() {
   const note = suggestionJourney || {};
   const kind = note.kind === 'accepted' || note.kind === 'undone' ? note.kind : 'skipped';
@@ -3693,7 +3715,13 @@ function suggestionJourneyCopy() {
   const seenHere = scopedBookmarks.filter(item => (batchMoveResult?.placements || []).some(row => row.bookmarkId === item.id && scopeHolds(looking, item.parentId))).length;
   const backHere = Math.min(acted, seenHere);
   const elsewhere = Math.max(0, acted - backHere);
-  const lead = kind === 'accepted'
+  const singleId = suggestionJourney?.bookmarkId || acceptedSuggestionNote?.id;
+  const noteBack = kind === 'accepted' && acted === 1 && singleId && history.some(item => item?.bookmarkId === singleId && item.undone && activitySettled(item) && item.fromPath && item.toPath);
+  const batchBack = kind === 'accepted' && acted > 1 && history.filter(item => item?.undone && activitySettled(item) && item.fromPath && item.toPath && (batchMoveResult?.appliedIds || []).includes(item.bookmarkId)).length >= acted;
+  const putBack = noteBack || batchBack;
+  const lead = kind === 'accepted' && putBack
+    ? (zh ? `已撤销。放回了 ${phrase(acted, 'bookmark')}。这次接受过 ${phrase(acted, 'suggestion')}，现在已经放回。` : `Undone. Put ${englishCount(acted, 'bookmark')} back. Accepted ${englishCount(acted, 'suggestion')} this time, and ${acted === 1 ? 'it is' : 'they are'} back now.`)
+    : kind === 'accepted'
     ? (zh ? `已移动 ${phrase(acted, 'suggestion')}。这次接受了 ${phrase(acted, 'suggestion')}。` : `Moved ${englishCount(acted, 'suggestion')}. Accepted ${englishCount(acted, 'suggestion')} this time.`)
     : kind === 'undone'
       ? (zh
@@ -3704,7 +3732,7 @@ function suggestionJourneyCopy() {
   const heldLine = zh
     ? (held ? `另外 ${held} 条不能移动或删除，本来就不在这份建议里。` : '另外 0 条不能移动或删除，本来就不在这份建议里。')
     : `${englishCount(held, 'bookmark')} cannot be moved or removed and ${held === 1 ? 'was' : 'were'} not in this list.`;
-  const tail = kind === 'undone'
+  const tail = kind === 'undone' || putBack
     ? (zh ? '撤销只放回这一次接受的，没有再移动别的。' : 'This undo puts back only what this accept moved. Nothing else was moved.')
     : kind === 'accepted'
       ? (zh ? '接受的已经移走，跳过的留在原地。' : 'Accepted ones were moved. Skipped ones stay where they are.')
@@ -6488,9 +6516,17 @@ async function undoMove(entry, button) {
     const importLine = importActionLine('undo-move', entry.bookmarkId);
     const searchQuery = $('#search-input')?.value.trim() || '';
     const recount = backToSearch ? searchMoveRecountCopy(searchQuery, { moved: 1, stayed: 0, undone: true }) : '';
-    if (!backToSearch) suggestionJourney = null;
-    const undoText = [restoredLine ? `${t('undone')} ${restoredLine}` : t('undone'), recount, importLine].filter(Boolean).join(' ');
-    toast(undoText, backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : undefined);
+    const singleSuggestion = !backToSearch && suggestions().some(item => item.bookmark.id === entry.bookmarkId && item.folder);
+    if (singleSuggestion) {
+      acceptedSuggestionNote = {
+        id: entry.bookmarkId,
+        kind: 'accepted',
+        templateId: activeReviewTemplateId,
+        scopeId: $('#scope-select')?.value || 'all',
+      };
+    } else if (!backToSearch) suggestionJourney = null;
+    const undoText = [singleSuggestion ? suggestionUndoOneCopy(entry.bookmarkId) : (restoredLine ? `${t('undone')} ${restoredLine}` : t('undone')), recount, importLine].filter(Boolean).join(' ');
+    toast(undoText, singleSuggestion ? { key: 'suggestionUndoOne', args: { id: entry.bookmarkId } } : backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : undefined);
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? protectedDeleteBlockCopy() : undoMismatchCopy('move'), error?.message === 'protected' && !moveAttempted ? { key: 'protectedDeleteBlock' } : { key: moveAttempted ? '' : 'undoMismatch', args: { kind: 'move' } }); await refresh(); }
@@ -9149,7 +9185,20 @@ function switchLanguage() {
   if (view === 'inbox') renderInbox();
   if (view === 'duplicates') renderDuplicates();
   const journeyToast = $('#toast');
-  if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'batchSkipShownDone') journeyToast.textContent = suggestionJourneyCopy();
+  if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'suggestionUndoOne') {
+    let undoArgs = null;
+    try { undoArgs = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { undoArgs = null; }
+    if (undoArgs?.id) journeyToast.textContent = suggestionUndoOneCopy(undoArgs.id);
+  }
+  if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'batchSkipShownDone' || journeyToast.dataset.toastKey === 'batchSuggestionTags' || journeyToast.dataset.toastKey === 'batchUndoDone')) {
+    const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
+    const decision = journeyToast.dataset.toastKey === 'batchSkipShownDone' && acceptedSuggestionNote?.kind === 'ignored'
+      ? [suggestionMetaLine(metadata[acceptedSuggestionNote.id], { moved: false, ignored: true }), ignoredSuggestionCopy()]
+      : journeyToast.dataset.toastKey === 'batchSuggestionTags' && acceptedSuggestionNote?.kind === 'accepted'
+        ? [acceptedSuggestionCopy()]
+        : [];
+    journeyToast.textContent = [suggestionJourneyCopy(), tags, ...decision].filter(Boolean).join(' ');
+  }
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (languageChoice === next) languageChoice = '';
     if (view === 'organize') showBatchResult();
