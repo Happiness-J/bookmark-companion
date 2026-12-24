@@ -1,6 +1,6 @@
 # 打开插件的快捷键清单
 
-对应版本 0.2.17。建议键从 `Alt+Shift+B` 改为 `Alt+Shift+U`。macOS 上是 `Control+Shift+U`。
+对应版本 0.2.18。建议键从 `Alt+Shift+B` 改为 `Alt+Shift+U`。macOS 上是 `Control+Shift+U`。
 
 Chrome 在 Linux、Windows 和 ChromeOS 上用 `Alt+Shift+B` 聚焦书签栏。这组键不会登记给扩展。`chrome.commands.getAll()` 因此返回空快捷键，按下也没有插件页面。
 
@@ -10,7 +10,7 @@ Chrome 在 Linux、Windows 和 ChromeOS 上用 `Alt+Shift+B` 聚焦书签栏。�
 
 ## 准备
 
-1. 打开 `chrome://extensions`，确认 Bookmark Companion 已启用，版本是 0.2.17，来源仍指向这次更新的文件夹。
+1. 打开 `chrome://extensions`，确认 Bookmark Companion 已启用，版本是 0.2.18，来源仍指向这次更新的文件夹。
 2. 点扩展卡片上的刷新，再打开 `chrome://extensions/shortcuts`。
 3. 找到 Bookmark Companion 里 Open Bookmark Companion 那一行。
 
@@ -23,7 +23,7 @@ Chrome 在 Linux、Windows 和 ChromeOS 上用 `Alt+Shift+B` 聚焦书签栏。�
 
 ## 失败时先看哪里
 
-- 快捷键页没有这一行：扩展没装上，或装的不是这份 0.2.17。先看扩展页的名称、版本和加载路径。
+- 快捷键页没有这一行：扩展没装上，或装的不是这份 0.2.18。先看扩展页的名称、版本和加载路径。
 - 这一行仍是空的：旧档案没有自动补上新建议键。手动选 `Alt+Shift+U`。
 - 按下后没有页面：看焦点是不是在输入框里，或系统先用了这组键。换到普通网页再按一次。
 - 打开的是别的扩展：这组键被别的扩展登记了。只把 Bookmark Companion 改到空闲键。
