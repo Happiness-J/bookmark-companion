@@ -16,7 +16,13 @@ const tree = [{ id:'0', children:[{ id:'1', title:'Library', children:[
   {id:'e',parentId:'1',title:'Fragment guide',url:'https://example.com/guide#access_token=secret'}
 ]}]}];
 globalThis.chrome = {
-  runtime:{id:'extension-id',getURL:path=>path,onInstalled:{addListener(callback){installedListener=callback;}},onMessage:{addListener(callback){listener=callback;}}},
+  runtime:{id:'extension-id',getURL:path=>path,getContexts:async filter=>extensionContexts.filter(context=>{
+    const types = filter?.contextTypes;
+    const urls = filter?.documentUrls;
+    if (types && !types.includes(context.contextType)) return false;
+    if (urls && !urls.includes(context.documentUrl)) return false;
+    return true;
+  }),onInstalled:{addListener(callback){installedListener=callback;}},onMessage:{addListener(callback){listener=callback;}}},
   action:{onClicked:{addListener(callback){actionClicked=callback;}}},
   omnibox:{
     onInputChanged:{addListener(callback){omnibox.changed=callback;}},
@@ -29,9 +35,26 @@ globalThis.chrome = {
   storage:{onChanged:{addListener(){}},local:{get:async defaults=>({...defaults,searchEnabled:enabled,metadata:{},protectionRules,searchEngines}),set:async values=>{storedUpdates.push(values);},remove:async()=>{},setAccessLevel:async()=>{}}},
   bookmarks:{getTree:async()=>tree},
   scripting:{unregisterContentScripts:async()=>{}},
-  tabs:{create:async options=>{created.push(options);}}
+  tabs:{
+    create:async options=>{ const tab = {id:nextTabId++, windowId:1, ...options}; created.push(tab); return tab; },
+    update:async (tabId, properties)=>{
+      if (!created.some(item => item.id === tabId) && !extensionContexts.some(item => item.tabId === tabId && item.tabId !== 404)) throw new Error('No tab with id');
+      tabUpdates.push({tabId, properties});
+      return {id:tabId, ...properties};
+    },
+    get:async tabId=>{
+      const tab = created.find(item => item.id === tabId);
+      if (!tab) throw new Error('No tab with id');
+      return tab;
+    }
+  },
+  windows:{update:async (windowId, properties)=>{ windowUpdates.push({windowId, properties}); return {id:windowId, ...properties}; }}
 };
 const created = [];
+const tabUpdates = [];
+const windowUpdates = [];
+const extensionContexts = [];
+let nextTabId = 10;
 const storedUpdates = [];
 let actionClicked;
 let installedListener;
@@ -202,7 +225,8 @@ test('omnibox escapes suggestion titles the same way as the default row', async 
 test('accepting a bookmark id still opens that bookmark and keeps search protections', async () => {
   created.length = 0;
   await omnibox.entered('a');
-  assert.deepEqual(created, [{url:'https://example.com/guide'}]);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, 'https://example.com/guide');
   created.length = 0;
   protectionRules = {'1':{noSearch:true}};
   await omnibox.entered('a');
@@ -216,7 +240,8 @@ test('accepting a bookmark id still opens that bookmark and keeps search protect
   protectionRules = {};
   created.length = 0;
   await omnibox.entered('b');
-  assert.deepEqual(created, [{url:'https://example.com/guide?token=secret'}]);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, 'https://example.com/guide?token=secret');
   created.length = 0;
   await omnibox.entered('d');
   assert.deepEqual(created, []);
@@ -239,7 +264,8 @@ test('a shorter word stays out of search pages and the address bar', async () =>
 test('accepting the typed query opens the first match or the extension page', async () => {
   created.length = 0;
   await omnibox.entered('Open guide');
-  assert.deepEqual(created, [{url:'https://example.com/guide'}]);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, 'https://example.com/guide');
   created.length = 0;
   await omnibox.entered('guide');
   assert.equal(created[0].url, 'https://example.com/guide#access_token=secret');
@@ -252,14 +278,67 @@ test('accepting the typed query opens the first match or the extension page', as
   created.length = 0;
   granted = false;
   await omnibox.entered('guide');
-  assert.deepEqual(created, [{url:'index.html'}]);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, 'index.html');
   granted = true;
 });
 
 test('toolbar click opens the full page and does not open a popup', async () => {
   created.length = 0;
-  actionClicked();
-  assert.deepEqual(created, [{url:'index.html'}]);
+  tabUpdates.length = 0;
+  windowUpdates.length = 0;
+  extensionContexts.length = 0;
+  await actionClicked();
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, 'index.html');
+  assert.deepEqual(tabUpdates, []);
+});
+
+test('a second toolbar click focuses the open app page instead of opening another', async () => {
+  created.length = 0;
+  tabUpdates.length = 0;
+  windowUpdates.length = 0;
+  extensionContexts.length = 0;
+  await actionClicked();
+  const opened = created[0];
+  extensionContexts.push({contextType:'TAB', documentUrl:'index.html', tabId:opened.id, windowId:4, frameId:0});
+  await actionClicked();
+  assert.equal(created.length, 1);
+  assert.deepEqual(tabUpdates, [{tabId:opened.id, properties:{active:true}}]);
+  assert.deepEqual(windowUpdates, [{windowId:4, properties:{focused:true}}]);
+});
+
+test('a closed app page opens again, and a search query still opens a new page', async () => {
+  created.length = 0;
+  tabUpdates.length = 0;
+  windowUpdates.length = 0;
+  extensionContexts.length = 0;
+  extensionContexts.push({contextType:'TAB', documentUrl:'index.html?old=1', tabId:99, windowId:2, frameId:0});
+  await actionClicked();
+  assert.equal(created.length, 0);
+  assert.deepEqual(tabUpdates.at(-1), {tabId:99, properties:{active:true}});
+  assert.deepEqual(windowUpdates.at(-1), {windowId:2, properties:{focused:true}});
+  extensionContexts.length = 0;
+  await omnibox.entered('zzzz-no-match');
+  assert.equal(created.length, 1);
+  const opened = new URL(created.at(-1).url, 'chrome-extension://extension-id/');
+  assert.equal(opened.searchParams.get('q'), 'zzzz-no-match');
+  created.length = 0;
+  extensionContexts.push({contextType:'TAB', documentUrl:opened.href, tabId:100, windowId:8, frameId:0});
+  await omnibox.entered('still-missing');
+  assert.equal(created.length, 1);
+  assert.equal(new URL(created.at(-1).url, 'chrome-extension://extension-id/').searchParams.get('q'), 'still-missing');
+});
+
+test('a missing remembered app tab falls back to a new page', async () => {
+  created.length = 0;
+  tabUpdates.length = 0;
+  windowUpdates.length = 0;
+  extensionContexts.length = 0;
+  extensionContexts.push({contextType:'TAB', documentUrl:'index.html', tabId:404, windowId:3, frameId:0});
+  await actionClicked();
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, 'index.html');
 });
 
 test('a damaged engine list or note store disables the page instead of throwing', async () => {

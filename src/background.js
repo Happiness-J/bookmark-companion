@@ -32,7 +32,7 @@ chrome.permissions.onRemoved.addListener(async permissions => {
   try { await chrome.scripting.unregisterContentScripts({ ids: ['bookmark-search'] }); } catch { /* Already unregistered. */ }
 });
 
-chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: chrome.runtime.getURL('index.html') }));
+chrome.action.onClicked.addListener(() => openExtensionPage());
 
 function omniboxLanguage() {
   let language = 'en';
@@ -87,8 +87,34 @@ function librarySearchUrl(query) {
   if (/^[a-z][a-z0-9+.-]*:/i.test(base)) return page.href;
   return `${page.pathname.replace(/^\//, '')}${page.search}`;
 }
+function appPagePath(value) {
+  const base = chrome.runtime.getURL('index.html');
+  const origin = /^[a-z][a-z0-9+.-]*:/i.test(base) ? base : 'https://extension.invalid/index.html';
+  try {
+    return new URL(String(value || ''), origin).pathname.replace(/\/$/, '');
+  } catch { return ''; }
+}
+function isAppPage(value) {
+  const app = appPagePath(chrome.runtime.getURL('index.html'));
+  const page = appPagePath(value);
+  return Boolean(app) && page === app;
+}
 async function openExtensionPage(query) {
-  await chrome.tabs.create({url: librarySearchUrl(query)});
+  const url = librarySearchUrl(query);
+  if (!query) {
+    try {
+      const contexts = await chrome.runtime.getContexts({contextTypes: ['TAB']});
+      const open = (contexts || []).find(context => isAppPage(context.documentUrl) && context.tabId >= 0);
+      if (open) {
+        try {
+          await chrome.tabs.update(open.tabId, {active: true});
+          if (open.windowId >= 0) await chrome.windows.update(open.windowId, {focused: true});
+          return;
+        } catch { /* The page closed between the lookup and the focus. */ }
+      }
+    } catch { /* A browser without this lookup opens a new tab. */ }
+  }
+  await chrome.tabs.create({url});
 }
 chrome.omnibox.onInputStarted.addListener(() => {
   setOmniboxDefault(omniboxText('start'));

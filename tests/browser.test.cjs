@@ -23007,3 +23007,103 @@ test('keyboard live regions, confirm focus and omnibox copy stay in both languag
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a second toolbar or address-bar open focuses the existing app page', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/focus-harness.html') {
+      res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end('<!doctype html><meta charset="utf-8"><script type="module" src="/src/background.js"></script>');
+      return;
+    }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => {
+      const created = [];
+      const tabUpdates = [];
+      const windowUpdates = [];
+      const contexts = [];
+      let nextId = 10;
+      const listeners = {};
+      const on = name => ({ addListener(callback) { listeners[name] = callback; } });
+      window.__focusLog = {created, tabUpdates, windowUpdates, contexts, listeners};
+      window.chrome = {
+        runtime: {
+          id: 'testextension',
+          getURL: path => `chrome-extension://testextension/${String(path).replace(/^\//, '')}`,
+          getContexts: async filter => contexts.filter(item => !filter?.contextTypes || filter.contextTypes.includes(item.contextType)),
+          onInstalled: on('installed'),
+          onMessage: on('message')
+        },
+        action: { onClicked: on('action') },
+        omnibox: {
+          onInputStarted: on('started'),
+          onInputChanged: on('changed'),
+          onInputEntered: on('entered'),
+          setDefaultSuggestion() {}
+        },
+        i18n: { getUILanguage: () => 'en' },
+        permissions: { contains: async () => true, onRemoved: on('removed') },
+        storage: { onChanged: on('storage'), local: { get: async defaults => ({...(defaults || {}), metadata:{}, protectionRules:{}}), set: async () => {}, setAccessLevel: async () => {} } },
+        bookmarks: { getTree: async () => [{id:'0', children:[{id:'1', title:'Shelf', children:[
+          {id:'a', parentId:'1', title:'Kept page', url:'https://pair.example/kept'}
+        ]}]}] },
+        scripting: { unregisterContentScripts: async () => {} },
+        tabs: {
+          query: async () => [],
+          sendMessage: async () => {},
+          create: async options => { const tab = {id: nextId++, windowId: 1, ...options}; created.push(tab); return tab; },
+          update: async (tabId, properties) => {
+            if (tabId === 404) throw new Error('No tab with id');
+            tabUpdates.push({tabId, properties});
+            return {id: tabId, ...properties};
+          }
+        },
+        windows: { update: async (windowId, properties) => { windowUpdates.push({windowId, properties}); return {id: windowId}; } }
+      };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/focus-harness.html`);
+    await page.waitForFunction(() => Boolean(window.__focusLog?.listeners?.action));
+    const opened = await page.evaluate(async () => {
+      const {created, tabUpdates, windowUpdates, contexts, listeners} = window.__focusLog;
+      await listeners.action();
+      const first = created.at(-1).url;
+      contexts.push({contextType:'TAB', documentUrl:'chrome-extension://testextension/index.html?kept=1', tabId:41, windowId:7, frameId:0});
+      await listeners.action();
+      await listeners.entered('still-missing');
+      contexts.length = 0;
+      contexts.push({contextType:'TAB', documentUrl:'chrome-extension://testextension/index.html', tabId:404, windowId:3, frameId:0});
+      const beforeFallback = created.length;
+      await listeners.action();
+      return {created: created.map(tab => tab.url), first, tabUpdates, windowUpdates, beforeFallback, afterFallback: created.length};
+    });
+    const appOpens = opened.created.filter(url => url.includes('index.html'));
+    assert.equal(opened.first.endsWith('/index.html'), true);
+    assert.equal(appOpens.length, 3);
+    assert.equal(appOpens.filter(url => new URL(url).searchParams.get('q') === 'still-missing').length, 1);
+    assert.equal(appOpens.filter(url => !new URL(url).search).length, 2);
+    assert.equal(opened.afterFallback, opened.beforeFallback + 1);
+    assert.deepEqual(opened.tabUpdates, [{tabId:41, properties:{active:true}}]);
+    assert.deepEqual(opened.windowUpdates, [{windowId:7, properties:{focused:true}}]);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
