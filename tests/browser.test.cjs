@@ -21137,6 +21137,7 @@ test('welcome, empty library, settings and search stay consistent in both langua
     assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
     assert.equal(await page.locator('#engine-baidu').isChecked(), true);
     assert.equal(await page.locator('#engine-google').isChecked(), false);
+    await page.locator('#scope-select').selectOption('all');
     await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('Kept');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('closest match'));
@@ -24953,6 +24954,125 @@ test('turning search reminders off names the page you open', { skip: (!playwrigh
     assert.equal(overflow <= 0, true);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('clearing every folder rule still says every rule after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { drawer: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings > summary').click();
+    await page.locator('#protected-folder').waitFor({ state: 'visible' });
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').waitFor({ state: 'visible' });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('secret-key');
+    await page.locator('#profile-name').fill('Guide setup');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles || []).includes('secret')), false);
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#clear-rules').click();
+    const clearDialog = page.locator('#action-confirm');
+    await clearDialog.waitFor();
+    assert.match(await clearDialog.innerText(), /1 folder rule/);
+    await page.locator('#action-confirm [data-confirm-language]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await clearDialog.innerText(), /目录规则 1 条/);
+    assert.equal(await page.evaluate(() => document.querySelector('#action-confirm')?.contains(document.activeElement)), true);
+    await page.keyboard.press('Escape');
+    await clearDialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.testData.protectionRules?.drawer?.protect === true), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#clear-rules').click();
+    await clearDialog.waitFor();
+    await page.locator('#action-confirm button').nth(2).click();
+    await clearDialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => /Every folder rule is gone|全部目录规则都已去掉/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.equal(await page.evaluate(() => Object.keys(window.testData.protectionRules || {}).length), 0);
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Shelf' });
+    await page.waitForFunction(() => /Every folder rule is gone|全部目录规则都已去掉/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('Shelf'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('全部目录规则都已去掉'));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('Shelf'), false);
+    assert.equal(await page.locator('#rule-protect').isChecked(), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && (document.querySelector('#protection-status')?.textContent || '').includes('Every folder rule is gone'));
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /This one is on “Bookmarks bar \/ Drawer”/.test(document.querySelector('#protection-status')?.textContent || ''));
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Shelf' });
+    await page.waitForFunction(() => /This one is on “Bookmarks bar \/ Drawer”/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('Shelf'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /这一条写在「Bookmarks bar \/ Drawer」上/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.equal((await page.locator('#protection-status').innerText()).includes('Shelf'), false);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Kept');
+    const kept = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await kept.waitFor();
+    const move = kept.locator('.move-select');
+    await move.focus();
+    await page.waitForFunction(() => document.querySelector('#library-list .bookmark-row .move-select')?.options.length > 1);
+    const options = await move.locator('option').allTextContents();
+    assert.equal(options.some(text => text.includes('Drawer')), false);
+    assert.equal(options.some(text => text === 'Bookmarks bar'), true);
+    assert.match(await kept.locator('.move-left-out').innerText(), /Bookmarks bar \/ Drawer/);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'SELECT');
+    await page.setViewportSize({ width: 390, height: 800 });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    assert.equal(overflow, false);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'aside')), true);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

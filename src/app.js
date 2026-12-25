@@ -8973,21 +8973,29 @@ function restoreProtectionStatus() {
   const memory = node.dataset.state ? null : readProtectionStatusMemory();
   const state = node.dataset.state || memory?.state || '';
   if (state !== 'saved' && state !== 'cleared' && state !== 'all') return;
-  const folderId = node.dataset.folderId || memory?.folderId || select.value || '';
+  const folderId = node.dataset.folderId || memory?.folderId || '';
   if (!node.dataset.state && !select.value && folderId && [...select.options].some(option => option.value === folderId)) {
     select.value = folderId;
     renderProtection();
   }
   const sameLanguage = node.dataset.viewLanguage === protectionViewLanguage();
   if (node.textContent.trim() && node.dataset.localSave === '1' && node.dataset.state === state && sameLanguage) return;
-  const folderReady = state === 'all' || Boolean(select.selectedOptions?.[0]?.textContent?.trim());
+  const named = protectionFolderOption(folderId);
+  const folderReady = state === 'all' || Boolean(named?.textContent?.trim() || node.dataset.folderPath);
   if (!folderReady) return;
-  showProtectionStatus(state === 'all' ? 'all' : state === 'saved');
+  showProtectionStatus(state === 'all' ? 'all' : state === 'saved', { folderId });
 }
-function protectionFolderPhrase() {
+function protectionFolderOption(folderId = '') {
   const select = $('#protected-folder');
-  const option = select?.selectedOptions?.[0];
-  const path = option?.textContent?.trim() || '';
+  const id = String(folderId || '');
+  if (!id || !select) return null;
+  return [...select.options].find(option => option.value === id) || null;
+}
+function protectionFolderPhrase(folderId = '') {
+  const node = $('#protection-status');
+  const id = String(folderId || '');
+  const option = protectionFolderOption(id);
+  const path = option?.textContent?.trim() || (id && node?.dataset.folderPath) || (!id ? ($('#protected-folder')?.selectedOptions?.[0]?.textContent?.trim() || '') : '');
   if (!path) return '';
   return language === 'zh' ? `「${path}」` : `“${path}”`;
 }
@@ -8997,9 +9005,9 @@ function protectionViewLanguage() {
   if (document.documentElement.lang === 'en') return 'en';
   return language;
 }
-function protectionStatusMessage(active) {
+function protectionStatusMessage(active, folderId = '') {
   const viewLanguage = protectionViewLanguage();
-  const folder = protectionFolderPhrase();
+  const folder = protectionFolderPhrase(folderId);
   const named = folder
     ? (viewLanguage === 'zh' ? `这一条写在${folder}上。` : ` This one is on ${folder}.`)
     : '';
@@ -9015,19 +9023,23 @@ function protectionStatusMessage(active) {
   if (active === 'all') return every;
   return active ? saved : cleared;
 }
-function showProtectionStatus(active) {
+function showProtectionStatus(active, options = {}) {
   const node = $('#protection-status');
   if (!node) return;
   const state = active === 'all' ? 'all' : (active ? 'saved' : 'cleared');
   const select = $('#protected-folder');
-  const listed = select?.selectedOptions?.[0]?.value || '';
+  const listed = state === 'all'
+    ? ''
+    : (options.adoptSelection ? (select?.selectedOptions?.[0]?.value || '') : (options.folderId || node.dataset.folderId || ''));
   node.dataset.state = state;
   node.dataset.localSave = '1';
   node.dataset.viewLanguage = protectionViewLanguage();
-  if (listed) node.dataset.folderId = listed;
-  else if (!node.dataset.folderId) node.dataset.folderId = '';
-  writeProtectionStatusMemory(state, node.dataset.folderId || '');
-  node.textContent = protectionStatusMessage(active);
+  node.dataset.folderId = listed;
+  const option = protectionFolderOption(listed);
+  if (option?.textContent?.trim()) node.dataset.folderPath = option.textContent.trim();
+  else if (!listed) delete node.dataset.folderPath;
+  writeProtectionStatusMemory(state, listed);
+  node.textContent = protectionStatusMessage(active, listed);
 }
 function savedProfileId() {
   const selected = $('#profile-select')?.value || '';
@@ -9095,7 +9107,7 @@ $('#save-protection').addEventListener('click',async()=>{
       await chrome.storage.local.set({protectionRules});
     });
     protectionDraft = null;
-    showProtectionStatus(active);
+    showProtectionStatus(active, { adoptSelection: true });
     renderProtection();
     batchSelection.clear();
     ruleListsStale = false;
@@ -9533,7 +9545,7 @@ function switchLanguage() {
     const boxesDiffer = chosenId && protectionChecksDiffer(currentProtectionChecks(), protectionChecksFor(chosenId));
     if (protectionDraft && boxesDiffer) showProtectionDraftStatus(statusNode?.dataset.draftPeer === '1');
     else if (statusNode?.dataset.state === 'peer') showProtectionPeerStatus();
-    else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved');
+    else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved', { folderId: statusNode.dataset.folderId || '' });
     else restoreProtectionStatus();
     if (languageChoice === next) noteLanguageChoice('');
     if (view === 'organize') showBatchResult();
@@ -9560,7 +9572,7 @@ function switchLanguage() {
     const boxesDiffer = chosenId && protectionChecksDiffer(currentProtectionChecks(), protectionChecksFor(chosenId));
     if (protectionDraft && boxesDiffer) showProtectionDraftStatus(statusNode?.dataset.draftPeer === '1');
     else if (statusNode?.dataset.state === 'peer') showProtectionPeerStatus();
-    else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved');
+    else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved', { folderId: statusNode.dataset.folderId || '' });
   });
   document.documentElement.dataset.languageSave = '1';
 }
