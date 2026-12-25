@@ -4863,7 +4863,20 @@ function renderHealth() {
   const items = filterHealthResults(scopedBookmarks, checks, healthFilter);
   container.replaceChildren();
   const scopeName = libraryScopeName();
-  container.append(el('div','small', language === 'zh' ? `这些结果属于「${scopeName}」。换范围会清掉上面的结束行，已保存的检查还在。` : `These results are for “${scopeName}”. Changing the folder clears the finish line above. Saved checks stay.`));
+  const finishNode = $('#check-progress');
+  const finishHeld = finishNode?.dataset.healthHold === '1' && finishNode.dataset.healthScope && finishNode.dataset.healthScope !== ($('#scope-select')?.value || 'all');
+  let finishName = '';
+  if (finishHeld) {
+    try { finishName = JSON.parse(finishNode.dataset.healthProgress || 'null')?.scopeName || ''; } catch { finishName = ''; }
+  }
+  const scopeLine = finishName
+    ? (language === 'zh'
+      ? `这些结果属于「${scopeName}」。上面的结束行仍是「${finishName}」的检查，换范围不会改成这一范围。已保存的检查还在。`
+      : `These results are for “${scopeName}”. The finish line above still belongs to “${finishName}”. Changing the folder does not rewrite it as this scope. Saved checks stay.`)
+    : (language === 'zh'
+      ? `这些结果属于「${scopeName}」。上面没有别的范围留下的结束行。已保存的检查还在。`
+      : `These results are for “${scopeName}”. No finish line from another folder is still above. Saved checks stay.`);
+  container.append(el('div','small', scopeLine));
   if (importNotice) {
     const importLine = el('p', 'small', bookmarkImportCopy(importNotice.change, [...importedBookmarkIds()].filter(id => allBookmarks.some(item => item.id === id) && newBookmarkSet.has(id)).length));
     importLine.id = 'health-import-notice';

@@ -25078,3 +25078,107 @@ test('clearing every folder rule still says every rule after another folder and 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a finished link check keeps its folder after the scope changes and the language switches', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext();
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'kept', title:'Kept page', url:'https://pair.example/kept', parentId:'shelf' },
+        { id:'kept-two', title:'Kept page two', url:'https://pair.example/kept?utm_source=mail', parentId:'shelf' },
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'aside', title:'Aside page', url:'https://pair.example/aside', parentId:'drawer' },
+      ]},
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push(href);
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        if (href.startsWith('https://pair.example/')) return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
+        return new Response('', { status: 404 });
+      };
+    });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const duplicates = await page.locator('#duplicates-list').innerText();
+    assert.match(duplicates, /可能重复 · 2/);
+    assert.match(duplicates, /Kept page/);
+    assert.equal(duplicates.includes('Aside page'), false);
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /检查「Shelf」的链接/);
+    assert.match(await dialog.innerText(), /这次会查看 2 条书签/);
+    assert.match(await dialog.innerText(), /留下的失效重复项还在这个范围里，一共 0 条/);
+    await dialog.getByRole('button', { name: '继续检查' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('检查结束'));
+    const finished = await page.locator('#check-progress').innerText();
+    assert.match(finished, /看过 2 条/);
+    assert.match(finished, /这次检查没有删除书签/);
+    assert.equal(finished.includes('这句是'), false);
+    const opened = await page.evaluate(() => window.testRequests.filter(url => url.startsWith('https://pair.example/')));
+    assert.deepEqual(opened.sort(), ['https://pair.example/kept', 'https://pair.example/kept']);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('这句是「Bookmarks bar / Shelf」的检查'));
+    const moved = await page.locator('#check-progress').innerText();
+    assert.match(moved, /看过 2 条/);
+    assert.equal(moved.includes('Drawer'), false);
+    await page.locator('[data-view="health"]').click();
+    const drawerList = await page.locator('#health-list').innerText();
+    assert.match(drawerList, /这些结果属于「Drawer」/);
+    assert.match(drawerList, /上面的结束行仍是「Bookmarks bar \/ Shelf」的检查/);
+    assert.match(drawerList, /不会改成这一范围/);
+    assert.match(drawerList, /当前范围还没有检查结果/);
+    assert.equal(drawerList.includes('Kept page'), false);
+    assert.equal(drawerList.includes('Aside page'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('This line is for “Bookmarks bar / Shelf”'));
+    const english = await page.locator('#check-progress').innerText();
+    assert.match(english, /Looked at 2 bookmarks/);
+    assert.equal(english.includes('Drawer'), false);
+    const englishList = await page.locator('#health-list').innerText();
+    assert.match(englishList, /These results are for “Drawer”/);
+    assert.match(englishList, /The finish line above still belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(englishList, /does not rewrite it as this scope/);
+    assert.deepEqual(await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id))), [['kept', 'kept-two'], ['aside']]);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
