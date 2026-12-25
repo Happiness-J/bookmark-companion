@@ -5863,7 +5863,16 @@ function rewriteDuplicateConfirm(dialog) {
   let plans = null;
   try { plans = JSON.parse(node.dataset.duplicatePlans || 'null'); } catch { plans = null; }
   if (!Array.isArray(plans)) return;
-  node.textContent = duplicateConfirmBody(plans, Number(node.dataset.duplicateProtected) || 0);
+  // The dialog only stores ids. A language switch has to look those bookmarks
+  // up again, or the note and tag counts in the confirm body become zero.
+  const live = plans.map(item => ({
+    ...item,
+    group: (item.group || []).map(bookmark => allBookmarks.find(entry => entry.id === bookmark.id)).filter(Boolean),
+    keep: allBookmarks.find(entry => entry.id === item.keep?.id) || null,
+    extras: (item.extras || []).map(bookmark => allBookmarks.find(entry => entry.id === bookmark.id)).filter(Boolean),
+  })).filter(item => item.keep && item.group.length);
+  if (live.length !== plans.length) return;
+  node.textContent = duplicateConfirmBody(live, Number(node.dataset.duplicateProtected) || 0);
 }
 function duplicateTagFacts(bookmarks = scopedBookmarks) {
   const list = Array.isArray(bookmarks) ? bookmarks : [];

@@ -24561,3 +24561,114 @@ test('deleting a profile keeps the deleted line after a language switch, and a f
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a duplicate confirm keeps note and tag counts after the language switches', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept-open', title: 'Kept open', url: 'https://lane.example/pair', parentId: 'shelf', index: 0 },
+        { id: 'gone-copy', title: 'Gone copy', url: 'https://lane.example/pair', parentId: 'shelf', index: 1 },
+        { id: 'other-gone', title: 'Other gone', url: 'https://lane.example/other', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://lane.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        'kept-open': { note: 'reed note', summary: 'short brief', tags: ['birch'] },
+        'gone-copy': { note: 'gone note', tags: ['cedar'] },
+        'other-gone': { tags: ['oak'] },
+        aside: { note: 'side note' },
+      };
+      window.testData.checks = {
+        'kept-open': { status: 'reachable', kind: 'reachable', checkedAt: 1 },
+        'gone-copy': { status: 'not-found', kind: 'not-found', checkedAt: 2, reviewFlaggedAt: 3 },
+        'other-gone': { status: 'auth', kind: 'auth', checkedAt: 4 },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#health-breakdown').waitFor();
+    const breakdown = await page.locator('#health-breakdown').innerText();
+    assert.match(breakdown, /Reachable 1 result/);
+    assert.match(breakdown, /Did not open 1 result/);
+    assert.match(breakdown, /Check again yourself 1 result/);
+    await page.locator('[data-view="duplicates"]').click();
+    const card = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Kept open' });
+    await card.waitFor();
+    await card.locator('.bookmark-row').filter({ hasText: 'Kept open' }).locator('input[type="radio"]').check();
+    await card.getByRole('button', { name: 'Remove the other 1' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const before = await dialog.innerText();
+    assert.match(before, /The one you keep has a note/);
+    assert.match(before, /1 to remove still have a note/);
+    assert.match(before, /The one you keep has tags/);
+    assert.match(before, /1 to remove still have tags/);
+    assert.match(before, /The one you keep has a summary/);
+    assert.match(before, /Has a note/);
+    assert.match(before, /Has tags: birch/);
+    assert.match(before, /Has tags: cedar/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await dialog.getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await dialog.innerText();
+    assert.match(zh, /这一组 2 条，留下 1 条，删掉 1 条/);
+    assert.match(zh, /留下的这条有笔记。删掉其余的不会删掉这篇笔记/);
+    assert.match(zh, /要删的里面有 1 条带着笔记/);
+    assert.match(zh, /留下的这条有标签。删掉其余的不会删掉这些标签/);
+    assert.match(zh, /要删的里面有 1 条带着标签/);
+    assert.match(zh, /留下的这条有摘要。删掉其余的不会删掉这篇摘要/);
+    assert.match(zh, /有笔记/);
+    assert.match(zh, /有标签：birch/);
+    assert.match(zh, /有标签：cedar/);
+    assert.doesNotMatch(zh, /要删的里面有 0 条/);
+    await dialog.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => /已删掉 1 条重复|Removed 1 duplicate/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const progress = await page.locator('#check-progress').innerText();
+    assert.match(progress, /已删掉 1 条重复/);
+    assert.match(progress, /这个范围现在没有重复组/);
+    assert.match(progress, /已保存的检查结果 0 条，其中失效 0 条/);
+    assert.match(progress, /留下的那条，链接结果还在/);
+    assert.match(progress, /笔记、摘要和标签还在这条上/);
+    assert.match(progress, /笔记和标签还跟着那一条/);
+    assert.doesNotMatch(progress, /已保存的检查结果 3 条/);
+    assert.doesNotMatch(progress, /其中失效 1 条/);
+    const left = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.title));
+    assert.deepEqual(left.sort(), ['Kept open', 'Other gone']);
+    assert.equal(await page.evaluate(() => window.testData.metadata['kept-open'].note), 'reed note');
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
