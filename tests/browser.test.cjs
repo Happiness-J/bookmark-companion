@@ -1605,6 +1605,7 @@ test('changing the address or a preset says the old index stays and engines are 
     assert.equal(built, 1);
     await page.locator('#ai-endpoint').fill('https://other.example/v1');
     await page.locator('#ai-endpoint').blur();
+    await page.locator('#ai-endpoint').dispatchEvent('change');
     await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').includes('The address changed'));
     const moved = await page.locator('#semantic-status').textContent();
     assert.match(moved, /previous address stays/);
@@ -23681,6 +23682,204 @@ test('a folder-scoped search keeps its hint, pause and note boundary across a re
 
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('profiles, folder rules and keyboard focus keep the draft and the named move list', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').waitFor({ state: 'visible' });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('secret-key');
+    await page.locator('#profile-name').fill('Guide setup');
+    await page.locator('#save-profile').click();
+    await page.locator('#advanced-settings > summary').click();
+    await page.locator('#ai-status').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.match(await page.locator('#ai-status').innerText(), /The key is not saved/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles || []).includes('secret')), false);
+    await page.locator('#profile-name').fill('Guide setup renamed');
+    await page.locator('#ai-model').fill('guide-model-b');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('Renamed this profile'));
+    await page.locator('#profile-select').selectOption({ index: 0 });
+    await page.locator('#profile-name').fill('Second setup');
+    await page.locator('#ai-endpoint').fill('https://pair.example/v2');
+    await page.locator('#ai-model').fill('second-model');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('2 profiles saved'));
+    await page.locator('#profile-select').selectOption({ label: 'Guide setup renamed' });
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('key is cleared'));
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://pair.example/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'guide-model-b');
+    assert.match(await page.locator('#ai-status').innerText(), /not used for this model/);
+    await page.locator('#profile-name').fill('Second setup');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('already has that name'));
+    assert.match(await page.locator('#toast').innerText(), /The key is not saved/);
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).map(item => item.name).sort().join('|')), 'Guide setup renamed|Second setup');
+    await page.locator('#profile-select').selectOption({ label: 'Second setup' });
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('deleted from this device'));
+    assert.match(await page.locator('#ai-status').innerText(), /The key was never stored/);
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://pair.example/v2');
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).map(item => item.name).join('|')), 'Guide setup renamed');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('密钥本来就没保存'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && (document.querySelector('#ai-status')?.textContent || '').includes('The key was never stored'));
+
+    await page.locator('#protected-folder').waitFor({ state: 'visible' });
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#rule-noCheck').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /This one is on/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.match(await page.locator('#protection-status').innerText(), /“Bookmarks bar \/ Drawer”/);
+    assert.equal(await page.locator('#protection-status').getAttribute('aria-live'), 'polite');
+    await page.locator('#rule-noSearch').check();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('not saved yet'));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('还没保存'));
+    const draftZh = await page.evaluate(() => ({
+      folder: document.querySelector('#protected-folder')?.selectedOptions?.[0]?.textContent || '',
+      noCheck: document.querySelector('#rule-noCheck')?.checked === true,
+      noSearch: document.querySelector('#rule-noSearch')?.checked === true,
+      protect: document.querySelector('#rule-protect')?.checked === true,
+      saved: window.testData.protectionRules?.drawer || null,
+    }));
+    assert.equal(draftZh.folder, 'Bookmarks bar / Drawer');
+    assert.equal(draftZh.noCheck, true);
+    assert.equal(draftZh.noSearch, true);
+    assert.equal(draftZh.protect, false);
+    assert.equal(draftZh.saved.noSearch, false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && (document.querySelector('#protection-status')?.textContent || '').includes('not saved yet'));
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /This one is on/.test(document.querySelector('#protection-status')?.textContent || ''));
+    const savedRules = await page.evaluate(() => window.testData.protectionRules?.drawer || null);
+    assert.equal(savedRules.noCheck, true);
+    assert.equal(savedRules.noSearch, true);
+    assert.equal(savedRules.protect, false);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /This one is on/.test(document.querySelector('#protection-status')?.textContent || ''));
+    const afterReload = await page.evaluate(() => ({
+      folder: document.querySelector('#protected-folder')?.selectedOptions?.[0]?.textContent || '',
+      noCheck: document.querySelector('#rule-noCheck')?.checked === true,
+      noSearch: document.querySelector('#rule-noSearch')?.checked === true,
+      status: document.querySelector('#protection-status')?.textContent || '',
+    }));
+    assert.equal(afterReload.folder, 'Bookmarks bar / Drawer');
+    assert.equal(afterReload.noCheck, true);
+    assert.equal(afterReload.noSearch, true);
+    assert.match(afterReload.status, /“Bookmarks bar \/ Drawer”/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /这一条写在/.test(document.querySelector('#protection-status')?.textContent || ''));
+    assert.match(await page.locator('#protection-status').innerText(), /「Bookmarks bar \/ Drawer」/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /This one is on/.test(document.querySelector('#protection-status')?.textContent || ''));
+
+    await page.locator('#protected-folder').selectOption({ label: 'Bookmarks bar / Locked' });
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /This one is on “Bookmarks bar \/ Locked”/.test(document.querySelector('#protection-status')?.textContent || ''));
+        assert.equal(await page.evaluate(() => window.testData.protectionRules?.drawer?.protect === true), false);
+    assert.equal(await page.evaluate(() => window.testData.protectionRules?.locked?.protect === true), true);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Kept page');
+    const keptRow = page.locator('#library-list .bookmark-row').filter({ hasText: 'Kept page' });
+    await keptRow.waitFor();
+    await keptRow.locator('.move-select').focus();
+    const options = await keptRow.locator('.move-select option').allTextContents();
+    assert.equal(options.some(text => text.includes('Locked')), false);
+    assert.match(await keptRow.locator('.move-left-out').innerText(), /“Bookmarks bar \/ Locked”/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'kept')), true);
+
+    await keptRow.locator('.move-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').waitFor();
+    const trap = [];
+    for (let step = 0; step < 5; step += 1) {
+      trap.push(await page.evaluate(() => ({
+        inside: Boolean(document.querySelector('#action-confirm')?.contains(document.activeElement)),
+        modal: document.querySelector('#action-confirm')?.getAttribute('aria-modal') || '',
+        name: (document.activeElement?.textContent || '').trim(),
+      })));
+      await page.keyboard.press('Tab');
+    }
+    if (!trap.every(item => item.inside && item.modal === 'true')) throw new Error(JSON.stringify(trap));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.match(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') || ''), /Another folder/);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'kept')), true);
+
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#refresh-button').focus();
+    await page.keyboard.press('Tab');
+    const ring = await page.evaluate(() => {
+      const active = document.activeElement;
+      const box = active?.getBoundingClientRect();
+      const style = active ? getComputedStyle(active) : null;
+      return {
+        visible: Boolean(active?.matches(':focus-visible')),
+        outline: style?.outlineStyle || '',
+        width: Number.parseFloat(style?.outlineWidth || '0'),
+        inView: Boolean(box && box.bottom > 0 && box.top < window.innerHeight && box.right <= window.innerWidth + 2),
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+      };
+    });
+    assert.equal(ring.visible, true);
+    assert.notEqual(ring.outline, 'none');
+    assert.ok(ring.width >= 2);
+    assert.equal(ring.inView, true);
+    assert.equal(ring.overflow, false);
+    const live = await page.evaluate(() => [...document.querySelectorAll('[role="status"][aria-live="polite"]')].map(node => node.id));
+    assert.ok(live.includes('library-count'));
+    assert.ok(live.includes('toast'));
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

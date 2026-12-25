@@ -987,7 +987,8 @@ function showView(name) {
     aiTargetId = null;
     const status = $('#ai-status');
     if (status) status.textContent = '';
-  }
+  } else if ($('#protection-status')?.dataset.state === 'draft') showProtectionDraftStatus($('#protection-status').dataset.draftPeer === '1');
+  else restoreProtectionStatus();
   paintRunAiLabel();
   document.querySelectorAll('[data-view]').forEach(node => {
     const on = node.dataset.view === name;
@@ -1062,14 +1063,16 @@ function updateScopeOptions() {
   }
   const protectedSelect = $('#protected-folder');
   const remembered = readProtectionStatusMemory();
-  const protectedId = protectedSelect.dataset.chosen || protectedSelect.value || remembered?.folderId || '';
+  const protectedId = protectedSelect.value || protectedSelect.dataset.chosen || remembered?.folderId || '';
+  const heldDraft = protectionDraft && protectionDraft.id === protectedId && protectionChecksDiffer(protectionDraft.checks, protectionChecksFor(protectedId)) ? protectionDraft : null;
   protectedSelect.replaceChildren();
   for (const folder of allFolders) { const option = el('option','',folder.path); option.value = folder.id; protectedSelect.append(option); }
   if ([...protectedSelect.options].some(option => option.value === protectedId)) protectedSelect.value = protectedId;
   if (protectedSelect.value) protectedSelect.dataset.chosen = protectedSelect.value;
-  protectionDraft = null;
+  protectionDraft = heldDraft;
   renderProtection();
-  restoreProtectionStatus();
+  if (heldDraft) showProtectionDraftStatus($('#protection-status')?.dataset.draftPeer === '1');
+  else restoreProtectionStatus();
 }
 
 function healthLineScope(detail) {
@@ -8800,11 +8803,17 @@ $('#apply-inbox').addEventListener('click',()=>applyInboxSuggestions());
 $('#skip-shown-suggestions')?.addEventListener('click', event => skipShownSuggestions(event.currentTarget));
 $('#apply-suggestions').addEventListener('click',()=>applySelectedSuggestions());
 $('#protected-folder').addEventListener('change', () => {
-  protectionDraft = null;
   const select = $('#protected-folder');
-  if (select?.value) select.dataset.chosen = select.value;
+  const nextId = select?.value || '';
+  protectionDraft = null;
+  if (nextId) select.dataset.chosen = nextId;
   const node = $('#protection-status');
-  if (node?.dataset.state === 'draft') { delete node.dataset.state; node.textContent = ''; }
+  if (node?.dataset.state === 'draft') {
+    delete node.dataset.state;
+    delete node.dataset.draftPeer;
+    delete node.dataset.viewLanguage;
+    node.textContent = '';
+  }
   renderProtection();
   restoreProtectionStatus();
 });
@@ -8842,7 +8851,7 @@ function restoreProtectionStatus() {
   const state = node.dataset.state || memory?.state || '';
   if (state !== 'saved' && state !== 'cleared' && state !== 'all') return;
   const folderId = node.dataset.folderId || memory?.folderId || select.value || '';
-  if (folderId && [...select.options].some(option => option.value === folderId) && select.value !== folderId) {
+  if (!node.dataset.state && !select.value && folderId && [...select.options].some(option => option.value === folderId)) {
     select.value = folderId;
     renderProtection();
   }
@@ -8951,8 +8960,6 @@ $('#save-protection').addEventListener('click',async()=>{
     return toast(welcomeRuleCopy(), { key: 'welcomeRules' });
   }
   const folderSelect = $('#protected-folder');
-  const chosenId = folderSelect?.dataset.chosen || '';
-  if (chosenId && [...folderSelect.options].some(option => option.value === chosenId)) folderSelect.value = chosenId;
   const id = folderSelect.value; if (!id || operationActive || analysisController || semanticActive || aiSingleActive) return;
   const values = Object.fromEntries(RULES.map(rule=>[rule,$(`#rule-${rule}`).checked]));
   const active = RULES.some(rule => values[rule]);
@@ -9389,7 +9396,12 @@ function switchLanguage() {
   }
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (language !== next) return;
-    if (protectionDraft) showProtectionDraftStatus();
+    const statusNode = $('#protection-status');
+    const chosenId = $('#protected-folder')?.value || '';
+    const boxesDiffer = chosenId && protectionChecksDiffer(currentProtectionChecks(), protectionChecksFor(chosenId));
+    if (protectionDraft && boxesDiffer) showProtectionDraftStatus(statusNode?.dataset.draftPeer === '1');
+    else if (statusNode?.dataset.state === 'peer') showProtectionPeerStatus();
+    else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved');
     else restoreProtectionStatus();
     if (languageChoice === next) noteLanguageChoice('');
     if (view === 'organize') showBatchResult();
@@ -9408,7 +9420,16 @@ function switchLanguage() {
     const node = toast(storageFailureText(error, 'language'));
     if (node) node.dataset.storageFailure = `${storageQuotaError(error) ? 'quota' : 'write'}:language`;
   });
-  languageSave.finally(() => { delete document.documentElement.dataset.languageSave; });
+  languageSave.finally(() => {
+    delete document.documentElement.dataset.languageSave;
+    if (language !== next) return;
+    const statusNode = $('#protection-status');
+    const chosenId = $('#protected-folder')?.value || '';
+    const boxesDiffer = chosenId && protectionChecksDiffer(currentProtectionChecks(), protectionChecksFor(chosenId));
+    if (protectionDraft && boxesDiffer) showProtectionDraftStatus(statusNode?.dataset.draftPeer === '1');
+    else if (statusNode?.dataset.state === 'peer') showProtectionPeerStatus();
+    else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved');
+  });
   document.documentElement.dataset.languageSave = '1';
 }
 $('#language-toggle').addEventListener('click', () => { switchLanguage(); });
