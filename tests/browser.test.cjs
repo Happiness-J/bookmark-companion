@@ -20815,7 +20815,7 @@ test('export round-trip, a bad file, and bookmark access leaving and coming back
     assert.equal(html.includes('violet note'), false);
     assert.equal(html.includes('short brief'), false);
     assert.equal(html.includes('Guide'), false);
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('3 bookmarks and 2 folders'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('3 bookmarks and 2 folders.'));
     assert.match(await page.locator('#toast').innerText(), /does not contain notes/);
     const csvDownload = await Promise.all([
       page.waitForEvent('download'),
@@ -22133,7 +22133,7 @@ test('import and export name a chosen file, an unreadable file, a large file, an
       page.waitForEvent('download'),
       page.locator('#export-data').click(),
     ]).then(([file]) => file);
-    await page.waitForFunction(() => /download list does not show/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.waitForFunction(() => /bookmark-companion-data-/.test(document.querySelector('#toast')?.textContent || ''));
     const dataToast = await page.locator('#toast').innerText();
     assert.match(dataToast, /bookmark-companion-data-/);
     assert.doesNotMatch(dataToast, /secret-key-value|violet note/);
@@ -24667,6 +24667,126 @@ test('a duplicate confirm keeps note and tag counts after the language switches'
     assert.equal(await page.evaluate(() => window.testData.metadata['kept-open'].note), 'reed note');
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
+
+test('an export toast rewrites after the language changes and names one folder', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'again', title: 'Kept page again', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 30 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = { kept: { note: 'violet note', tags: ['Guide'] } };
+      window.testData.profiles = [
+        { id: 'plain', name: 'Plain', baseUrl: 'https://ai.example/v1', model: 'mock' },
+        { id: 'keyed', name: 'Keyed', baseUrl: 'https://ai.example/v1', model: 'mock', apiKey: 'secret-key-value' },
+      ];
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    const htmlDownload = page.waitForEvent('download');
+    await page.locator('#export-bookmarks').click();
+    const htmlFile = await htmlDownload;
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('violet note'), false);
+    assert.equal(html.includes('secret-key-value'), false);
+    assert.equal(html.includes('Aside page'), false);
+    const htmlName = htmlFile.suggestedFilename();
+    await page.evaluate(filename => {
+      window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }];
+    }, htmlName);
+    await page.waitForFunction(() => /This HTML file has 2 bookmarks and 1 folder\./.test(document.querySelector('#toast')?.textContent || ''));
+    const english = await page.locator('#toast').innerText();
+    assert.match(english, new RegExp(htmlName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(english, /1 folders/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /这个 HTML 有 2 条书签、1 个目录/.test(document.querySelector('#toast')?.textContent || ''));
+    const chinese = await page.locator('#toast').innerText();
+    assert.match(chinese, /重复网址按每条书签各写一次/);
+    assert.match(chinese, new RegExp(htmlName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(chinese, /This HTML file has/);
+    assert.doesNotMatch(chinese, /Drawer/);
+    const csvDownload = page.waitForEvent('download');
+    await page.locator('#export-bookmarks-csv').click();
+    const csvFile = await csvDownload;
+    const csv = readFileSync(await csvFile.path(), 'utf8');
+    assert.equal(csv.trim().split('\n').length, 2);
+    assert.equal(csv.includes('Aside page'), true);
+    assert.equal(csv.includes('Kept page'), false);
+    assert.equal(csv.includes('violet note'), false);
+    assert.equal(csv.includes('secret-key-value'), false);
+    await page.evaluate(filename => {
+      window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }];
+    }, csvFile.suggestedFilename());
+    await page.waitForFunction(() => /这个 CSV 有 1 条/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.waitForFunction(() => /This CSV has 1 bookmark\./.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /does not contain notes, summaries or tags/);
+    assert.doesNotMatch(await page.locator('#toast').innerText(), /这个 CSV/);
+    const dataDownload = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const dataFile = await dataDownload;
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    assert.equal(payload.metadata.kept.note, 'violet note');
+    assert.equal(JSON.stringify(payload).includes('secret-key-value'), false);
+    assert.equal(JSON.stringify(payload).includes('Kept page'), false);
+    await page.evaluate(filename => {
+      window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }];
+    }, dataFile.suggestedFilename());
+    await page.waitForFunction(() => /This JSON file has/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /这个 JSON 有/.test(document.querySelector('#toast')?.textContent || ''));
+    const jsonToast = await page.locator('#toast').innerText();
+    assert.match(jsonToast, /1 条笔记/);
+    assert.match(jsonToast, /因此这次没有写入 1 条/);
+    assert.doesNotMatch(jsonToast, /secret-key-value|violet note|This JSON file has/);
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
