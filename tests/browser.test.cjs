@@ -24085,3 +24085,186 @@ test('removing a duplicate with a saved result recounts the broken marks after a
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('import and export name a blocked chooser, an unread file, a huge file, and a same-name download', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'again', title: 'Kept page again', url: 'https://pair.example/kept', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = { kept: { note: 'violet note', summary: 'short brief', tags: ['Guide'] } };
+      window.testData.profiles = [
+        { id: 'plain', name: 'Plain', baseUrl: 'https://ai.example/v1', model: 'mock' },
+        { id: 'keyed', name: 'Keyed', baseUrl: 'https://ai.example/v1', model: 'mock', apiKey: 'secret-key-value' },
+      ];
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('2 bookmarks'));
+    await page.locator('[data-view="settings"]').click();
+    const htmlDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlDownload.path(), 'utf8');
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('violet note'), false);
+    assert.equal(html.includes('secret-key-value'), false);
+    const htmlName = htmlDownload.suggestedFilename();
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name), htmlName);
+    const csvDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks-csv').click(),
+    ]).then(([file]) => file);
+    const csv = readFileSync(await csvDownload.path(), 'utf8');
+    assert.equal(csv.trim().split('\n').length, 3);
+    assert.equal(csv.includes('secret-key-value'), false);
+    await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name), csvDownload.suggestedFilename());
+    await page.evaluate(() => {
+      const picker = document.querySelector('#import-bookmarks-file');
+      picker.click = () => { throw new Error('chooser blocked'); };
+    });
+    await page.locator('#import-bookmarks').click();
+    await page.waitForFunction(() => /file chooser could not be opened/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /stays 2 bookmarks/);
+    assert.doesNotMatch(await page.locator('#toast').innerText(), /No file was chosen/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('文件选择器打不开'));
+    assert.match(await page.locator('#toast').innerText(), /还是 2 条/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const reads = [];
+    await page.evaluate(() => { window.__importReads = []; });
+    const offer = async body => {
+      await page.evaluate(fileBody => {
+        window.__bookmarkImportOffer = {
+          file: {
+            name: fileBody.name,
+            size: fileBody.size,
+            text: () => {
+              window.__importReads.push(fileBody.name);
+              if (fileBody.unreadable) return Promise.reject(new Error('unreadable'));
+              return Promise.resolve(fileBody.text || '');
+            },
+          },
+        };
+        document.querySelector('#import-bookmarks').click();
+        delete window.__bookmarkImportOffer;
+      }, body);
+    };
+    await offer({ name: 'blank.html', size: 3, text: '   ' });
+    await page.waitForFunction(() => /This file is empty/.test(document.querySelector('#toast')?.textContent || ''));
+    await offer({ name: 'notes.html', size: 40, text: '<!DOCTYPE html><title>Notes</title>' });
+    await page.waitForFunction(() => /not a bookmark file/.test(document.querySelector('#toast')?.textContent || ''));
+    await offer({ name: 'broken.html', size: 12, unreadable: true });
+    await page.waitForFunction(() => /could not be read/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /stays 2 bookmarks/);
+    await offer({ name: 'huge.html', size: 9 * 1024 * 1024, text: '<!DOCTYPE NETSCAPE-Bookmark-file-1>' });
+    await page.waitForFunction(() => /larger than 8 MB/.test(document.querySelector('#toast')?.textContent || ''));
+    const readNames = await page.evaluate(() => window.__importReads.slice());
+    assert.equal(readNames.includes('huge.html'), false);
+    assert.deepEqual(readNames.filter(name => name === 'broken.html').length, 1);
+    await page.evaluate(source => {
+      const picker = document.querySelector('#import-bookmarks-file');
+      const file = new File([source], 'round.html', { type: 'text/html' });
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      const original = window.chrome.bookmarks.getTree;
+      window.chrome.bookmarks.getTree = () => new Promise(resolve => {
+        window.releaseImportTree = () => {
+          window.chrome.bookmarks.getTree = original;
+          resolve(original());
+        };
+      });
+      picker.files = transfer.files;
+      picker.dispatchEvent(new Event('change'));
+    }, html);
+    await page.waitForFunction(() => typeof window.releaseImportTree === 'function');
+    await page.evaluate(async source => {
+      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
+      const stack = ['1'];
+      for (const line of source.split('\n')) {
+        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+        if (folder) {
+          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+          stack.push(created.id);
+        } else if (link && link[1]) {
+          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+        }
+        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+      }
+      window.releaseImportTree();
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }, html);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    await page.waitForFunction(() => /The library now has 4 bookmarks/.test(document.querySelector('#import-notice')?.textContent || ''));
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /2 added/);
+    assert.match(notice, /already existed/);
+    const count = await page.evaluate(() => {
+      const walk = node => (node.children || []).reduce((sum, child) => sum + (child.url ? 1 : walk(child)), 0);
+      return walk(window.testTree[0]);
+    });
+    assert.equal(count, 4);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(name => {
+      window.testDownloads = [
+        { filename: `/tmp/${name}`, state: 'interrupted', startTime: '2026-12-26T02:05:00.000Z' },
+        { filename: `/tmp/${name}`, state: 'complete', startTime: '2026-12-26T02:04:00.000Z' },
+      ];
+    }, htmlName);
+    await page.locator('#export-bookmarks').click();
+    await page.waitForFunction(() => /download list does not show/.test(document.querySelector('#toast')?.textContent || ''));
+    const shadowed = await page.locator('#toast').innerText();
+    assert.match(shadowed, new RegExp(htmlName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(shadowed, /This HTML file has/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(name => {
+      window.testDownloads = [
+        { filename: `/tmp/${name}`, state: 'interrupted', startTime: '2026-12-26T02:05:00.000Z' },
+        { filename: `/tmp/${name}`, state: 'complete', startTime: '2026-12-26T02:04:00.000Z' },
+      ];
+    }, htmlName);
+    await page.locator('#export-bookmarks').click();
+    await page.waitForFunction(() => /如果下载列表里没有这个名字/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), new RegExp(htmlName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

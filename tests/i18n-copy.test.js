@@ -1120,6 +1120,10 @@ test('an empty or unreadable import keeps the count in both languages', () => {
   assert.match(app, /const welcome = hasBookmarkPermission \? '' : welcomeStepCopy\(\)/);
   assert.match(app, /访问已经允许，欢迎卡不在这一步里/);
   assert.match(app, /the welcome card is not part of this step/);
+  assert.match(app, /文件选择器打不开，所以没有导入/);
+  assert.match(app, /The file chooser could not be opened, so nothing was imported/);
+  assert.match(app, /error\?\.message === 'large' \? 'large' : 'read'/);
+  assert.match(app, /buffer\.byteLength > IMPORT_TEXT_LIMIT/);
 });
 
 test('the install guide names the current page in both languages', () => {
