@@ -2124,17 +2124,31 @@ function analysisHealthFacts(candidates) {
   const sending = new Set((candidates || []).map(item => item.id));
   const readable = item => readableHealthCheck(checks[item.id]);
   const broken = item => readable(item) && healthFilterKey(checks[item.id]) === 'failed';
+  const lookAgain = item => readable(item) && healthFilterKey(checks[item.id]) === 'review';
   const inScope = scopedBookmarks.filter(readable);
   const brokenInScope = scopedBookmarks.filter(broken);
+  const lookAgainInScope = scopedBookmarks.filter(lookAgain);
   const brokenSent = brokenInScope.filter(item => sending.has(item.id));
-  return { checked: inScope.length, broken: brokenInScope.length, brokenSent: brokenSent.length };
+  const lookAgainSent = lookAgainInScope.filter(item => sending.has(item.id));
+  return {
+    checked: inScope.length,
+    broken: brokenInScope.length,
+    brokenSent: brokenSent.length,
+    review: lookAgainInScope.length,
+    reviewSent: lookAgainSent.length,
+  };
 }
 function analysisHealthNote(facts) {
   if (!facts) return '';
   const zh = language === 'zh';
+  const review = Number(facts.review) || 0;
+  const reviewSent = Number(facts.reviewSent) || 0;
+  const reviewLine = zh
+    ? (review ? `另外 ${review} 条是待复查，不是打不开，这次分析含其中 ${reviewSent} 条。` : '')
+    : (review ? ` ${englishCount(review, 'saved check')} ${review === 1 ? 'asks' : 'ask'} for another look and ${review === 1 ? 'is' : 'are'} not counted as a link that did not open. This analysis includes ${englishCount(reviewSent, 'one', 'of those')}.` : '');
   return zh
-    ? `同一范围里已有链接结果 ${facts.checked} 条，其中失效 ${facts.broken} 条。这次分析含失效 ${facts.brokenSent} 条。失效标记和目录建议一起留着，暂停或恢复后按这个范围重数，不按待处理条数重数。`
-    : `The same scope already has ${englishCount(facts.checked, 'link result')}, including ${englishCount(facts.broken, 'link that did not open', 'links that did not open')}. This analysis includes ${englishCount(facts.brokenSent, 'link that did not open', 'links that did not open')}. A broken mark stays beside the folder suggestion. Pause and resume recount this scope, not the review count.`;
+    ? `同一范围里已有链接结果 ${facts.checked} 条，其中打不开 ${facts.broken} 条。这次分析含打不开 ${facts.brokenSent} 条。${reviewLine}打不开的标记和目录建议一起留着，暂停或恢复后按这个范围重数，不按待处理条数重数。`
+    : `The same scope already has ${englishCount(facts.checked, 'link result')}, including ${englishCount(facts.broken, 'link that did not open', 'links that did not open')}. This analysis includes ${englishCount(facts.brokenSent, 'link that did not open', 'links that did not open')}.${reviewLine} A mark for a link that did not open stays beside the folder suggestion. Pause and resume recount this scope, not the review inbox count.`;
 }
 function analysisInboxNote(facts, kind) {
   if (!facts) return '';
@@ -9377,7 +9391,11 @@ function switchLanguage() {
   }
   if (heldFailure && $('#toast')) $('#toast').dataset.storageFailure = heldFailure;
   if (view === 'organize') showBatchResult();
-  if (view === 'inbox') renderInbox();
+  if (view === 'inbox') {
+    const inboxSelect = $('#inbox-template-select');
+    if (inboxSelect) inboxSelect.dataset.keepFilters = '1';
+    renderInbox();
+  }
   if (view === 'duplicates') renderDuplicates();
   const journeyToast = $('#toast');
   if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'suggestionUndoOne') {

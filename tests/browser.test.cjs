@@ -12313,7 +12313,7 @@ test('analysis names broken links in the same scope, and pause or resume recount
     if (!/same scope already has 2 link results/.test(start)) throw new Error('START:' + start);
     assert.match(start, /including 1 link that did not open/);
     assert.match(start, /This analysis includes 1 link that did not open/);
-    assert.match(start, /recount this scope, not the review count/);
+    assert.match(start, /recount this scope, not the review inbox count/);
     assert.doesNotMatch(start, /Gone page|Open page|Aside page|https:\/\/cross\.example/);
     const pausedContext = await browser.newContext({ locale: 'en-US' });
     await pausedContext.addInitScript(() => { window.testGrantDefault = true; });
@@ -12361,12 +12361,13 @@ test('analysis names broken links in the same scope, and pause or resume recount
     assert.match(progress, /Paused/);
     assert.match(progress, /including 1 link that did not open/);
     assert.match(progress, /This analysis includes 1 link that did not open/);
+    assert.doesNotMatch(progress, /another look/);
     await pausedPage.locator('[data-view="inbox"]').click();
     await pausedPage.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('Analysis is paused'));
     const paused = await pausedPage.locator('#inbox-count').innerText();
     assert.match(paused, /same scope already has 2 link results/);
     assert.match(paused, /not how many batches are not started/);
-    assert.match(paused, /not the review count/);
+    assert.match(paused, /not the review inbox count/);
     await pausedPage.locator('[data-view="settings"]').click();
     await pausedPage.locator('#advanced-settings').evaluate(node => { node.open = true; });
     await pausedPage.locator('#ai-endpoint').fill('https://ai.example/v1');
@@ -12378,15 +12379,16 @@ test('analysis names broken links in the same scope, and pause or resume recount
     const resumeToast = await pausedPage.locator('#toast').innerText();
     if (!/This analysis includes 1 link that did not open/.test(resume)) throw new Error('RESUME:' + resume + ' TOAST:' + resumeToast);
     assert.match(resume, /same scope already has 2 link results/);
-    assert.match(resume, /recount this scope, not the review count/);
+    assert.match(resume, /recount this scope, not the review inbox count/);
     assert.doesNotMatch(resume, /Gone page|Open page|https:\/\/cross\.example/);
     await pausedPage.locator('#language-toggle').click();
     await pausedPage.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('同一范围里已有链接结果 2 条'));
     const zh = await pausedPage.locator('#analysis-progress').innerText();
     assert.match(zh, /已暂停/);
-    assert.match(zh, /其中失效 1 条/);
-    assert.match(zh, /这次分析含失效 1 条/);
+    assert.match(zh, /其中打不开 1 条/);
+    assert.match(zh, /这次分析含打不开 1 条/);
     assert.match(zh, /按这个范围重数，不按待处理条数重数/);
+    assert.doesNotMatch(zh, /待复查/);
     await pausedPage.locator('[data-view="organize"]').click();
     const zhRow = await pausedPage.locator('#organize-list .bookmark-row', { hasText: 'Gone page' }).innerText();
     assert.match(zhRow, /打不开/);
@@ -23878,6 +23880,125 @@ test('profiles, folder rules and keyboard focus keep the draft and the named mov
     const live = await page.evaluate(() => [...document.querySelectorAll('[role="status"][aria-live="polite"]')].map(node => node.id));
     assert.ok(live.includes('library-count'));
     assert.ok(live.includes('toast'));
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a large paused analysis separates links to look at again from links that did not open, and the inbox page stays at 100', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const shelf = [];
+    for (let i = 1; i <= 105; i += 1) {
+      shelf.push({ id: `p${i}`, title: `Pile ${i}`, url: `https://batch.example/pile/${i}`, parentId: 'shelf', index: i - 1, dateAdded: 4000 + i });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'anchor', title: 'Anchor page', url: 'https://batch.example/anchor', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+    ] }] }];
+    const jobBookmarks = shelf.map(item => ({ id: item.id, title: item.title, url: item.url, path: 'Bookmarks bar / Shelf', parentId: 'shelf' }));
+    const metadata = {};
+    for (let i = 1; i <= 105; i += 1) metadata[`p${i}`] = { suggestedFolderId: 'drawer' };
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      const shelf = [];
+      for (let i = 1; i <= 105; i += 1) shelf.push({ id: `p${i}`, title: `Pile ${i}`, url: `https://batch.example/pile/${i}`, path: 'Bookmarks bar / Shelf', parentId: 'shelf' });
+      const metadata = {};
+      for (let i = 1; i <= 105; i += 1) metadata[`p${i}`] = { suggestedFolderId: 'drawer' };
+      window.testData.analysisJob = {
+        version: 1,
+        jobId: '44444444-4444-4444-8444-444444444444',
+        scopeId: 'shelf',
+        modelId: JSON.stringify(['https://ai.example/v1', 'batch-model']),
+        includePageContent: false,
+        bookmarks: shelf,
+        definitionHash: 'd'.repeat(64),
+        pending: [2, 3, 4, 5],
+        processing: [],
+        complete: [0],
+        failed: [{ batchIndex: 1, code: 'cancelled' }],
+        current: null,
+      };
+      window.testData.metadata = metadata;
+      window.testData.language = 'en';
+      window.testData.newBookmarksSince = 5000;
+      window.testData.checks = {
+        p1: { status: 'not-found', kind: 'not-found', checkedAt: 1 },
+        p2: { status: 'auth', kind: 'auth', checkedAt: 1 },
+        p3: { status: 'blocked', kind: 'blocked', checkedAt: 1 },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('105 items to review'));
+    const count = await page.locator('#inbox-count').innerText();
+    assert.match(count, /in “Bookmarks bar \/ Shelf”/);
+    assert.match(count, /105 items to review · 100 listed/);
+    assert.match(count, /including 1 link that did not open/);
+    assert.match(count, /2 saved checks ask for another look/);
+    assert.match(count, /This analysis includes 1 link that did not open/);
+    assert.match(count, /This analysis includes 2 of those/);
+    assert.match(count, /not the review inbox count/);
+    assert.match(count, /not the 20 in one batch/);
+    assert.doesNotMatch(count, /Pile 1|https:\/\/batch\.example/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 100);
+    assert.match(await page.locator('#inbox-list .load-more').innerText(), /100 \/ 105/);
+    await page.locator('#inbox-list .load-more').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('105 listed'));
+    const more = await page.locator('#inbox-count').innerText();
+    assert.match(more, /this page lists 105, not the 20 in one batch/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 105);
+    assert.equal(await page.locator('#inbox-list .load-more').count(), 0);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForTimeout(800);
+    const zhEarly = await page.locator('#inbox-count').innerText();
+    if (!zhEarly.includes('打不开 1 条')) throw new Error('ZH:' + zhEarly.slice(0, 800));
+    const zh = await page.locator('#inbox-count').innerText();
+    assert.match(zh, /105 条待处理 · 已列出 105/);
+    assert.match(zh, /其中打不开 1 条/);
+    assert.match(zh, /这次分析含打不开 1 条/);
+    assert.match(zh, /另外 2 条是待复查，不是打不开，这次分析含其中 2 条/);
+    assert.match(zh, /不按待处理条数重数/);
+    assert.doesNotMatch(zh, /其中失效/);
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('3 条待处理'));
+    const filtered = await page.locator('#inbox-count').innerText();
+    assert.match(filtered, /已列出 3/);
+    assert.match(filtered, /这一页列出 3 条，不是这一批的 20 条/);
+    assert.match(filtered, /另外 2 条是待复查/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    const treeNow = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.length);
+    assert.equal(treeNow, 105);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
