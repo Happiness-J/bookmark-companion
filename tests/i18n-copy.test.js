@@ -539,8 +539,12 @@ test('link check, duplicates and activity say the same thing in HTML and both la
   assert.equal(strings.zh.healthRemove, '删除书签');
   assert.match(strings.en.healthRemoveBody, /never deletes/);
   assert.match(strings.en.healthRemoveBody, /deleted or moved/);
+  assert.match(strings.en.healthRemoveBody, /come back only if you restore it/);
   assert.match(strings.zh.healthRemoveBody, /不会删除书签/);
   assert.match(strings.zh.healthRemoveBody, /删掉或移走/);
+  assert.match(strings.zh.healthRemoveBody, /只有恢复才会回来/);
+  assert.match(strings.en.healthSearchRemove, /come back only if you restore it/);
+  assert.match(strings.zh.healthSearchRemove, /只有恢复才会回来/);
   assert.match(strings.en.healthRetryWorking, /other results stay/);
   assert.match(strings.zh.healthRetryWorking, /其余结果留着/);
   assert.match(strings.zh.healthPrivacyText, /单独标成跳转/);

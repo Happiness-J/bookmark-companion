@@ -23323,3 +23323,158 @@ test('duplicate keep, five link states, and health counts stay named in both lan
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a note, summary and tags survive a long refusal, a move, export, and a restored delete', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 0 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.testData.protectionRules = { held: { protect: true } }; });
+    await page.locator('#refresh-button').click();
+    const reed = () => page.locator('#library-list .bookmark-row').filter({ hasText: 'Reed page' });
+    await reed().getByRole('button', { name: 'Add note' }).click();
+    await reed().locator('[data-note-editor] textarea').fill('n'.repeat(4001));
+    await reed().locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => /over 4,000/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata?.reed?.note || ''), '');
+    await reed().locator('[data-note-editor] textarea').fill('reed note about ponds');
+    await reed().locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note about ponds');
+    await reed().getByRole('button', { name: 'Write summary' }).click();
+    await reed().locator('[data-summary-editor] textarea').fill('s'.repeat(2001));
+    await reed().locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => /over 2,000/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata?.reed?.summary || ''), '');
+    await reed().locator('[data-summary-editor] textarea').fill('hand brief about reeds');
+    await reed().locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.summary === 'hand brief about reeds');
+    await reed().getByRole('button', { name: 'Add tags' }).click();
+    await reed().locator('[data-tag-editor] input').fill('Guide, guide');
+    await reed().locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.tags?.join() === 'Guide');
+    assert.match(await page.locator('#toast').innerText(), /merged into one/);
+    await reed().getByRole('button', { name: 'Edit tags' }).click();
+    await reed().locator('[data-tag-editor] input').fill('');
+    await reed().locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => !window.testData.metadata?.reed?.tags);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.summary), 'hand brief about reeds');
+    await reed().getByRole('button', { name: 'Add tags' }).click();
+    await reed().locator('[data-tag-editor] input').fill('Guide, local');
+    await reed().locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.tags?.join() === 'Guide,local');
+    await page.locator('#search-input').fill('pair.example');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    await page.locator('#search-shared-tag').fill('pond');
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /cannot be moved or removed/);
+    await page.locator('#action-confirm button[data-confirm-language]').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const chinese = await page.locator('#action-confirm').innerText();
+    assert.match(chinese, /给列出的这些结果加上这个标签/);
+    assert.match(chinese, /不能移动或删除的有 1 条/);
+    assert.doesNotMatch(chinese, /bookmark/);
+    await page.locator('#action-confirm').getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => /没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata.held), undefined);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide', 'local']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /Added “pond”/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide', 'local', 'pond']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.held), undefined);
+    await page.locator('#search-input').fill('');
+    await page.locator('#search-input').fill('pair.example/reed');
+    await page.waitForFunction(() => {
+      const titles = [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent);
+      return titles.length === 1 && titles[0] === 'Reed page';
+    });
+    await page.locator('#search-move-listed').click();
+    await page.locator('#search-move-folder').waitFor();
+    await page.locator('#search-move-folder').selectOption('drawer');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /Moved 1/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => {
+      const drawer = window.testTree[0].children[0].children.find(item => item.id === 'drawer');
+      const moved = drawer.children.find(item => item.title === 'Reed page');
+      return Boolean(moved && window.testData.metadata[moved.id]?.note === 'reed note about ponds' && window.testData.metadata[moved.id]?.summary === 'hand brief about reeds');
+    }), true);
+    await page.locator('[data-view="settings"]').click();
+    const jsonDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await jsonDownload.path(), 'utf8'));
+    const exported = Object.values(payload.metadata).find(item => item.note === 'reed note about ponds');
+    assert.equal(exported.summary, 'hand brief about reeds');
+    assert.deepEqual(exported.tags, ['Guide', 'local', 'pond']);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('pair.example/reed');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    await page.locator('#library-list .bookmark-row').filter({ hasText: 'Reed page' }).getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /come back only if you restore it/);
+    assert.match(await page.locator('#action-confirm').innerText(), /This one can be removed/);
+    await page.locator('#action-confirm button[data-confirm-language]').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const removeCopy = await page.locator('#action-confirm').innerText();
+    assert.match(removeCopy, /只有恢复才会回来/);
+    assert.match(removeCopy, /这一条可以删除/);
+    assert.match(removeCopy, /确认后才会删/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => !window.testData.metadata.reed);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => Object.values(window.testData.metadata || {}).some(entry => entry.note === 'reed note about ponds'));
+    const restored = await page.evaluate(() => Object.values(window.testData.metadata).find(entry => entry.note === 'reed note about ponds'));
+    assert.equal(restored.summary, 'hand brief about reeds');
+    assert.deepEqual(restored.tags, ['Guide', 'local', 'pond']);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const broughtBack = await page.locator('#duplicates-list [data-duplicate-status]').innerText();
+    assert.match(broughtBack, /The note, the summary and the tags are back on this one/);
+    assert.match(broughtBack, /this bookmark is listed again/);
+    assert.doesNotMatch(broughtBack, /全部书签|待处理/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
