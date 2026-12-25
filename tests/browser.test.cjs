@@ -6354,7 +6354,7 @@ test('an update keeps old notes, rules, profiles and the index, and says so once
     assert.equal(await freshPage.locator('#onboarding').isVisible(), false);
     await freshPage.locator('#revoke-bookmarks').click();
     await freshPage.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
-    await freshPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('回到欢迎卡点「允许访问书签」'));
+    await freshPage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('欢迎卡回来了') && (document.querySelector('#toast')?.textContent || '').includes('现在停在「书签库」'));
     assert.equal(await freshPage.locator('#onboarding').isVisible(), true);
     assert.equal(await freshPage.evaluate(() => window.testData.newBookmarksSince), baseline);
     assert.match(await freshPage.locator('#library-list').innerText(), /允许访问书签/);
@@ -24380,6 +24380,84 @@ test('a shared tag recounts the current folder after the scope changes, in both 
     assert.match(recount, /Left 0 bookmarks untagged/);
     assert.match(recount, /this folder’s 0 bookmarks/);
     assert.doesNotMatch(recount, /Added “pond” to 1 bookmark/);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('revoking bookmark access rewrites the welcome card onto the page you open', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 760 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#onboarding').isVisible(), false);
+    await page.locator('#search-input').fill('Kept');
+    await page.waitForFunction(() => (document.querySelector('#search-scope-hint')?.textContent || '').includes('Searching every bookmark'));
+    await page.locator('#search-input').fill('');
+    await page.locator('#library-sort').selectOption('folder');
+    await page.locator('#search-input').fill('Kept');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === true && document.querySelector('#library-sort')?.value === 'folder');
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#engine-ddg').evaluate(node => node.click());
+    await page.locator('#revoke-bookmarks').evaluate(node => node.click());
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#action-confirm').innerText(), /Search-page reminders turn off/);
+    await page.locator('#action-confirm button').last().evaluate(node => node.click());
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'revoked');
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    assert.match(await page.locator('#welcome-rules').innerText(), /Step 1 of 2/);
+    assert.match(await page.locator('#toast').innerText(), /The welcome card is back/);
+    assert.match(await page.locator('#toast').innerText(), /This page is “Library”/);
+    assert.match(await page.locator('#library-list').innerText(), /cannot read titles/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'Kept');
+    assert.equal(await page.evaluate(() => window.testData.searchEnabled), false);
+    await page.locator('[data-view="settings"]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This page is “Settings & privacy”'));
+    assert.match(await page.locator('#welcome-rules').innerText(), /Step 1 of 2/);
+    assert.match(await page.locator('#permission-status').innerText(), /search engines can still be changed/);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#engine-ddg').isChecked(), true);
+    assert.equal(await page.locator('#engine-google').isChecked(), true);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#toast')?.textContent || '').includes('现在停在「设置与隐私」'));
+    assert.match(await page.locator('#welcome-rules').innerText(), /还在第 1 步/);
+    assert.match(await page.locator('#toast').innerText(), /欢迎卡回来了/);
+    assert.match(await page.locator('#action-confirm').count() ? '' : 'gone', /gone/);
+    const narrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(narrow <= 0, true);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
   } finally {
