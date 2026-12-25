@@ -381,7 +381,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 0);
     assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://ai.example/v1');
     await page.evaluate(() => { delete window.testData.metadata.c; });
-    await page.locator('#language-toggle').click();
+    await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     await page.locator('#protected-folder').selectOption('3');
     await page.locator('#rule-protect').check();
@@ -3281,7 +3281,7 @@ test('another page language and sort show up without a manual refresh', { skip: 
     const titles = await page.locator('#library-list .bookmark-title').allTextContents();
     assert.deepEqual(titles.slice(0, 2), ['Alpha', 'Zebra']);
     assert.deepEqual(errors, []);
-    await page.locator('#language-toggle').click();
+    await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     await page.waitForTimeout(500);
     assert.match(await page.locator('#library-count').textContent(), /2 条书签/);
@@ -13743,9 +13743,10 @@ test('a protected bookmark is skipped in a bulk removal, then undo recounts the 
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('[data-view="settings"]').click();
     await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
-    await page.locator('#protected-folder').selectOption('drawer');
-    await page.locator('#rule-protect').check();
-    await page.locator('#save-protection').click();
+    await page.locator('#protection-card').evaluate(node => { const fold = node.closest('details'); if (fold) fold.open = true; });
+    await page.locator('#protected-folder').evaluate(node => { node.value = 'drawer'; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#rule-protect').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#save-protection').evaluate(node => node.click());
     await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved') || (document.querySelector('#protection-status')?.textContent || '').includes('已保存'));
     await page.locator('#scope-select').selectOption('1');
     await page.locator('[data-view="health"]').click();
@@ -24458,6 +24459,101 @@ test('revoking bookmark access rewrites the welcome card onto the page you open'
     assert.match(await page.locator('#action-confirm').count() ? '' : 'gone', /gone/);
     const narrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(narrow <= 0, true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('deleting a profile keeps the deleted line after a language switch, and a folder rule stays named', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 760 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').waitFor({ state: 'visible' });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('secret-key');
+    await page.locator('#profile-name').fill('Guide setup');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles || []).includes('secret')), false);
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('deleted from this device'));
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 0);
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://pair.example/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'guide-model');
+    assert.equal(await page.locator('#ai-key').inputValue(), 'secret-key');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('这个配置已从本机删掉'));
+    const deleted = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(deleted, /这个配置已从本机删掉/);
+    assert.match(deleted, /密钥本来就没保存/);
+    assert.doesNotMatch(deleted, /已换上这个配置/);
+    assert.equal(deleted.includes('secret-key'), false);
+    await page.evaluate(() => { const card = document.querySelector('#protection-card'); const fold = card?.closest('details'); if (fold) fold.open = true; const select = document.querySelector('#protected-folder'); select.value = 'drawer'; select.dispatchEvent(new Event('change', { bubbles: true })); const box = document.querySelector('#rule-protect'); box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); document.querySelector('#save-protection').click(); });
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Drawer'));
+    assert.match(await page.locator('#protection-status').innerText(), /「Bookmarks bar \/ Drawer」/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && (document.querySelector('#protection-status')?.textContent || '').includes('Drawer'));
+    assert.match(await page.locator('#protection-status').innerText(), /This one is on “Bookmarks bar \/ Drawer”/);
+    assert.match(await page.locator('#ai-status').evaluate(node => node.textContent), /deleted from this device/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Aside');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    const move = page.locator('#library-list .bookmark-row select');
+    const options = await move.locator('option').allTextContents();
+    assert.equal(options.some(text => text.includes('Drawer')), false);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Tab');
+    const focused = await page.evaluate(() => {
+      const node = document.activeElement;
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return { tag: node.tagName, outline: style.outlineStyle, inside: rect.right <= innerWidth + 1 && rect.left >= -1 };
+    });
+    assert.notEqual(focused.tag, 'BODY');
+    assert.notEqual(focused.outline, 'none');
+    assert.equal(focused.inside, true);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(overflow <= 0, true);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
   } finally {

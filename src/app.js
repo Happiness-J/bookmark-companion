@@ -1597,12 +1597,16 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   else restoreProtectionStatus();
   const profileKind = $('#ai-status')?.dataset.providerStatus || '';
   if (profileKind === 'profile-saved') providerStatus('profile-saved', profileSavedCopy($('#ai-status')?.dataset.profileRenamed === '1'));
-  else if (profileKind === 'profile-deleted') providerStatus('profile-deleted', language === 'zh'
-    ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
-    : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
-  else if (profileKind === 'profile') providerStatus('profile', language === 'zh'
+  else if (profileKind === 'profile-deleted' || profileKind === 'profile') {
+    const selectedNow = savedProfileId();
+    const gone = profileKind === 'profile-deleted' ? !selectedNow || selectedNow === ($('#ai-status')?.dataset.deletedProfile || '') : !selectedNow;
+    if (gone) providerStatus('profile-deleted', language === 'zh'
+      ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
+      : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
+    else providerStatus('profile', language === 'zh'
     ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
-    : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
+      : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
+  }
   if (pendingPeerIndex && !peerBusy) {
     pendingPeerIndex = false;
     confirmPeerIndexGone().catch(()=>{});
@@ -9088,6 +9092,9 @@ $('#save-profile').addEventListener('click',async()=>{
 $('#profile-select').addEventListener('change',()=>{
   const profile = profiles.find(item=>item.id===$('#profile-select').value); if (!profile) return;
   $('#profile-name').value=profile.name; $('#ai-endpoint').value=profile.baseUrl; $('#ai-model').value=profile.model; $('#embedding-model').value=profile.embeddingModel || ''; $('#ai-key').value='';
+  const status = $('#ai-status');
+  if (status?.dataset.deletedProfile && status.dataset.deletedProfile !== profile.id) delete status.dataset.deletedProfile;
+  if (status?.dataset.providerStatus === 'profile-deleted' && status.dataset.deletedProfile !== profile.id) delete status.dataset.providerStatus;
   providerStatus('profile', language === 'zh'
     ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
     : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
@@ -9097,6 +9104,8 @@ $('#profile-select').addEventListener('change',()=>{
 $('#delete-profile').addEventListener('click',async()=>{
   const id = $('#profile-select').value; if (!id) return;
   profiles = (Array.isArray(profiles) ? profiles : []).filter(item=>item.id!==id); await chrome.storage.local.set({profiles}); renderProfiles();
+  const status = $('#ai-status');
+  if (status) status.dataset.deletedProfile = id;
   providerStatus('profile-deleted', language === 'zh'
     ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
     : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
