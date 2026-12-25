@@ -948,6 +948,7 @@ function rewriteHealthHold(text) {
     let detail = null;
     try { detail = JSON.parse(node?.dataset.duplicateRemoval || 'null'); } catch { detail = null; }
     if (!detail || !Number.isInteger(detail.count)) detail = { count: Number(removed[1] || removed[2]) };
+    else detail = { ...detail, healthFacts: duplicateHealthFacts() };
     return duplicateRemovalNote(detail);
   }
   if (/这个筛选里已删除|from this filter/.test(text)) {

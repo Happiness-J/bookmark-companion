@@ -24006,3 +24006,82 @@ test('a large paused analysis separates links to look at again from links that d
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('removing a duplicate with a saved result recounts the broken marks after a language switch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const added = 1720000000000;
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept-open', title: 'Kept open', url: 'https://lane.example/pair', parentId: 'shelf', index: 0, dateAdded: added },
+        { id: 'gone-copy', title: 'Gone copy', url: 'https://lane.example/pair', parentId: 'shelf', index: 1, dateAdded: added - 10 },
+        { id: 'other-gone', title: 'Other gone', url: 'https://lane.example/other', parentId: 'shelf', index: 2, dateAdded: added - 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { 'gone-copy': { note: 'reed note', tags: ['birch'] } };
+      window.testData.checks = {
+        'kept-open': { status: 'ok', kind: 'ok', checkedAt: 1 },
+        'gone-copy': { status: 'not-found', kind: 'not-found', checkedAt: 2, reviewFlaggedAt: 3 },
+        'other-gone': { status: 'not-found', kind: 'not-found', checkedAt: 4 },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    const card = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Kept open' });
+    await card.waitFor();
+    await card.locator('.bookmark-row').filter({ hasText: 'Kept open' }).locator('input[type="radio"]').check();
+    await card.locator('input[type="checkbox"]').check();
+    await page.getByRole('button', { name: 'Confirm and process 1 selected' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed 1 duplicate/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const before = await page.locator('#check-progress').innerText();
+    assert.match(before, /Saved checks: 2/);
+    assert.match(before, /including 1 link that did not open/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForTimeout(500);
+    const after = await page.locator('#check-progress').innerText();
+    assert.match(after, /已删掉 1 条重复/);
+    assert.match(after, /这个范围现在没有重复组/);
+    assert.match(after, /已保存的检查结果 0 条，其中失效 0 条/);
+    assert.match(after, /留下的那条，链接结果还在/);
+    assert.doesNotMatch(after, /已保存的检查结果 2 条/);
+    assert.doesNotMatch(after, /其中失效 1 条/);
+    const left = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.title));
+    assert.deepEqual(left.sort(), ['Kept open', 'Other gone']);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
