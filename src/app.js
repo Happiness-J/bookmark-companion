@@ -3873,23 +3873,23 @@ function deniedContinueCopy(name = view) {
   const zh = language === 'zh';
   const pages = {
     library: zh
-      ? '这一页可以继续：搜索先留空，语言和排序仍能改。书签库列不出标题、网址或目录。'
-      : 'You can continue on this page: leave search empty, and language and sort can still be changed. The library cannot list titles, addresses or folders.',
+      ? '这一页可以继续：搜索先留空，语言、排序和抓取网页正文仍能改。书签库列不出标题、网址或目录。'
+      : 'You can continue on this page: leave search empty, and language, sort and fetch page content can still be changed. The library cannot list titles, addresses or folders.',
     organize: zh
-      ? '这一页可以继续：目录建议先不列。语言和排序仍能改。没有移动。'
-      : 'You can continue on this page: folder suggestions stay unlisted. Language and sort can still be changed. Nothing was moved.',
+      ? '这一页可以继续：目录建议先不列。语言、排序和抓取网页正文仍能改。没有移动。'
+      : 'You can continue on this page: folder suggestions stay unlisted. Language, sort and fetch page content can still be changed. Nothing was moved.',
     duplicates: zh
-      ? '这一页可以继续：重复组先不列。语言和排序仍能改。没有删除。'
-      : 'You can continue on this page: duplicate groups stay unlisted. Language and sort can still be changed. Nothing was removed.',
+      ? '这一页可以继续：重复组先不列。语言、排序和抓取网页正文仍能改。没有删除。'
+      : 'You can continue on this page: duplicate groups stay unlisted. Language, sort and fetch page content can still be changed. Nothing was removed.',
     health: zh
-      ? '这一页可以继续：链接检查先不开。语言和排序仍能改。没有打开地址，也没有删除。'
-      : 'You can continue on this page: link check stays off. Language and sort can still be changed. No address was opened, and nothing was deleted.',
+      ? '这一页可以继续：链接检查先不开。语言、排序和抓取网页正文仍能改。没有打开地址，也没有删除。'
+      : 'You can continue on this page: link check stays off. Language, sort and fetch page content can still be changed. No address was opened, and nothing was deleted.',
     inbox: zh
-      ? '这一页可以继续：待处理先不列，新书签先不数。语言和排序仍能改。分析不会开始，也不会发送。'
-      : 'You can continue on this page: review inbox stays unlisted, and new bookmarks are not counted yet. Language and sort can still be changed. Analysis does not start and is not sent.',
+      ? '这一页可以继续：待处理先不列，新书签先不数。语言、排序和抓取网页正文仍能改。分析不会开始，也不会发送。'
+      : 'You can continue on this page: review inbox stays unlisted, and new bookmarks are not counted yet. Language, sort and fetch page content can still be changed. Analysis does not start and is not sent.',
     activity: zh
-      ? '这一页可以继续：操作记录先不逐条看。语言和排序仍能改。没有改动书签。'
-      : 'You can continue on this page: activity stays unread line by line. Language and sort can still be changed. No bookmark was changed.',
+      ? '这一页可以继续：操作记录先不逐条看。语言、排序和抓取网页正文仍能改。没有改动书签。'
+      : 'You can continue on this page: activity stays unread line by line. Language, sort and fetch page content can still be changed. No bookmark was changed.',
     settings: zh
       ? `这一页可以继续：语言、排序、授权后新添加、抓取网页正文和搜索引擎仍能改，插件数据仍可以导出。书签导出、链接检查和分析先停着。已保存的目录规则 ${phrase}，欢迎卡仍会数出条数。`
       : `You can continue on this page: language, sort, added-since-access, fetch page content and search engines can still be changed, and extension data can still be exported. Bookmark export, link check and analysis stay off. Saved folder rules: ${phrase}. This card still counts them.`,
