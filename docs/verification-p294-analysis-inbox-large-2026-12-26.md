@@ -23,6 +23,7 @@
 - 升版前 `npm run test:browser` 整组一次 169/0，约 491 秒。没有停住。
 - 升到 0.2.23 之后 `npm test` 310/0，约 1.7 秒。`npm run test:browser` 整组一次 169/0，约 510 秒。没有停住。
 - 附件 bookmark-companion-0.2.23.zip 265681 字节，sha256 f7e2ce7e9d7a725a317ee42d5a9e2533bfe1ee34689cb3a7e50ec8defa0a27f2。包内 manifest 是 0.2.23。
+- 发布后下载的附件与本地 zip 字节相同，265681 字节，sha256 相同。包内 manifest 仍是 0.2.23。
 - `tests/browser.test.cjs` 从 23887 行、168 个测试增到 24008 行、169 个测试。
 - 本轮 diff 与这份验证记录的隐私扫描无真命中。生产代码没有新增测试钩子。合成数据只用上面的目录和 batch.example。
 
