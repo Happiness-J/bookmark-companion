@@ -24792,3 +24792,93 @@ test('an export toast rewrites after the language changes and names one folder',
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('a saved summary and an open editor follow the language, and the note stays put', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Shelf' });
+    const reed = () => page.locator('#library-list .bookmark-row').filter({ hasText: 'Reed page' });
+    await reed().getByRole('button', { name: 'Add note' }).click();
+    await reed().locator('[data-note-editor] textarea').fill('reed note about ponds');
+    await reed().locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note about ponds');
+    await reed().getByRole('button', { name: 'Add tags' }).click();
+    await reed().locator('[data-tag-editor] input').fill('Guide');
+    await reed().locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.tags?.join() === 'Guide');
+    await reed().getByRole('button', { name: 'Write summary' }).click();
+    await reed().locator('[data-summary-editor] textarea').fill('hand brief about reeds');
+    await reed().locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.summary === 'hand brief about reeds');
+    await page.waitForFunction(() => /Summary saved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /The note and tags were not changed/);
+    assert.match(await page.locator('#toast').innerText(), /1 item has a note and 1 item has tags/);
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /摘要已保存/.test(document.querySelector('#toast')?.textContent || ''));
+    const saved = await page.locator('#toast').innerText();
+    assert.match(saved, /笔记和标签没有改动/);
+    assert.match(saved, /其中有笔记 0 条，有标签 0 条/);
+    assert.match(saved, /「Bookmarks bar \/ Drawer」/);
+    assert.doesNotMatch(saved, /Summary saved|1 item has/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Reed page'));
+    await reed().getByRole('button', { name: '改摘要' }).click();
+    const editor = reed().locator('[data-summary-editor]');
+    await editor.locator('textarea').fill('hand brief about reeds, still open');
+    assert.match(await editor.innerText(), /保存摘要/);
+    assert.match(await editor.innerText(), /留空再保存会去掉摘要/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const open = reed().locator('[data-summary-editor]');
+    await page.waitForFunction(() => /Save summary/.test(document.querySelector('[data-summary-editor]')?.textContent || ''));
+    assert.equal(await open.locator('textarea').inputValue(), 'hand brief about reeds, still open');
+    assert.match(await open.innerText(), /Saving an empty summary removes it/);
+    assert.match(await open.innerText(), /Cancel/);
+    assert.doesNotMatch(await open.innerText(), /保存摘要|取消/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.summary), 'hand brief about reeds');
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide']);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

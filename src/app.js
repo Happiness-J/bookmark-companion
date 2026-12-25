@@ -572,6 +572,11 @@ function syncBookmarkDenial() {
     placeToastAction(toastNode, { keep: true });
     return;
   }
+  if (toastNode.dataset.toastKey === 'summarySaved') {
+    toastNode.textContent = summarySavedCopy(args || {});
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
   if (toastNode.dataset.toastKey === 'noteInboxRecount') {
     const removedNow = args?.removed === true;
     const changedElsewhere = args?.elsewhere === true;
@@ -629,6 +634,26 @@ function editorDrafts() {
     };
   });
 }
+function rewriteOpenEditors() {
+  document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]').forEach(editor => {
+    const kind = editor.dataset.noteEditor ? 'note' : editor.dataset.tagEditor ? 'tag' : 'summary';
+    const zh = language === 'zh';
+    const hint = editor.querySelector('p.small');
+    const save = editor.querySelector('button[type="submit"]');
+    const cancel = [...editor.querySelectorAll('button')].find(button => button.type !== 'submit');
+    if (kind === 'note') {
+      if (hint) hint.textContent = zh ? '留空再保存会去掉笔记。摘要还在。最多 4000 字。按意思找不含这篇笔记；改笔记不会让已有向量失效。' : 'Saving an empty note removes it. A summary stays. 4,000 characters at most. Search by meaning does not include this note, and editing it does not make a saved vector stale.';
+      if (save) save.textContent = zh ? '保存笔记' : 'Save note';
+    } else if (kind === 'tag') {
+      if (hint) hint.textContent = zh ? '用逗号分开。同一个标签再写一次会并成一个，不另存一份。留空再保存会去掉标签。摘要还在。最多 8 个，每个最多 40 字。改标签不会改书签，也不会改摘要。保存后，以后的分析不会盖掉这些标签。' : 'Separate tags with commas. The same tag written again is merged into one and is not saved twice. Saving an empty field removes them. A summary stays. 8 tags at most, 40 characters each. Editing tags does not change the bookmark or the summary. After you save, a later analysis does not replace these tags.';
+      if (save) save.textContent = zh ? '保存标签' : 'Save tags';
+    } else {
+      if (hint) hint.textContent = zh ? '留空再保存会去掉摘要。笔记和标签还在。最多 2000 字。保存后，以后的分析不会盖掉这篇摘要。' : 'Saving an empty summary removes it. The note and tags stay. 2,000 characters at most. After you save, a later analysis does not replace this summary.';
+      if (save) save.textContent = zh ? '保存摘要' : 'Save summary';
+    }
+    if (cancel) cancel.textContent = zh ? '取消' : 'Cancel';
+  });
+}
 function restoreEditorDrafts(drafts) {
   for (const draft of drafts) {
     const bookmark = allBookmarks.find(item => item.id === draft.id) || scopedBookmarks.find(item => item.id === draft.id);
@@ -643,6 +668,7 @@ function restoreEditorDrafts(drafts) {
     field.value = draft.value;
     if (draft.focused) field.focus();
   }
+  rewriteOpenEditors();
 }
 function selectionFocusTarget() {
   const active = document.activeElement;
@@ -2774,11 +2800,7 @@ async function saveUserSummary(bookmark, value, button) {
     });
     const changedElsewhere = openedSummary !== storedSummary && openedSummary !== value;
     const removedNow = !(typeof metadata[bookmark.id]?.summary === 'string' && metadata[bookmark.id].summary.trim());
-    toast(changedElsewhere
-      ? (language === 'zh' ? '摘要已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这篇摘要。' : 'The summary was saved from this page. What the other page had open is not what stayed. A later analysis does not replace this summary.')
-      : removedNow
-      ? (language === 'zh' ? '摘要已去掉。笔记和标签还在。以后的分析不会再写回摘要。' : 'Summary removed. The note and tags are still there. A later analysis will not write a summary back.')
-      : (language === 'zh' ? '摘要已保存。笔记和标签没有改动。以后的分析不会盖掉这篇摘要。' : 'Summary saved. The note and tags were not changed. A later analysis does not replace this summary.'));
+    toast(summarySavedCopy({ removed: removedNow, elsewhere: changedElsewhere }), { key: 'summarySaved', args: { removed: removedNow, elsewhere: changedElsewhere } });
     render();
   } catch (error) {
     button.disabled = false;
@@ -6125,6 +6147,18 @@ function inboxNoteTagRecountCopy() {
   return zh
     ? `待处理按现在的范围重数，仍是 ${facts.total} 条。其中有笔记 ${facts.notes} 条，有标签 ${facts.tags} 条。范围是${scope}。加上或去掉笔记、标签不会让一条进出待处理。`
     : `Review recounts this scope and is still ${englishCount(facts.total, 'item')}. ${englishCount(facts.notes, 'item')} ${facts.notes === 1 ? 'has' : 'have'} a note and ${englishCount(facts.tags, 'item')} ${facts.tags === 1 ? 'has' : 'have'} tags. The scope is ${scope}. Adding or removing a note or tags does not add or drop an item from review.`;
+}
+
+function summarySavedCopy(args = {}) {
+  const removedNow = args.removed === true;
+  const changedElsewhere = args.elsewhere === true;
+  const inbox = inboxNoteTagRecountCopy();
+  const lead = changedElsewhere
+    ? (language === 'zh' ? '摘要已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这篇摘要。' : 'The summary was saved from this page. What the other page had open is not what stayed. A later analysis does not replace this summary.')
+    : removedNow
+    ? (language === 'zh' ? '摘要已去掉。笔记和标签还在。以后的分析不会再写回摘要。' : 'Summary removed. The note and tags are still there. A later analysis will not write a summary back.')
+    : (language === 'zh' ? '摘要已保存。笔记和标签没有改动。以后的分析不会盖掉这篇摘要。' : 'Summary saved. The note and tags were not changed. A later analysis does not replace this summary.');
+  return [lead, inbox].filter(Boolean).join(' ');
 }
 function inboxNewDuplicateFacts() {
   const looking = $('#scope-select')?.value || 'all';
