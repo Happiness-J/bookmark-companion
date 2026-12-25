@@ -38,3 +38,5 @@
 `package.json`、`package-lock.json`、`manifest.json` 升到 0.2.22。隐私政策、快捷键清单和 `docs/updates.xml` 一起改到 0.2.22。商店条目的版本行改到 0.2.22。截图说明仍写 0.2.21，因为截图不重拍。日期仍是 2026-12-25。快捷键清单仍是 `Alt+Shift+U`。macOS 仍是 `Control+Shift+U`。权限不变。
 
 本地包 `bookmark-companion-0.2.22.zip` 在 `~/chrome-plugin-releases/`，不进仓库。包内 manifest 是 0.2.22。30 个文件。字节数和校验写在收尾。
+
+收尾：提交 `447142d` 已推送。`git ls-remote` 上 main 和标签 `v0.2.22` 都指向 `447142d`。GitHub Release 非草稿。附件 `bookmark-companion-0.2.22.zip` 265130 字节，sha256 `942d77246079d94a2a7d54268ad7138b8f72ba159532c6d66a6f25e4b08fcc42`。下载文件与本地包逐字节一致，包内 manifest 是 0.2.22。30 个文件。公开更新文件已读到 0.2.22。Pages 来源是 main 的 `/docs`，状态 built。只有 main。打开的 PR 是 0。
