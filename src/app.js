@@ -234,7 +234,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
 let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, analysisKeptTags = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
-let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, searchTagOpenedScope = '', scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
@@ -1399,7 +1399,22 @@ function translateConfirmDialog(dialog) {
     }
     if (node.dataset.confirmBody === 'searchTagBody' && args && Number.isInteger(args.ready)) {
       const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
-      args = { ...args, ready: phrase(args.ready), already: phrase(args.already), alreadyVerb: args.already === 1 ? 'has' : 'have', protected: phrase(args.protected) };
+      if (!args.openedScope) args.openedScope = args.scopeId || $('#scope-select')?.value || 'all';
+      const fresh = searchTagConfirmFacts(args.tag || '');
+      const ready = fresh ? fresh.ready : args.ready;
+      const already = fresh ? fresh.already : args.already;
+      const protectedCount = fresh ? fresh.protected : args.protected;
+      const shown = fresh ? fresh.shown : args.shown;
+      const hidden = fresh ? fresh.hidden : args.hidden;
+      args = { ...args, ready: phrase(ready), already: phrase(already), alreadyVerb: already === 1 ? 'has' : 'have', protected: phrase(protectedCount), shown, hidden };
+      try {
+        const stored = JSON.parse(node.dataset.confirmArgs || 'null') || {};
+        if (!stored.openedScope) {
+          stored.openedScope = args.openedScope;
+          node.dataset.confirmArgs = JSON.stringify(stored);
+        }
+        searchTagOpenedScope = stored.openedScope || args.openedScope || '';
+      } catch { searchTagOpenedScope = args.openedScope || ''; }
     }
     if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.count)) {
       const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
@@ -1432,6 +1447,20 @@ function translateConfirmDialog(dialog) {
       rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
     }
     node.textContent = [lead, rest].filter(Boolean).join('\n\n');
+    if (node.dataset.confirmBody === 'searchTagBody') {
+      let saved = null;
+      try { saved = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { saved = null; }
+      const fresh = saved?.tag ? searchTagConfirmFacts(saved.tag) : null;
+      const list = node.parentElement?.querySelector('.confirm-details');
+      if (fresh && list) {
+        list.replaceChildren();
+        for (const bookmark of fresh.rows) {
+          const term = el('dt', '', t('titleLabel'));
+          term.dataset.i18n = 'titleLabel';
+          list.append(term, el('dd', '', bookmark.title || ''));
+        }
+      }
+    }
   });
 }
 async function refresh({ reportImport = false, keepTarget = false } = {}) {
@@ -5449,23 +5478,32 @@ async function tagSearchResults(shown, button, rawTag) {
     titleKey: 'searchTagTitle',
     body,
     bodyKey: 'searchTagBody',
-    bodyArgs: { tag, ready: ready.length, already, alreadyVerb, protected: protectedRows.length, shown: previewCount, hidden: Math.max(0, ready.length - previewCount), max: HEALTH_DELETE_LIMIT },
+    bodyArgs: { tag, ready: ready.length, already, alreadyVerb, protected: protectedRows.length, shown: previewCount, hidden: Math.max(0, ready.length - previewCount), max: HEALTH_DELETE_LIMIT, scopeId: $('#scope-select')?.value || 'all' },
     rows: ready.slice(0, previewCount).map(bookmark => ({ label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title })),
   }))) return toast(t('canceled'));
   if (operationActive) return;
+  const savedScope = searchTagOpenedScope || '';
+  const scopeNow = $('#scope-select')?.value || 'all';
+  const current = savedScope && savedScope !== scopeNow ? searchTagConfirmFacts(tag) : null;
+  searchTagOpenedScope = '';
+  const currentReady = current?.readyRows || ready;
+  if (!currentReady.length) return toast(t('searchTagNone', { protected: language === 'zh' ? (current?.protected || 0) : englishCount(current?.protected || 0, 'bookmark') }), { key: 'searchTagNone' });
+  if (currentReady.length > HEALTH_DELETE_LIMIT) return toast(t('searchTagTooMany', { count: currentReady.length, max: HEALTH_DELETE_LIMIT }), { key: 'searchTagTooMany', args: { count: currentReady.length, max: HEALTH_DELETE_LIMIT } });
+  const againPreview = addSharedTag(currentReady.map(bookmark => metadata[bookmark.id]), tag);
+  if (!againPreview.ok) return toast(againPreview.reason === 'too-many' ? t('searchTagFull') : t('searchTagLong'), { key: againPreview.reason === 'too-many' ? 'searchTagFull' : 'searchTagLong' });
   button.disabled = true;
   operationActive = true;
   try {
     await withMetadataLock(async () => {
       const stored = await chrome.storage.local.get({ metadata: {} });
       const next = { ...storedObject(stored.metadata) };
-      const again = addSharedTag(ready.map(bookmark => next[bookmark.id]), tag);
+      const again = addSharedTag(currentReady.map(bookmark => next[bookmark.id]), tag);
       if (!again.ok) throw new Error(again.reason);
-      ready.forEach((bookmark, index) => { next[bookmark.id] = again.entries[index]; });
+      currentReady.forEach((bookmark, index) => { next[bookmark.id] = again.entries[index]; });
       await chrome.storage.local.set({ metadata: next });
       metadata = next;
     });
-    const addedIds = ready.map(bookmark => bookmark.id);
+    const addedIds = currentReady.map(bookmark => bookmark.id);
     const facts = searchTagDoneFacts(addedIds, tag);
     const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
     toast([t('searchTagDone', { tag, added: phrase(facts.added), already: phrase(facts.already), left: phrase(facts.left) }), tagSearchRecountCopy($('#search-input')?.value.trim() || '')].filter(Boolean).join(' '), { key: 'searchTagDone', args: { tag, ids: addedIds } });
@@ -8286,6 +8324,37 @@ function tagSearchFacts(query) {
     return reasons.includes('tag') && !reasons.some(reason => reason !== 'tag');
   }).length;
   return { shown: results.length, tagHits, scope: filtered.length, searchAll };
+}
+function listedSearchRows() {
+  const query = $('#search-input')?.value.trim() || '';
+  if (!query) return [];
+  const searchAll = Boolean(query && !searchScopeOverride);
+  const pool = searchAll ? allBookmarks : scopedBookmarks;
+  const filtered = $('#new-only')?.checked ? pool.filter(bookmark => newBookmarkSet.has(bookmark.id)) : pool;
+  const exact = searchBookmarks(query, filtered, metadata, filtered.length);
+  const ranked = mergeRankedResults(exact, fuzzySearchBookmarks(query, filtered, metadata, filtered.length));
+  return ranked.slice(0, displayLimit);
+}
+function searchTagConfirmFacts(tag) {
+  const query = $('#search-input')?.value.trim() || '';
+  if (!query || !String(tag || '').trim()) return null;
+  const key = String(tag).trim().toLocaleLowerCase();
+  const shown = listedSearchRows();
+  const openRows = shown.filter(bookmark => !bookmark.managed && !hasRule(bookmark, 'protect'));
+  const readyRows = openRows.filter(bookmark => {
+    const tags = metadata[bookmark.id]?.tags;
+    return !(Array.isArray(tags) && tags.some(item => String(item).toLocaleLowerCase() === key));
+  });
+  const previewCount = Math.min(readyRows.length, 8);
+  return {
+    ready: readyRows.length,
+    already: openRows.length - readyRows.length,
+    protected: shown.length - openRows.length,
+    shown: previewCount,
+    hidden: Math.max(0, readyRows.length - previewCount),
+    rows: readyRows.slice(0, previewCount),
+    readyRows,
+  };
 }
 function searchTagDoneFacts(ids, tag) {
   const tagged = new Set(Array.isArray(ids) ? ids : []);

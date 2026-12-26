@@ -25294,3 +25294,89 @@ test('a failed import names the folder count, then a csv export stays separate f
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a shared tag confirm recounts the folder after the scope changes and the language switches', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 0 },
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.testData.protectionRules = { held: { protect: true } }; });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Shelf' });
+    const reed = () => page.locator('#library-list .bookmark-row').filter({ hasText: 'Reed page' });
+    await reed().getByRole('button', { name: 'Add note' }).click();
+    await reed().locator('[data-note-editor] textarea').fill('reed note about ponds');
+    await reed().locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note about ponds');
+    await page.locator('#search-input').fill('pair.example');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 4);
+    await page.locator('#search-shared-tag').fill('pond');
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /adds “pond” to 3 bookmarks/);
+    assert.match(opened, /1 bookmark cannot be moved or removed/);
+    assert.match(opened, /Reed page/);
+    assert.match(opened, /Aside page/);
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const rewritten = await page.locator('#action-confirm').innerText();
+    assert.match(rewritten, /给 1 条加上“pond”/);
+    assert.match(rewritten, /已经有这个标签，保留原来的写法。不能移动或删除的有 0 条/);
+    assert.match(rewritten, /下面列出 1 条/);
+    assert.match(rewritten, /Aside page/);
+    assert.doesNotMatch(rewritten, /Reed page|Kept page|Held page|3 bookmarks|adds “pond”/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.aside?.tags?.join() === 'pond');
+    assert.equal(await page.evaluate(() => window.testData.metadata?.reed?.tags), undefined);
+    assert.equal(await page.evaluate(() => window.testData.metadata?.kept?.tags), undefined);
+    assert.equal(await page.evaluate(() => window.testData.metadata?.held?.tags), undefined);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
+    const done = await page.locator('#toast').innerText();
+    assert.match(done, /已给 1 条加上“pond”/);
+    assert.match(done, /0 条本来就有/);
+    assert.match(done, /不能移动或删除的 0 条没有加/);
+    assert.match(done, /范围是当前范围 1 条/);
+    assert.doesNotMatch(done, /Added|3 bookmarks|已给 3 条/);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
