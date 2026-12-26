@@ -2050,7 +2050,7 @@ function bookmarkImportCopy(change, marked) {
       : (marked
         ? (marked === 1 ? 'That bookmark is marked New in Review. Added since access shows it too.' : `Those ${marked} are marked New in Review. Added since access shows them too.`)
         : 'Their dates are before this access, so Review does not mark them New. Added since access does not show them either.'));
-  const settings = currentViewSettingsLabel(importSettingsSnapshot);
+  const settings = currentViewSettingsLabel(importSettingsSnapshot, { frozen: true });
   const notes = language === 'zh'
     ? `新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。新书签不会自动受保护。${settings}，和导入前一样。这次导入没有改它们。`
     : `A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them. A new bookmark is not protected on its own. ${settings}, the same as before this import. This import did not change them.`;
@@ -10168,7 +10168,7 @@ function viewSettingsSnapshot() {
     pageContent: $('#analysis-page-content')?.checked === true ? '1' : '0',
   };
 }
-function currentViewSettingsLabel(saved = null) {
+function currentViewSettingsLabel(saved = null, { frozen = false } = {}) {
   const noted = $('#duplicate-export-status');
   const held = saved;
   const sort = held?.sort || (noted && !noted.hidden && noted.dataset.sort ? noted.dataset.sort : librarySortValue());
@@ -10182,13 +10182,17 @@ function currentViewSettingsLabel(saved = null) {
     : (noted && !noted.hidden && noted.dataset.pageContent != null
       ? noted.dataset.pageContent === '1'
       : $('#analysis-page-content')?.checked === true);
-  const sortName = sort === 'title' ? t('librarySortTitle') : sort === 'folder' ? t('librarySortFolder') : t('librarySortRecent');
-  const engineName = engines.length ? engines.map(id => ({ google:'Google', bing:'Bing', ddg:'DuckDuckGo', baidu:'Baidu' }[id])).join(', ') : (language === 'zh' ? '没有搜索引擎' : 'no search engines');
-  const pageName = language === 'zh'
+  const zh = language === 'zh';
+  const recorded = frozen && (held?.language === 'en' || held?.language === 'zh') ? held.language : (zh ? 'zh' : 'en');
+  const sortName = zh
+    ? (sort === 'title' ? '按标题' : sort === 'folder' ? '按目录' : '最近添加')
+    : (sort === 'title' ? 'By title' : sort === 'folder' ? 'By folder' : 'Recently added');
+  const engineName = engines.length ? engines.map(id => ({ google:'Google', bing:'Bing', ddg:'DuckDuckGo', baidu:'Baidu' }[id])).filter(Boolean).join(', ') : (zh ? '没有搜索引擎' : 'no search engines');
+  const pageName = zh
     ? (pageContent ? '抓取网页正文开着' : '抓取网页正文关着')
     : (pageContent ? 'fetch page content is on' : 'fetch page content is off');
-  const languageName = language === 'zh' ? '中文' : 'English';
-  return language === 'zh'
+  const languageName = zh ? (recorded === 'zh' ? '中文' : '英文') : (recorded === 'zh' ? 'Chinese' : 'English');
+  return zh
     ? `语言是${languageName}，排序是${sortName}，${pageName}，搜索引擎是 ${engineName}`
     : `Language is ${languageName}, sort is ${sortName}, ${pageName}, and search engines are ${engineName}`;
 }

@@ -12024,11 +12024,11 @@ test('changed settings stay out of export and survive an html import', { skip: (
     assert.equal(stored.librarySort, 'title');
     assert.deepEqual(stored.searchEngines, ['baidu']);
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('语言是中文'));
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('语言是英文'));
     const chinese = await page.locator('#import-notice').innerText();
-    assert.match(chinese, /排序是按标题/);
-    assert.match(chinese, /搜索引擎是 Baidu/);
+    assert.match(chinese, /语言是英文，排序是按标题，抓取网页正文关着，搜索引擎是 Baidu/);
     assert.match(chinese, /这次导入没有改它们/);
+    assert.doesNotMatch(chinese, /语言是中文|排序是最近添加|抓取网页正文开着|搜索引擎是 Google/);
     await page.locator('[data-view="settings"]').click();
     const rewritten = await page.locator('#duplicate-export-status').innerText();
     assert.match(rewritten, /语言是中文，排序是按标题，抓取网页正文关着，搜索引擎是 Baidu/);
@@ -26435,10 +26435,10 @@ test('an import finish line keeps the settings from before the import after anot
     await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('排序是按标题'));
     const rewritten = await page.locator('#import-notice').innerText();
-    assert.match(rewritten, /语言是中文，排序是按标题，抓取网页正文关着，搜索引擎是 Baidu/);
+    assert.match(rewritten, /语言是英文，排序是按标题，抓取网页正文关着，搜索引擎是 Baidu/);
     assert.match(rewritten, /和导入前一样/);
     assert.match(rewritten, /这次导入没有改它们/);
-    assert.doesNotMatch(rewritten, /排序是最近添加|抓取网页正文开着|搜索引擎是 Google|secret/);
+    assert.doesNotMatch(rewritten, /语言是中文|语言是 English|排序是最近添加|抓取网页正文开着|搜索引擎是 Google|secret/);
     assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
     assert.equal(await page.locator('#engine-google').isChecked(), true);
     assert.equal(await page.locator('#engine-baidu').isChecked(), false);
