@@ -859,7 +859,7 @@ test('one English suggestion or bookmark is singular and the Chinese count stays
   assert.match(app, /Review inbox marks \$\{englishCount\(facts\.failed, 'item'\)\} as a broken link/);
   assert.match(app, /失效标记留在两边，不因为这条还在待处理里就多算一条/);
   assert.match(app, /Staying in review does not add another one/);
-  assert.match(app, /const inboxMarks = inboxHealthMarkCopy\(inboxHealthMarkFacts\(\)\)/);
+  assert.match(app, /const inboxMarks = inboxHealthMarkCopy\(snapshot\.inboxMarks\)/);
   assert.match(app, /moved-link-result/);
   assert.match(app, /还是移动前的那一份/);
   assert.match(strings.en.inboxEmpty, /folder you are looking at/);

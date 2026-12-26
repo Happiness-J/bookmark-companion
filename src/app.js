@@ -912,10 +912,7 @@ async function translate() {
     rewriteLiveConfirm(dialog);
   });
   const healthDialog = $('#health-confirm');
-  if (healthDialog) {
-    const paragraph = healthDialog.querySelector('p');
-    if (paragraph) paragraph.textContent = healthConfirmCopy();
-  }
+  if (healthDialog) rewriteHealthConfirm(healthDialog);
   rewriteOpenImportCopy();
   const toastNode = $('#toast');
   if (toastNode && !toastNode.hidden && toastNode.dataset.storageFailure) toastNode.textContent = storageFailureFromDataset(toastNode.dataset.storageFailure);
@@ -1449,7 +1446,9 @@ function translateConfirmDialog(dialog) {
     const lead = node.dataset.confirmBody ? t(node.dataset.confirmBody, args || undefined) : '';
     let rest = node.dataset.confirmRest || '';
     if (rest === 'protected-delete-scope' || rest === 'protected-delete-blocked') {
-      rest = protectedDeleteBlockCopy(protectedDeleteFacts(), rest === 'protected-delete-blocked');
+      let openedFacts = null;
+      try { openedFacts = JSON.parse(node.dataset.protectedFacts || 'null'); } catch { openedFacts = null; }
+      rest = protectedDeleteBlockCopy(openedFacts || protectedDeleteFacts(), rest === 'protected-delete-blocked');
     }
     if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
       rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
@@ -7839,7 +7838,7 @@ function confirmLive(kind, facts) {
   }
   return pending.finally(() => { if (dialog) liveConfirmCopy.delete(dialog); });
 }
-function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '', titleArgs = null, bodyArgs = null, bodyRest = '', clearCounts = null, duplicatePlans = null, duplicateProtected = 0 } = {}) {
+function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '', titleArgs = null, bodyArgs = null, bodyRest = '', clearCounts = null, duplicatePlans = null, duplicateProtected = 0, protectedFacts = null } = {}) {
   const copy = { titleKey, bodyKey, titleArgs, bodyArgs };
 
   const existing = $('#action-confirm');
@@ -7864,6 +7863,7 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
     if (copy.bodyKey) paragraph.dataset.confirmBody = copy.bodyKey;
     if (copy.bodyArgs) paragraph.dataset.confirmArgs = JSON.stringify(copy.bodyArgs);
     if (bodyRest) paragraph.dataset.confirmRest = bodyRest;
+    if (protectedFacts) paragraph.dataset.protectedFacts = JSON.stringify(protectedFacts);
     if (clearCounts) paragraph.dataset.clearCounts = JSON.stringify(clearCounts);
     if (Array.isArray(duplicatePlans)) {
       paragraph.dataset.duplicatePlans = JSON.stringify(duplicatePlans);
@@ -7951,17 +7951,37 @@ function healthInboxFacts() {
 function healthPlannedCount() {
   return healthRunPlan(scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length).planned;
 }
-function healthConfirmCopy() {
+function healthConfirmSnapshot() {
   const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCheck')).length;
   const plan = healthRunPlan(eligible);
+  const imported = importNotice ? importScopeFacts(importNotice.change) : null;
+  const alreadyChecked = scopedBookmarks.filter(item => !hasRule(item, 'noCheck') && readableHealthCheck(checks[item.id]) && checks[item.id].status !== 'not-checked').length;
+  return {
+    scope: libraryScopeName(),
+    eligible,
+    planned: plan.planned,
+    beyondLimit: plan.beyondLimit,
+    imported: imported ? { addedHere: imported.addedHere || 0, withoutCheck: imported.withoutCheck || 0 } : null,
+    alreadyChecked,
+    willOpen: Math.max(0, plan.planned - alreadyChecked),
+    inbox: healthInboxFacts(),
+    searchQuery: $('#search-input')?.value.trim() || '',
+    searchHits: ($('#search-input')?.value.trim() ? libraryListedPool().length : 0),
+    duplicates: duplicateHealthFacts(),
+    inboxMarks: inboxHealthMarkFacts(),
+  };
+}
+function healthConfirmCopy(snapshot = healthConfirmSnapshot()) {
+  const plan = { planned: snapshot.planned, beyondLimit: snapshot.beyondLimit };
+  const eligible = snapshot.eligible;
   const limitNote = plan.beyondLimit
     ? (language === 'zh'
       ? `符合条件的有 ${eligible} 条。这次只检查前 ${plan.planned} 条，其余 ${plan.beyondLimit} 条不打开。`
       : `${englishCount(eligible, 'bookmark')} ${eligible === 1 ? 'is' : 'are'} eligible. This pass checks the first ${englishCount(plan.planned, 'bookmark')}. The other ${englishCount(plan.beyondLimit, 'bookmark')} ${plan.beyondLimit === 1 ? 'is' : 'are'} not opened.`)
     : '';
-  const imported = importNotice ? importScopeFacts(importNotice.change) : null;
-  const alreadyChecked = scopedBookmarks.filter(item => !hasRule(item, 'noCheck') && readableHealthCheck(checks[item.id]) && checks[item.id].status !== 'not-checked').length;
-  const willOpen = Math.max(0, plan.planned - alreadyChecked);
+  const imported = snapshot.imported;
+  const alreadyChecked = snapshot.alreadyChecked;
+  const willOpen = snapshot.willOpen;
   const importNote = imported
     ? (language === 'zh'
       ? (imported.addedHere
@@ -7971,20 +7991,20 @@ function healthConfirmCopy() {
         ? `Of these ${englishCount(plan.planned, 'bookmark')}, ${englishCount(imported.withoutCheck, 'bookmark')} ${imported.withoutCheck === 1 ? 'was' : 'were'} added by the import and ${imported.withoutCheck === 1 ? 'has' : 'have'} no result yet. This pass opens ${englishCount(willOpen, 'bookmark')}. ${englishCount(alreadyChecked, 'bookmark')} already ${alreadyChecked === 1 ? 'has' : 'have'} a result and ${alreadyChecked === 1 ? 'is' : 'are'} not opened again.`
         : 'The bookmarks added by that import are not in this scope, so this count leaves them out.'))
     : '';
-  const inbox = healthInboxFacts();
+  const inbox = snapshot.inbox;
   const inboxNote = language === 'zh'
     ? `待处理里的新书签有 ${inbox.fresh} 条。这次范围里会打开、还没有结果的新书签有 ${inbox.inCheck} 条。同一范围里更早、还没有结果的书签有 ${inbox.older} 条，这次也会打开。授权后新添加只筛书签库，不缩小这次检查。`
     : `Review inbox has ${englishCount(inbox.fresh, 'new bookmark')}. This scope opens ${englishCount(inbox.inCheck, 'new bookmark')} that ${inbox.inCheck === 1 ? 'has' : 'have'} no result yet. ${englishCount(inbox.older, 'older bookmark')} in the same scope ${inbox.older === 1 ? 'has' : 'have'} no result yet and ${inbox.older === 1 ? 'is' : 'are'} opened too. Added since access filters the library only. It does not narrow this check.`;
-  const searchQuery = $('#search-input')?.value.trim() || '';
-  const searchHits = searchQuery ? libraryListedPool().length : 0;
+  const searchQuery = snapshot.searchQuery;
+  const searchHits = snapshot.searchHits;
   const searchNote = searchQuery
     ? (language === 'zh'
-      ? `书签库里还有搜索。搜索结果现在 ${searchHits} 条。这次仍检查「${libraryScopeName()}」，不按搜索结果缩小。搜索词还留着。`
-      : `A library search is still showing ${englishCount(searchHits, 'result')}. This pass still checks “${libraryScopeName()}”. It does not narrow to those results. The search text stays.`)
+      ? `书签库里还有搜索。搜索结果现在 ${searchHits} 条。这次仍检查「${snapshot.scope}」，不按搜索结果缩小。搜索词还留着。`
+      : `A library search is still showing ${englishCount(searchHits, 'result')}. This pass still checks “${snapshot.scope}”. It does not narrow to those results. The search text stays.`)
     : '';
-  const duplicateNote = healthDuplicateKeepCopy();
-  const inboxMarks = inboxHealthMarkCopy(inboxHealthMarkFacts());
-  return `${t('confirmHealth', { scope: libraryScopeName(), count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
+  const duplicateNote = healthDuplicateKeepCopy(snapshot.duplicates);
+  const inboxMarks = inboxHealthMarkCopy(snapshot.inboxMarks);
+  return `${t('confirmHealth', { scope: snapshot.scope, count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
 
 ${limitNote}` : ''}${importNote ? `
 
@@ -8023,9 +8043,11 @@ function confirmHealthCheck() {
   healthTitle.id = 'health-confirm-title';
   healthTitle.dataset.i18n = 'healthTitle';
   card.append(healthTitle);
-  const healthBody = el('p', '', healthConfirmCopy());
+  const openedHealth = healthConfirmSnapshot();
+  const healthBody = el('p', '', healthConfirmCopy(openedHealth));
   healthBody.id = 'health-confirm-body';
   healthBody.dataset.healthConfirm = '1';
+  healthBody.dataset.healthOpened = JSON.stringify(openedHealth);
   card.append(healthBody);
   const actions = el('div', 'button-row', '');
   const languageButton = el('button', 'button subtle', t('confirmLanguage'));
@@ -8075,7 +8097,9 @@ function rewriteHealthConfirm(dialog) {
   });
   const title = dialog.querySelector('h2');
   if (title?.dataset.i18n) title.textContent = t(title.dataset.i18n);
-  body.textContent = healthConfirmCopy();
+  let opened = null;
+  try { opened = JSON.parse(body.dataset.healthOpened || 'null'); } catch { opened = null; }
+  body.textContent = opened ? healthConfirmCopy(opened) : healthConfirmCopy();
   return true;
 }
 async function checkLinks() {
@@ -8472,13 +8496,15 @@ async function removeCheckedBookmark(bookmark, button) {
     { label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title || '' },
     { label: t('from'), labelKey: 'from', value: bookmark.path || '' }
   ];
-  const removeBody = [t(fromSearch ? 'healthSearchRemove' : 'healthRemoveBody'), protectedDeleteBlockCopy(protectedDeleteFacts(), hasRule(bookmark, 'protect'))].join('\n\n');
+  const openedProtectFacts = protectedDeleteFacts();
+  const removeBody = [t(fromSearch ? 'healthSearchRemove' : 'healthRemoveBody'), protectedDeleteBlockCopy(openedProtectFacts, hasRule(bookmark, 'protect'))].join('\n\n');
   if (!(await confirmAction({
     title: t('healthRemoveTitle'),
     titleKey: 'healthRemoveTitle',
     body: removeBody,
     bodyKey: fromSearch ? 'healthSearchRemove' : 'healthRemoveBody',
     bodyRest: hasRule(bookmark, 'protect') ? 'protected-delete-blocked' : 'protected-delete-scope',
+    protectedFacts: openedProtectFacts,
     rows,
   }))) return toast(t('canceled'));
   if (operationActive) return;
