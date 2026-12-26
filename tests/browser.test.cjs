@@ -27017,3 +27017,96 @@ test('import journey keeps the folder and language it started with', { skip: (!p
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('empty search keys land on clear search, and a failed write retries in the new language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Shelf',parentId:'1',children:[
+      {id:'a',title:'Kept page',url:'https://pair.example/kept',parentId:'2',index:0,dateAdded:3}
+    ]},
+    {id:'3',title:'Drawer',parentId:'1',children:[]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('missing-word');
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('Arrow keys do not select'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), 'Clear search');
+    assert.equal(await page.locator('#library-list .empty').getAttribute('data-shortcut'), 'empty');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#search-input')?.value === '');
+    assert.match(await page.locator('#library-list').innerText(), /Kept page/);
+    await page.locator('#search-input').fill('missing-word');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('方向键选不中'));
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent || ''), '清空搜索');
+    await page.locator('#scope-select').selectOption('3');
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('这个目录是空的'));
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async () => {
+        const error = new Error('write failed');
+        throw error;
+      };
+    });
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('排序这次没有写上'));
+    assert.match(await page.locator('#toast').innerText(), /点「重试这次写入」/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('The sort was not saved'));
+    assert.match(await page.locator('#toast').innerText(), /Use “Retry this write”/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#library-list .empty').innerText() === '' ? 'kept' : await page.locator('#library-list .empty').innerText(), await page.locator('#library-list .empty').innerText());
+    assert.match(await page.locator('#library-list .empty').innerText(), /This folder is empty/);
+    await page.evaluate(() => { window.chrome.storage.local.set = window.originalStorageSet; });
+    await page.locator('#toast [data-toast-action]').click();
+    await page.waitForFunction(() => window.testData.librarySort === 'title');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    await page.waitForFunction(() => window.testData.librarySort === 'title');
+    await page.evaluate(() => { window.chrome.permissions.contains = async query => query?.permissions ? !query.permissions.includes('bookmarks') : false; });
+    await page.locator('#refresh-button').click();
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="library"]').click();
+    const deniedState = await page.evaluate(() => ({ list: document.querySelector('#library-list')?.innerText || '', hidden: document.querySelector('#onboarding')?.hidden, toast: document.querySelector('#toast')?.innerText || '', errors: window.__pageErrors || '' }));
+    assert.match(deniedState.list, /读不到标题/);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+    assert.match(await page.locator('#library-list').innerText(), /读不到标题/);
+    assert.equal(requests.some(url => !url.includes('127.0.0.1')), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

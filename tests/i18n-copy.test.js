@@ -1156,3 +1156,22 @@ test('an analysis result names the folder it started in both languages', () => {
   assert.match(app, /status\.dataset\.analysisScope = JSON\.stringify\(analysisScopeNow\(\)\)/);
   assert.match(app, /singleAnalysisFailure\(error, held\)/);
 });
+
+test('an empty search says arrow keys wait for a listed result, in both languages', () => {
+  assert.match(app, /Arrow keys do not select a row until a result is listed/);
+  assert.match(app, /还没有结果时，方向键选不中这一行/);
+  assert.match(app, /if \(!libraryRows\.length\)/);
+  assert.match(app, /emptyLine\.dataset\.shortcut = 'empty'/);
+});
+
+test('a failed write keeps its retry after the language changes', () => {
+  assert.match(app, /function markStorageFailure/);
+  assert.match(app, /function retryStorageWrite/);
+  assert.match(app, /storageRetry:'Retry this write'/);
+  assert.match(app, /storageRetry:'重试这次写入'/);
+  assert.match(app, /Use “Retry this write”/);
+  assert.match(app, /点「重试这次写入」/);
+  assert.match(app, /node\.dataset\.storageRetry = retry/);
+  assert.match(app, /markStorageFailure\(error, 'language', 'language'\)/);
+  assert.match(app, /markStorageFailure\(error, 'sort', 'sort'\)/);
+});
