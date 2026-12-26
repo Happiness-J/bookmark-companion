@@ -26627,3 +26627,126 @@ test('a clear confirm keeps the language it opened with after another folder and
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('tag and note drafts stay with the bookmark that opened them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        oak: { note: 'oak saved note', tags: ['Birch'], summary: 'oak summary' },
+        reed: { note: 'reed saved note', tags: ['Cedar'], summary: 'reed summary' },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const row = title => page.locator('#library-list .bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: title }) });
+    await page.locator('#scope-select').selectOption('shelf');
+    const oak = row('Oak page');
+    await oak.getByRole('button', { name: 'Edit note' }).click();
+    await oak.locator('[data-note-editor] textarea').waitFor();
+    await oak.locator('[data-note-editor] textarea').fill('oak draft <note> & "quotes"');
+    await oak.getByRole('button', { name: 'Edit tags' }).click();
+    await oak.locator('[data-tag-editor] input').waitFor();
+    await oak.locator('[data-tag-editor] input').fill('Maple, 标签<script>, Maple');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /no longer in/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await row('Reed page').locator('[data-note-editor], [data-tag-editor]').count(), 0);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /oak draft|Maple/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed saved note');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Cedar']);
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const dropped = await page.locator('#toast').innerText();
+    assert.match(dropped, /没保存的笔记、没保存的标签没有保存/);
+    assert.match(dropped, /「Drawer」/);
+    assert.doesNotMatch(dropped, /Shelf|oak draft/);
+    await page.locator('#search-input').fill('reed saved');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    assert.equal(await row('Reed page').locator('[data-note-editor]').count(), 0);
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const note = row('Oak page').locator('[data-note-editor] textarea');
+    const tags = row('Oak page').locator('[data-tag-editor] input');
+    await note.waitFor();
+    assert.equal(await note.inputValue(), 'oak draft <note> & "quotes"');
+    assert.equal(await tags.inputValue(), 'Maple, 标签<script>, Maple');
+    assert.equal(await row('Oak page').locator('[data-note-editor]').count(), 1);
+    await row('Oak page').locator('[data-note-editor]').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.oak?.note === 'oak draft <note> & "quotes"');
+    await row('Oak page').locator('[data-tag-editor]').getByRole('button', { name: '保存标签' }).click();
+    await page.waitForFunction(() => Array.isArray(window.testData.metadata?.oak?.tags) && window.testData.metadata.oak.tags.join('|') === 'Maple|标签<script>');
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed saved note');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Cedar']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.summary), 'oak summary');
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="en"]').waitFor();
+    await row('Oak page').getByRole('button', { name: 'Edit note' }).click();
+    await row('Oak page').locator('[data-note-editor] textarea').fill('   ');
+    await row('Oak page').locator('[data-tag-editor] input').fill('   ,  , ');
+    await row('Oak page').locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => !window.testData.metadata?.oak?.note);
+    await row('Oak page').locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => !window.testData.metadata?.oak?.tags);
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.summary), 'oak summary');
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed saved note');
+    await row('Oak page').getByRole('button', { name: 'Add note' }).click();
+    await row('Oak page').locator('[data-note-editor] textarea').fill('x'.repeat(4001));
+    await row('Oak page').locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => /over 4,000/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.note), undefined);
+    await row('Oak page').getByRole('button', { name: 'Add tags' }).click();
+    await row('Oak page').locator('[data-tag-editor] input').fill(`${'y'.repeat(41)}`);
+    await row('Oak page').locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => /over 40 characters/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.tags), undefined);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    const reopened = await row('Oak page').innerText();
+    assert.doesNotMatch(reopened, /oak draft|Maple|xxxx|yyyy/);
+    assert.match(reopened, /oak summary|Add note|Add tags/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed saved note');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Cedar']);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

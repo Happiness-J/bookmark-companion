@@ -1228,6 +1228,7 @@ function scopeFromLoadedTree(id) {
   };
 }
 async function updateScope({reset = true} = {}) {
+  holdLibraryDrafts(editorDrafts());
   const id = $('#scope-select').value, generation = ++scopeGeneration;
   const scoped = scopeFromLoadedTree(id);
   let bookmarks = scoped.bookmarks, folders = scoped.folders;
@@ -3092,9 +3093,9 @@ function libraryDraftDroppedCopy(args = {}) {
     : `That bookmark is no longer in “${scope}”. ${enParts.join(', ')} ${enParts.length === 1 ? 'was' : 'were'} not saved, and the bookmark was not changed. Go back to the earlier folder to write it again.`;
 }
 function noteDroppedLibraryDrafts(drafts) {
-  const dropped = (drafts || []).filter(draft => draft.changed && (draft.value || '').trim());
+  const dropped = (drafts || []).filter(draft => draft.changed && (draft.value || '').trim() && !draft.told);
   if (!dropped.length) return;
-  holdLibraryDrafts(dropped);
+  holdLibraryDrafts(dropped.map(draft => ({ ...draft, told: true })));
   const kinds = new Set(dropped.map(draft => draft.kind));
   const args = { scope: libraryScopeName(), note: kinds.has('note'), tag: kinds.has('tag'), summary: kinds.has('summary') };
   toast(libraryDraftDroppedCopy(args), { key: 'libraryDraftDropped', args });
@@ -3345,7 +3346,9 @@ function renderLibrary() {
   if (!list.length && !matchedFolders.length) {
     if (query) {
       container.replaceChildren();
-      noteDroppedLibraryDrafts(drafts);
+      const visibleNow = new Set((searchAll ? allBookmarks : scopedBookmarks).map(item => item.id));
+      holdLibraryDrafts(drafts.filter(draft => visibleNow.has(draft.id)));
+      noteDroppedLibraryDrafts(drafts.filter(draft => !visibleNow.has(draft.id)));
       const reminderLine = searchEnabled && searchReminderActive
         ? (language === 'zh' ? '搜索页提醒开着，和设置里一致。' : 'Search-page reminders are on, matching Settings.')
         : (language === 'zh' ? '搜索页提醒关着，和设置里一致。这里仍按标题、网址、目录、笔记、摘要和标签来找。' : 'Search-page reminders are off, matching Settings. This search still looks through titles, addresses, folders, notes, summaries and tags.');
@@ -3381,7 +3384,9 @@ function renderLibrary() {
       : t('libraryEmptyFolder');
     const node = empty(container, message);
     if (wholeLibraryEmpty) appendEmptyLibraryGuide(container);
-    noteDroppedLibraryDrafts(drafts);
+    const staying = new Set((searchAll ? allBookmarks : scopedBookmarks).map(item => item.id));
+    holdLibraryDrafts(drafts.filter(draft => staying.has(draft.id)));
+    noteDroppedLibraryDrafts(drafts.filter(draft => !staying.has(draft.id)));
     return node;
   }
   container.replaceChildren();
@@ -3498,11 +3503,16 @@ function renderLibrary() {
   if (list.length > displayLimit) { const remaining = list.length - displayLimit; const button = el('button', 'load-more', `${t('loadMore')} · ${t('libraryRemaining', { remaining })} (${displayLimit} / ${list.length})`); button.addEventListener('click', () => { displayLimit += 50; renderLibrary(); }); container.append(button); }
   highlightLibrarySelection();
   const visible = new Set(list.slice(0, displayLimit).map(item => item.id));
-  const stillOpen = drafts.filter(draft => visible.has(draft.id) && draft.connected !== true);
-  const held = drafts.length ? takeHeldLibraryDrafts(visible) : libraryDraftsHeld.filter(draft => visible.has(draft.id));
+  const poolIds = new Set(list.map(item => item.id));
+  const detached = drafts.filter(draft => draft.connected !== true);
+  const rebuilt = drafts.filter(draft => draft.connected !== false && visible.has(draft.id));
+  holdLibraryDrafts([...detached.filter(draft => poolIds.has(draft.id)), ...rebuilt]);
+  const stillOpen = detached.filter(draft => visible.has(draft.id));
+  const held = takeHeldLibraryDrafts(visible);
   const returning = held.filter(draft => !stillOpen.some(open => open.kind === draft.kind && open.id === draft.id));
   restoreEditorDrafts([...stillOpen, ...returning]);
-  noteDroppedLibraryDrafts(drafts.filter(draft => !visible.has(draft.id)));
+  const gone = [...detached, ...drafts.filter(draft => draft.connected !== false)].filter(draft => !poolIds.has(draft.id));
+  noteDroppedLibraryDrafts(gone.length ? gone : libraryDraftsHeld.filter(draft => !poolIds.has(draft.id)));
 }
 function suggestions() {
   const protectedIds = ruleSet([...scopedBookmarks, ...allFolders], 'protect');
@@ -9563,7 +9573,7 @@ $('#delete-local-preset').addEventListener('click', async () => {
 $('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); const stayed = view; await refresh(); showView(stayed); toast(accessRestoreCopy(null, kept), { key: kept ? 'accessBaselineKept' : 'accessBaseline' }); } else { bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); await renderPermissionStatus(); } } catch { toast(t('grantError'), { key: 'grantError' }); } });
 $('#decline-bookmarks').addEventListener('click',()=>{ bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); renderPermissionStatus(); });
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
-$('#scope-select').addEventListener('change',()=>{ aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
+$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;renderLibrary();rewriteExportDuplicateStatus();});
 $('#search-input').addEventListener('keydown',event=>{
   if (event.key === 'Escape' && $('#search-input').value) {
