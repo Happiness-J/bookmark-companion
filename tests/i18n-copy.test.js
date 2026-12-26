@@ -755,6 +755,8 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(shown(language, 'exportDuplicatesUnchanged'), /\{protected\}/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /导出没有改变重复组/ : /did not change duplicate groups/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /不含笔记、摘要、标签/ : /does not include notes, summaries, tags/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /文件来自当时那个范围/ : /The file is from a scope that then had/);
+    assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /当时那个范围失效/ : /That scope then had/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /不能移动或删除/ : /cannot be moved or removed/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /再导入这个 HTML/ : /Importing that HTML file again/);
     assert.match(shown(language, 'exportDuplicatesUnchanged'), language === 'zh' ? /新书签不会自己受保护/ : /not protected on its own/);
