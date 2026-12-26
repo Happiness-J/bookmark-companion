@@ -9780,7 +9780,7 @@ test('an import updates the other page, waits out its confirm, and rewrites in b
     await context.exposeBinding('__bcTree', () => structuredClone(shared.tree));
     await context.exposeBinding('__bcImport', async () => {
       for (const page of context.pages()) {
-        await page.evaluate(() => window.emitBookmark('import-began'));
+        await page.evaluate(() => window.__bookmarkImportBegan());
       }
       const shelf = shared.tree[0].children[0].children[0];
       const drawer = shared.tree[0].children[0].children[1];
@@ -26858,6 +26858,158 @@ test('an analysis result stays with the folder it started after another folder a
     assert.equal(await page.evaluate(() => window.testData.metadata.reed?.summary), undefined);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('import journey keeps the folder and language it started with', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other page', url: 'https://pair.example/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.testData.metadata = { kept: { note: 'secret-note-value', tags: ['secret-tag'], summary: 'secret-summary' } };
+      window.testData.profiles = [{ id: 'setup', name: 'Mock setup', baseUrl: 'https://ai.example/v1', model: 'model-one', apiKey: 'secret-key-value' }];
+      window.testData.protectionRules = { shelf: { protect: true } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#library-list').getByText('Kept page').waitFor();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.__bookmarkImportRefreshGate = new Promise(resolve => { window.__releaseImport = resolve; });
+    });
+    const htmlDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlDownload.path(), 'utf8');
+    assert.match(html, /NETSCAPE-Bookmark-file-1/);
+    assert.match(html, /Kept page/);
+    assert.doesNotMatch(html, /Other page/);
+    assert.doesNotMatch(html, /secret-note-value|secret-key-value|secret-tag|secret-summary|protectionRules|apiKey/);
+    const jsonDownload = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const json = readFileSync(await jsonDownload.path(), 'utf8');
+    assert.match(json, /secret-note-value/);
+    assert.doesNotMatch(json, /secret-key-value|apiKey/);
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    const offer = async body => {
+      await page.evaluate(spec => {
+        if (typeof spec === 'string') window.__bookmarkImportOffer = { text: spec };
+        else if (spec.kind === 'unreadable') {
+          window.__bookmarkImportOffer = { file: { name: spec.name, size: spec.size, text: () => Promise.reject(new Error('unreadable')) } };
+        } else if (spec.kind === 'large') {
+          window.__bookmarkImportOffer = { file: { name: spec.name, size: spec.size, text: async () => spec.text } };
+        }
+        document.querySelector('#import-bookmarks').click();
+        delete window.__bookmarkImportOffer;
+      }, body);
+    };
+    await page.evaluate(() => window.emitBookmark('import-began'));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.evaluate(async htmlText => {
+      const decode = value => new DOMParser().parseFromString(value, 'text/html').documentElement.textContent;
+      const stack = ['1'];
+      for (const line of htmlText.split('\n')) {
+        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+        if (folder) {
+          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+          stack.push(created.id);
+        } else if (link) {
+          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+        }
+        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+      }
+      window.emitBookmark('imported');
+      window.__releaseImport?.();
+    }, html);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const finished = await page.locator('#import-notice').innerText();
+    assert.match(finished, /导入结束/);
+    assert.match(finished, /当前范围「Drawer」/);
+    assert.match(finished, /语言是英文/);
+    const held = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+    assert.match(held, /这次导入属于开始时的「Shelf」/);
+    assert.match(held, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(held, /Drawer/);
+    await page.locator('#scope-select').selectOption('shelf');
+    const recounted = await page.locator('#import-notice').innerText();
+    assert.match(recounted, /当前范围「Shelf」/);
+    assert.doesNotMatch(recounted, /这次导入属于开始时/);
+    await offer(html);
+    await page.evaluate(async htmlText => {
+      const decode = value => new DOMParser().parseFromString(value, 'text/html').documentElement.textContent;
+      const stack = ['1'];
+      window.emitBookmark('import-began');
+      for (const line of htmlText.split('\n')) {
+        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
+        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
+        if (folder) {
+          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
+          stack.push(created.id);
+        } else if (link) {
+          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
+        }
+        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
+      }
+      window.emitBookmark('imported');
+    }, html);
+    await page.waitForFunction(() => /新增/.test(document.querySelector('#import-notice')?.textContent || '') && /原来就有/.test(document.querySelector('#import-notice')?.textContent || ''));
+    await offer('   ');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个文件是空的'));
+    await offer('<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不是书签文件'));
+    await offer({ kind: 'unreadable', name: 'broken.html', size: 12 });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('读不了'));
+    await offer({ kind: 'large', name: 'huge.html', size: 9 * 1024 * 1024, text: '<!DOCTYPE NETSCAPE-Bookmark-file-1>' });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('8 MB'));
+    const treeAfter = await page.evaluate(() => JSON.stringify(window.testTree));
+    assert.equal(treeAfter.includes('secret-key-value'), false);
+    assert.equal(treeAfter.includes('secret-note-value'), false);
+    assert.notEqual(treeAfter, before);
+    assert.equal(requests.some(url => !url.includes('127.0.0.1')), false);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

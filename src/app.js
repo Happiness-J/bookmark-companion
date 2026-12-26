@@ -1963,9 +1963,9 @@ function importRollbackFacts(change) {
   const gone = hasBookmarkPermission ? Math.max(0, (change?.added || 0) - still) : 0;
   return { still: hasBookmarkPermission ? still : (change?.added || 0), moved, removed: Math.max(removedRows, gone), restored, gone };
 }
-function importScopeFacts(change) {
+function importScopeFacts(change, scopeId = null) {
   const addedIds = importedBookmarkIds();
-  const pool = importCountPool();
+  const pool = scopeId == null ? importCountPool() : scopeFromLoadedTree(scopeId).bookmarks;
   const addedHere = pool.filter(item => addedIds.has(item.id));
   const rollback = importRollbackFacts(change);
   const addedElsewhere = Math.max(0, rollback.still - addedHere.length);
@@ -1983,8 +1983,10 @@ function importScopeFacts(change) {
   const empties = importedEmptyFolders(folderIds);
   const emptyHere = findEmptyFolders(bookmarkTree).filter(folder => {
     if (!folderIds.has(folder.id)) return false;
-    const scope = libraryScopeFolder();
-    if (!scope) return true;
+    const looking = scopeId == null ? ($('#scope-select')?.value || 'all') : scopeId;
+    if (!looking || looking === 'all') return true;
+    const scope = folderMap.get(looking) || null;
+    if (!scope) return false;
     return folder.id === scope.id || folder.path === scope.path || folder.path.startsWith(scope.path + ' / ');
   }).length;
   const health = exportHealthFacts(pool);
@@ -2002,10 +2004,12 @@ function importRuleHits(items) {
   return hits;
 }
 function importCountPool() {
+  if (importViewHeld?.scopeId) return scopeFromLoadedTree(importViewHeld.scopeId).bookmarks;
   const query = $('#search-input')?.value.trim();
   return query && !searchScopeOverride ? allBookmarks : scopedBookmarks;
 }
 function importScopeLabel() {
+  if (importViewHeld?.scope) return importViewHeld.scope;
   const query = $('#search-input')?.value.trim();
   if (query && !searchScopeOverride) return t('all');
   return libraryScopeName();
@@ -2014,7 +2018,7 @@ function importProtectionFacts() {
   const addedIds = importedBookmarkIds();
   const addedFolderIds = new Set(importNotice?.addedFolderIds || []);
   const added = allBookmarks.filter(item => addedIds.has(item.id));
-  const pool = importCountPool();
+  const pool = importViewHeld?.scopeId ? scopeFromLoadedTree(importViewHeld.scopeId).bookmarks : importCountPool();
   const addedHere = pool.filter(item => addedIds.has(item.id));
   const addedElsewhere = added.filter(item => !addedHere.some(here => here.id === item.id));
   const here = importRuleHits(addedHere);
@@ -2058,12 +2062,31 @@ function importRuleCountLine(hits, where) {
     ? `In this scope, ${englishCount(hits.any, 'added bookmark')} ${hits.any === 1 ? 'lands' : 'land'} in a folder that already has a rule, so ${follow} that folder: ${joined}.`
     : `${englishCount(hits.any, 'added bookmark')} in another folder ${hits.any === 1 ? 'follows' : 'follow'} a rule too: ${joined}.`;
 }
+function importViewNow() {
+  const scopeId = $('#scope-select')?.value || 'all';
+  const searching = Boolean($('#search-input')?.value.trim()) && !searchScopeOverride;
+  return {
+    language: language === 'zh' ? 'zh' : 'en',
+    scopeId: searching ? 'all' : scopeId,
+    scope: searching ? t('all') : libraryScopeName(),
+  };
+}
+function rememberImportView() {
+  if (!importViewHeld) importViewHeld = importViewNow();
+  return importViewHeld;
+}
+function clearImportView() {
+  importViewHeld = null;
+}
 function importFaultCopy(kind) {
   const count = hasBookmarkPermission ? allBookmarks.length : (importNotice?.change?.total || 0);
   const phrase = language === 'zh' ? `${count} 条` : englishCount(count, 'bookmark');
   const key = kind === 'empty' ? 'importFaultEmpty' : kind === 'read' ? 'importFaultRead' : kind === 'large' ? 'importFaultLarge' : 'importFaultBad';
-  const scopeName = importScopeLabel();
-  const scopeCount = hasBookmarkPermission ? importCountPool().length : count;
+  const held = importViewHeld;
+  const scopeName = held?.scope || importScopeLabel();
+  const scopeCount = hasBookmarkPermission
+    ? (held ? scopeFromLoadedTree(held.scopeId).bookmarks.length : importCountPool().length)
+    : count;
   const scopePhrase = language === 'zh' ? `${scopeCount} 条` : englishCount(scopeCount, 'bookmark');
   const scope = language === 'zh'
     ? `当前范围「${scopeName}」还是 ${scopePhrase}，不是上面的全库计数。这次没有新增，待处理里不标成新书签。「授权后新添加」里也看不到。目录规则没有改。`
@@ -2091,11 +2114,17 @@ function bookmarkImportCopy(change, marked) {
         ? (marked === 1 ? 'That bookmark is marked New in Review. Added since access shows it too.' : `Those ${marked} are marked New in Review. Added since access shows them too.`)
         : 'Their dates are before this access, so Review does not mark them New. Added since access does not show them either.'));
   const settings = currentViewSettingsLabel(importSettingsSnapshot, { frozen: true });
+  const held = importViewHeld;
+  const started = held?.scope
+    ? (language === 'zh'
+      ? `这次导入属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
+      : `This import belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`)
+    : '';
   const notes = language === 'zh'
     ? `新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。新书签不会自动受保护。${settings}，和导入前一样。这次导入没有改它们。`
     : `A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them. A new bookmark is not protected on its own. ${settings}, the same as before this import. This import did not change them.`;
-  const scope = importScopeFacts(change);
-  const scopeName = importScopeLabel();
+  const scope = held ? importScopeFacts(change, held.scopeId) : importScopeFacts(change);
+  const scopeName = held?.scope || importScopeLabel();
   const sameLibrary = change.sameAddress || 0;
   const placed = importProtectionFacts();
   const protectedHere = placed.protectedHere || 0;
@@ -2137,9 +2166,10 @@ function bookmarkImportCopy(change, marked) {
     : (language === 'zh'
       ? '导入入口在 Chrome 书签管理器，不在这张卡上。这一步仍是先允许访问，再看计数。'
       : 'The import stays in Chrome’s bookmark manager, not on this card. This step is still allow access first, then read the count.');
-  return language === 'zh'
+  const lead = language === 'zh'
     ? `导入结束。新增 ${change.added} 条，${still}${welcome}${guide}${change.sameAddress ? `其中 ${change.sameAddress} 个网址原来就有，现在算进重复组。没有合并，也没有删掉原来的。` : '没有和原来重复的网址。'}同名目录${change.sameFolderName ? `有 ${change.sameFolderName} 个，会并排留下。` : '没有并排留下。'}${scope.emptyAdded ? `这次新增的空目录有 ${scope.emptyAdded} 个。` : '这次没有新增空目录。'}${scope.emptyBeside ? `其中 ${scope.emptyBeside} 个名字和旁边的空目录一样，整理建议里会分开列出。` : ''}${scope.emptyHere !== scope.emptyAdded ? `当前范围里能看到 ${scope.emptyHere} 个。` : ''}${notes}这是追加，这里不能撤销。要去掉的话，用导入前导出的备份，或在书签库里逐条删除。${review}${scopeLine}`
     : `Import finished. ${change.added} added. ${still} ${welcome} ${guide} ${change.sameAddress ? `${change.sameAddress} address${change.sameAddress === 1 ? '' : 'es'} already existed, so ${change.sameAddress === 1 ? 'that one is' : 'those are'} now in a duplicate group. Nothing was merged or removed.` : 'No address was already here.'} ${change.sameFolderName ? `${change.sameFolderName} folder name${change.sameFolderName === 1 ? '' : 's'} now sit${change.sameFolderName === 1 ? 's' : ''} side by side.` : 'No folder name was added beside an existing one.'} ${scope.emptyAdded ? `${englishCount(scope.emptyAdded, 'empty folder')} ${scope.emptyAdded === 1 ? 'was' : 'were'} added.` : 'No empty folder was added.'}${scope.emptyBeside ? ` ${englishCount(scope.emptyBeside, 'name')} ${scope.emptyBeside === 1 ? 'matches' : 'match'} an empty folder beside it, and Organize lists them apart.` : ''}${scope.emptyHere !== scope.emptyAdded ? ` This scope lists ${englishCount(scope.emptyHere, 'empty folder')}.` : ''} ${notes} This adds bookmarks. It cannot be undone here. Remove them from the backup you exported before importing, or delete them one by one in the library. ${review} ${scopeLine}`;
+  return started ? `${lead} ${started}` : lead;
 }
 function importReportFrom(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -2187,9 +2217,11 @@ function applyImportReport(report, { announce = false } = {}) {
   if (view === 'library') renderLibrary();
   else if (view === 'organize') renderOrganize();
   else if (view === 'health') renderHealth();
+  if (announce) clearImportView();
   return true;
 }
 function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
+  rememberImportView();
   if (!importSettingsSnapshot) importSettingsSnapshot = viewSettingsSnapshot();
   const previous = beforeBookmarks || [];
   const next = nextBookmarks || [];
@@ -10050,6 +10082,7 @@ $('#export-data').addEventListener('click',async()=>{
   downloadExport(extensionDataExportFilename(exportedAt), new Blob([serializeExportPayload(payload)], { type: 'application/json' }), t('metaExport', dataArgs), { kind: 'data', ...dataArgs });
 });
 function reportImportFault(kind) {
+  rememberImportView();
   if (!importSettingsSnapshot) importSettingsSnapshot = viewSettingsSnapshot();
   const total = hasBookmarkPermission ? allBookmarks.length : (importNotice?.change?.total || 0);
   const report = {
@@ -10527,6 +10560,9 @@ function subscribeBookmarkChanges() {
 }
 function onBookmarkImportBegan() {
   importBeganAtStamp = Date.now();
+  clearImportView();
+  rememberImportView();
+  importSettingsSnapshot = viewSettingsSnapshot();
   const known = (allBookmarks || []).length || (lastKnownBookmarks || []).length;
   const sourceBookmarks = (allBookmarks || []).length ? allBookmarks : (lastKnownBookmarks || []);
   const sourceFolders = (allFolders || []).length ? allFolders : (lastKnownFolders || []);
@@ -10546,15 +10582,20 @@ function bookmarkImportBaseline() {
     folders: (allFolders || []).map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' })),
   };
 }
+window.__bookmarkImportBegan = onBookmarkImportBegan;
 function onBookmarkImportEnded() {
   clearTimeout(refreshTimer);
   bookmarkImportRefresh = true;
-  refresh({ reportImport: true }).catch(()=>toast(t('permissionMissing')));
+  const gate = window.__bookmarkImportRefreshGate;
+  const run = () => refresh({ reportImport: true }).catch(()=>toast(t('permissionMissing')));
+  if (gate && typeof gate.then === 'function') gate.then(run, run);
+  else run();
 }
 let bookmarkImportRefresh = false;
 let importBeganAtStamp = 0;
 let importSnapshot = null;
 let importSettingsSnapshot = null;
+let importViewHeld = null;
 let lastKnownBookmarks = [];
 let lastKnownFolders = [];
 let importReportStamp = 0;
