@@ -4651,7 +4651,9 @@ test('batch selection keeps unlisted rows and says what a stopped move did', { s
     assert.match(confirmText, /还有 94 条没列出来/);
     assert.match(confirmText, /一次最多 500 条/);
     await confirm.getByRole('button', { name: '暂时不用' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动')).catch(async error => {
+      throw new Error(error.message + '\nTOAST\n' + (await page.locator('#toast').innerText().catch(() => '')) + '\nORG\n' + (await page.locator('#organize-list').innerText().catch(() => '')).slice(0, 500));
+    });
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.length), 102);
     await page.evaluate(() => {
       const loose = window.testTree[0].children[0].children[1];
@@ -7588,7 +7590,7 @@ test('a protected skip keeps its link result and undo restores the moved one', {
     await page.locator('#action-confirm').getByRole('button', { name:'继续' }).click();
     await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('已移动 1 条'));
     const result = await page.locator('#organize-result').innerText();
-    assert.match(result, /跳过 1 条/);
+    assert.match(result, /不能移动或删除/);
     assert.match(result, /Held beta/);
     assert.match(result, /不能移动或删除/);
     assert.match(result, /链接结果还算在它身上/);
@@ -27281,6 +27283,197 @@ test('duplicate keep and link-check outcomes stay with the folder that started t
     }
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.equal(requests.some(url => /example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('bulk organize confirm, activity and undo stay with the scope that started them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required (npm install; CHROME_PATH / PLAYWRIGHT_CORE_PATH override)', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+        { id: 'ash', title: 'Ash page', url: 'https://pair.example/ash', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'home', title: 'Home', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'home', index: 0 },
+        { id: 'home-two', title: 'Home two', url: 'https://pair.example/home-two', parentId: 'home', index: 1 },
+        { id: 'home-three', title: 'Home three', url: 'https://pair.example/home-three', parentId: 'home', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list input[type="checkbox"]').length === 3).catch(async error => {
+      const dump = await page.evaluate(() => ({
+        options: [...document.querySelectorAll('#scope-select option')].map(item => item.value + ':' + item.textContent),
+        list: document.querySelector('#organize-list')?.innerText || '',
+        scope: document.querySelector('#scope-select')?.value || '',
+      }));
+      throw new Error(error.message + '\n' + JSON.stringify(dump).slice(0, 1200));
+    });
+    await page.locator('#select-shown-suggestions').click();
+    await page.waitForFunction(() => /3 of 3 selected in this filter/.test(document.querySelector('#suggestion-selection')?.textContent || ''));
+    await page.locator('#clear-suggestions').click();
+    await page.waitForFunction(() => /0 of 3 selected/.test(document.querySelector('#suggestion-selection')?.textContent || ''));
+    const boxes = page.locator('#organize-list input[type="checkbox"]');
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.locator('#apply-suggestions').click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const opened = await confirm.innerText();
+    assert.match(opened, /Move these 2|Move 2 bookmarks/);
+    assert.match(opened, /Oak page/);
+    assert.match(opened, /Elm page/);
+    assert.doesNotMatch(opened, /Ash page|Reed page/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await confirm.locator('[data-confirm-language]').click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const switched = await confirm.innerText();
+    assert.match(switched, /移动这 2 条|移动 2 条/);
+    assert.match(switched, /Oak page/);
+    assert.match(switched, /Elm page/);
+    assert.doesNotMatch(switched, /Ash page|Reed page|Drawer/);
+    await confirm.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动'));
+    const canceled = await page.locator('#toast').innerText();
+    assert.match(canceled, /没有移动/);
+    assert.doesNotMatch(canceled, /Drawer/);
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const shelf = bar.children.find(item => item.id === 'shelf');
+      const oak = shelf.children.find(item => item.id === 'oak');
+      const elm = shelf.children.find(item => item.id === 'elm');
+      if (!oak || oak.parentId !== 'shelf' || !elm || elm.parentId !== 'shelf') throw new Error('cancel moved a bookmark');
+    });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="en"]').waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list input[type="checkbox"]').length === 3);
+    await page.locator('#organize-list input[type="checkbox"]').nth(0).check();
+    await page.locator('#organize-list input[type="checkbox"]').nth(1).check();
+    await page.evaluate(() => {
+      const original = window.chrome.bookmarks.move;
+      window.chrome.bookmarks.move = async (id, dest) => {
+        window.__bulkMoves = (window.__bulkMoves || 0) + 1;
+        if (window.__bulkHold && window.__bulkMoves === 1) {
+          await new Promise(resolve => { window.__releaseBulk = resolve; });
+        }
+        if (window.__bulkFail && id === 'elm') throw new Error('browser rejected the move');
+        return original(id, dest);
+      };
+      window.__bulkHold = true;
+    });
+    await page.locator('#apply-suggestions').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => window.__bulkMoves === 1 && typeof window.__releaseBulk === 'function');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    await page.evaluate(() => { window.__bulkFail = true; window.__releaseBulk(); });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已移动'));
+    const finished = await page.locator('#toast').innerText();
+    assert.match(finished, /这次接受属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(finished, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(finished, /Drawer/);
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /已移动 1 条/);
+    assert.match(result, /还要对一下/);
+    assert.match(result, /Elm page/);
+    assert.match(result, /这次接受属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(result, /当前范围「Bookmarks bar \/ Shelf」里目录建议现在 2 条/);
+    assert.doesNotMatch(result, /Drawer/);
+    const parents = await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const find = id => {
+        const walk = nodes => {
+          for (const node of nodes || []) {
+            if (node.id === id) return node.parentId;
+            const nested = walk(node.children);
+            if (nested) return nested;
+          }
+          return '';
+        };
+        return walk(bar.children);
+      };
+      return { oak: find('oak'), elm: find('elm'), reed: find('reed') };
+    });
+    assert.equal(parents.oak, 'home');
+    assert.equal(parents.elm, 'shelf');
+    assert.equal(parents.reed, 'drawer');
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /Oak page/);
+    assert.match(activity, /Bookmarks bar \/ Shelf/);
+    assert.match(activity, /Bookmarks bar \/ Home/);
+    assert.match(activity, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(activity, /当前范围现在 2 条/);
+    assert.doesNotMatch(activity, /Reed page|Drawer/);
+    const undo = page.locator('#activity-list').getByRole('button', { name: '撤销' });
+    await undo.click();
+    await page.waitForTimeout(100);
+    await undo.click().catch(() => {});
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已撤销')).catch(async error => {
+      throw new Error(error.message + '\nTOAST\n' + (await page.locator('#toast').innerText().catch(() => '')));
+    });
+    const undone = await page.locator('#toast').innerText();
+    assert.match(undone, /已撤销/);
+    assert.doesNotMatch(undone, /Drawer/);
+    const afterUndo = await page.locator('#activity-undo-scope').innerText();
+    assert.match(afterUndo, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(afterUndo, /当前范围现在 3 条/);
+    assert.doesNotMatch(afterUndo, /Drawer/);
+    const back = await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      const walk = (nodes, id) => {
+        for (const node of nodes || []) {
+          if (node.id === id) return node.parentId;
+          const nested = walk(node.children, id);
+          if (nested) return nested;
+        }
+        return '';
+      };
+      return walk(bar.children, 'oak');
+    });
+    if (back !== 'shelf') {
+      const toast = await page.locator('#toast').innerText();
+      throw new Error('parent ' + back + '\n' + toast);
+    }
+    assert.equal(requests.some(url => !url.includes('127.0.0.1')), false);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

@@ -1141,7 +1141,9 @@ test('the install guide names the current page in both languages', () => {
 
 test('a suggestion decision and a missing field list keep a space between sentences', () => {
   assert.match(app, /Skipped \$\{englishCount\(acted, 'suggestion'\)\} this time\. /);
-  assert.match(app, /\[lead, scopeLine, skippedLine, blockedLine, uncertainLine, heldLine, tail\]\.filter\(Boolean\)\.join\(space\)/);
+  assert.match(app, /\[lead, started, scopeLine, skippedLine, blockedLine, uncertainLine, heldLine, tail\]\.filter\(Boolean\)\.join\(space\)/);
+  assert.match(app, /这次\$\{kind === 'undone' \? '撤销' : kind === 'accepted' \? '接受' : '跳过'\}属于开始时的「\$\{note\.scope\}」/);
+  assert.match(app, /This \$\{kind === 'undone' \? 'undo' : kind === 'accepted' \? 'accept' : 'skip'\} belongs to “\$\{note\.scope\}”, the folder when it started/);
   assert.match(app, /missing\.length === 2 \? missing\.join\(' and '\)/);
   assert.match(app, /\$\{missing\.slice\(0, -1\)\.join\(', '\)\} and \$\{missing\.at\(-1\)\}/);
 });

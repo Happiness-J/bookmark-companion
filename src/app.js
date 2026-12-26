@@ -280,7 +280,7 @@ let bookmarkAccessDenied = false;
 let recentActivityId = '';
 let movedNoteId = '';
 let acceptedSuggestionNote = null;
-let suggestionJourney = null;
+let suggestionJourney = null, suggestionUndoHeld = null;
 let emptyFolderWrite = Promise.resolve();
 let movedNoteView = '';
 let analysisJobUnreadable = false;
@@ -525,7 +525,7 @@ function syncBookmarkDenial() {
   if (!toastNode || toastNode.hidden || !toastNode.dataset.toastKey) return;
   let args;
   try { args = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { args = undefined; }
-  if (toastNode.dataset.toastKey === 'suggestionUndoOne' && args?.id) {
+  if ((toastNode.dataset.toastKey === 'suggestionUndoOne' || toastNode.dataset.toastKey === 'suggestionUndoBack') && args?.id) {
     toastNode.textContent = suggestionUndoOneCopy(args.id);
     placeToastAction(toastNode, { keep: true });
     return;
@@ -3811,6 +3811,7 @@ async function skipShownSuggestions(button) {
     kind: 'skipped',
     acted: ids.length,
     scopeId: $('#scope-select')?.value || 'all',
+    scope: libraryScopePath(),
   };
   toast(suggestionJourneyCopy(), { key: 'batchSkipShownDone' });
   render();
@@ -3834,6 +3835,7 @@ async function skipSuggestion(id) {
       kind: 'skipped',
       acted: 1,
       scopeId: $('#scope-select')?.value || 'all',
+      scope: libraryScopePath(),
     };
     const meta = suggestionMetaLine(metadata[id], { moved: false, ignored: true });
     render();
@@ -4111,9 +4113,25 @@ function batchSuggestionFacts(moves) {
   return { suggestions: now.length, blocked, returned, stayedAway, undone };
 }
 function suggestionJourneyFacts(kind) {
-  const now = suggestions();
+  const currentScope = $('#scope-select')?.value || 'all';
+  const frozen = suggestionJourney?.kind !== 'undone' && suggestionJourney?.scopeId && suggestionJourney.scopeId !== currentScope;
+  const looking = frozen ? suggestionJourney.scopeId : currentScope;
+  const savedScope = scopedBookmarks;
+  const savedFolders = scopedFolders;
+  if (frozen) {
+    const scoped = scopeFromLoadedTree(looking);
+    scopedBookmarks = scoped.bookmarks;
+    scopedFolders = scoped.folders;
+  }
+  let now;
+  try { now = suggestions(); }
+  finally {
+    if (frozen) {
+      scopedBookmarks = savedScope;
+      scopedFolders = savedFolders;
+    }
+  }
   const open = new Set(now.map(item => item.bookmark.id));
-  const looking = $('#scope-select')?.value || 'all';
   const skipped = Object.keys(emptyFolderActions).filter(key => {
     if (!key.startsWith('bookmark:') || emptyFolderActions[key]?.action !== 'skipped') return false;
     const id = key.slice('bookmark:'.length);
@@ -4134,15 +4152,21 @@ function suggestionJourneyFacts(kind) {
 function suggestionUndoOneCopy(id) {
   if (!id) return '';
   const saved = suggestionJourney;
-  suggestionJourney = { kind: 'accepted', acted: 1, bookmarkId: id, scopeId: $('#scope-select')?.value || 'all' };
+  const savedBatch = batchMoveResult;
+  const held = suggestionUndoHeld?.id === id ? suggestionUndoHeld : null;
+  suggestionJourney = { kind: 'accepted', acted: 1, bookmarkId: id, scopeId: held?.scopeId || $('#scope-select')?.value || 'all' };
+  batchMoveResult = null;
   const line = suggestionJourneyCopy();
   suggestionJourney = saved;
+  batchMoveResult = savedBatch;
   return line;
 }
 function suggestionJourneyCopy() {
   const note = suggestionJourney || {};
   const kind = note.kind === 'accepted' || note.kind === 'undone' ? note.kind : 'skipped';
   const facts = suggestionJourneyFacts(kind);
+  const movedScope = kind !== 'undone' && note.scopeId && note.scopeId !== ($('#scope-select')?.value || 'all');
+  if (note.scope && movedScope) facts.scope = note.scope;
   const acted = Number(note.acted) || 0;
   const zh = language === 'zh';
   const phrase = (count, singular) => zh ? `${count} 条` : englishCount(count, singular);
@@ -4151,11 +4175,16 @@ function suggestionJourneyCopy() {
       ? `其中 ${facts.blocked} 条建议的目录不能移动或删除，接受不会移进去。`
       : `${englishCount(facts.blocked, 'suggestion')} ${facts.blocked === 1 ? 'has' : 'have'} a folder that cannot be moved or removed, so accepting does not move ${facts.blocked === 1 ? 'it' : 'them'} there.`)
     : (zh ? '其中没有建议目录不能移动或删除的。' : 'None of them has a folder that cannot be moved or removed.');
-  const uncertain = Number(facts.uncertain) || 0;
+  const uncertain = kind === 'undone' && note.bookmarkId ? 0 : (Number(facts.uncertain) || 0);
   const uncertainLine = uncertain
     ? (zh
       ? `另外 ${uncertain} 条这次没能确认是否已经移动，先去操作记录看，不要把它写成不能移动或删除。`
       : `${englishCount(uncertain, 'suggestion')} still ${uncertain === 1 ? 'needs' : 'need'} a look in the activity log. ${uncertain === 1 ? 'It is' : 'They are'} not a folder that cannot be moved or removed.`)
+    : '';
+  const started = note.scope && movedScope
+    ? (zh
+      ? `这次${kind === 'undone' ? '撤销' : kind === 'accepted' ? '接受' : '跳过'}属于开始时的「${note.scope}」，不是现在下拉框里的范围。`
+      : `This ${kind === 'undone' ? 'undo' : kind === 'accepted' ? 'accept' : 'skip'} belongs to “${note.scope}”, the folder when it started, not whatever the folder menu shows now.`)
     : '';
   const scopeLine = zh
     ? `当前范围「${facts.scope}」里目录建议现在 ${phrase(facts.suggestions, 'suggestion')}。`
@@ -4163,12 +4192,16 @@ function suggestionJourneyCopy() {
   const skippedLine = zh
     ? `已跳过的目录建议一共 ${phrase(facts.skipped, 'suggestion')}，跳过的不另算成还能接受的一条。`
     : `${englishCount(facts.skipped, 'skipped folder suggestion')} in all. A skipped one is not counted again as one you can still accept.`;
-  const movedBefore = Number(batchMoveResult?.applied) || acted;
-  const leftBehind = Number(batchMoveResult?.undoLeft) || 0;
-  const protectedKept = batchProtectedSkipped();
-  const looking = $('#scope-select')?.value || 'all';
-  const hereNow = scopedBookmarks.length;
-  const seenHere = scopedBookmarks.filter(item => (batchMoveResult?.placements || []).some(row => row.bookmarkId === item.id && scopeHolds(looking, item.parentId))).length;
+  const singleUndo = kind === 'undone' && Boolean(note.bookmarkId);
+  const movedBefore = singleUndo ? acted : (Number(batchMoveResult?.applied) || acted);
+  const leftBehind = singleUndo ? 0 : (Number(batchMoveResult?.undoLeft) || 0);
+  const protectedKept = singleUndo ? 0 : batchProtectedSkipped();
+  const looking = movedScope ? note.scopeId : ($('#scope-select')?.value || 'all');
+  const hereBooks = movedScope ? scopeFromLoadedTree(looking).bookmarks : scopedBookmarks;
+  const hereNow = hereBooks.length;
+  const seenHere = singleUndo
+    ? hereBooks.filter(item => item.id === note.bookmarkId).length
+    : hereBooks.filter(item => (batchMoveResult?.placements || []).some(row => row.bookmarkId === item.id && scopeHolds(looking, item.parentId))).length;
   const backHere = Math.min(acted, seenHere);
   const elsewhere = Math.max(0, acted - backHere);
   const singleId = suggestionJourney?.bookmarkId || acceptedSuggestionNote?.id;
@@ -4194,7 +4227,7 @@ function suggestionJourneyCopy() {
       ? (zh ? '接受的已经移走，跳过的留在原地。' : 'Accepted ones were moved. Skipped ones stay where they are.')
       : (zh ? '跳过的留在原地，这次没有移动。' : 'Skipped ones stay where they are. Nothing was moved.');
   const space = zh ? '' : ' ';
-  return [lead, scopeLine, skippedLine, blockedLine, uncertainLine, heldLine, tail].filter(Boolean).join(space);
+  return [lead, started, scopeLine, skippedLine, blockedLine, uncertainLine, heldLine, tail].filter(Boolean).join(space);
 }
 
 function batchSuggestionCopy(facts) {
@@ -5392,7 +5425,21 @@ function undoMismatchCopy(kind) {
   return [lead, scopeLine, importLine].filter(Boolean).join(' ');
 }
 function activityUndoScopeCopy() {
-  const facts = protectedDeleteFacts();
+  const savedScope = scopedBookmarks;
+  const savedFolders = scopedFolders;
+  if (suggestionJourney?.scopeId) {
+    const scoped = scopeFromLoadedTree(suggestionJourney.scopeId);
+    scopedBookmarks = scoped.bookmarks;
+    scopedFolders = scoped.folders;
+  }
+  let facts;
+  try { facts = protectedDeleteFacts(); }
+  finally {
+    if (suggestionJourney?.scopeId) {
+      scopedBookmarks = savedScope;
+      scopedFolders = savedFolders;
+    }
+  }
   const rows = activityUndoFacts();
   const scope = language === 'zh' ? facts.scope : englishCount(facts.scope, 'bookmark');
   const held = language === 'zh' ? facts.held : englishCount(facts.held, 'bookmark');
@@ -5403,9 +5450,16 @@ function activityUndoScopeCopy() {
       ? `更早的 ${hidden} 条可以撤销，但还没列在这一页。`
       : ` ${hidden} that can be undone ${rows.hidden === 1 ? 'is' : 'are'} older and not listed on this page.`)
     : (language === 'zh' ? '更早的记录里没有还能撤销的。' : ' No older row can still be undone.');
-  return language === 'zh'
+  const movedScope = suggestionJourney?.scopeId && suggestionJourney.scopeId !== ($('#scope-select')?.value || 'all');
+  const started = suggestionJourney?.scope && (movedScope || suggestionJourney.kind === 'undone')
+    ? (language === 'zh'
+      ? `这句属于开始时的「${suggestionJourney.scope}」，不是现在下拉框里的范围。`
+      : `This line belongs to “${suggestionJourney.scope}”, the folder when it started, not whatever the folder menu shows now.`)
+    : '';
+  const body = language === 'zh'
     ? `当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除。这一页列出的可以撤销 ${listed} 条。${hiddenLine}撤销只放回这一行，不能移动或删除的不会被撤销。`
     : `This folder now has ${scope}. ${held} cannot be moved or removed. This page lists ${listed} that can be undone.${hiddenLine} Undo puts back only this row. One that cannot be moved or removed is not undone.`;
+  return started ? `${started} ${body}` : body;
 }
 function activityKeptCopy(kept, listed) {
   const hidden = Math.max(0, kept - listed);
@@ -6131,6 +6185,7 @@ async function moveBookmark(bookmark, folderId, button) {
       kind: 'accepted',
       acted: 1,
       scopeId: $('#scope-select')?.value || 'all',
+      scope: libraryScopePath(),
     };
     await refresh();
     const acceptedLine = acceptedSuggestionCopy();
@@ -7031,6 +7086,11 @@ async function undoMove(entry, button) {
   } catch { bookmark = null; }
   if (!bookmark || bookmark.parentId !== entry.toId || bookmark.url !== entry.url || (bookmark.title || bookmark.url) !== entry.title || !sourceFolder || !destinationFolder || sourceFolder.id !== entry.toId || destinationFolder.id !== entry.fromId) { await markUndoBlocked(entry); return toast(undoMismatchCopy('move'), { key: 'undoMismatch', args: { kind: 'move' } }); }
   if (hasRule(bookmark,'protect') || hasRule(destinationFolder,'protect')) return toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
+  if (operationActive) return;
+  const fromBatch = (batchMoveResult?.placements || []).some(row => row.bookmarkId === entry.bookmarkId)
+    || (batchMoveResult?.appliedIds || []).includes(entry.bookmarkId);
+  const undoScopeId = fromBatch && suggestionJourney?.scopeId ? suggestionJourney.scopeId : ($('#scope-select')?.value || 'all');
+  const undoScopeName = fromBatch && suggestionJourney?.scope ? suggestionJourney.scope : libraryScopePath();
   button.disabled = true; operationActive = true;
   let moveAttempted = false;
   try {
@@ -7071,6 +7131,7 @@ async function undoMove(entry, button) {
     const importLine = importActionLine('undo-move', entry.bookmarkId);
     const searchQuery = $('#search-input')?.value.trim() || '';
     const recount = backToSearch ? searchMoveRecountCopy(searchQuery, { moved: 1, stayed: 0, undone: true }) : '';
+    suggestionUndoHeld = { id: entry.bookmarkId, scopeId: undoScopeId, scope: undoScopeName };
     const singleSuggestion = !backToSearch && suggestions().some(item => item.bookmark.id === entry.bookmarkId && item.folder);
     if (singleSuggestion) {
       acceptedSuggestionNote = {
@@ -7079,9 +7140,10 @@ async function undoMove(entry, button) {
         templateId: activeReviewTemplateId,
         scopeId: $('#scope-select')?.value || 'all',
       };
-    } else if (!backToSearch) suggestionJourney = null;
+    } else if (!backToSearch && suggestionJourney) suggestionJourney = { ...suggestionJourney, kind: 'undone', acted: 1 };
+    suggestionUndoHeld = { id: entry.bookmarkId, scopeId: undoScopeId, scope: undoScopeName };
     const undoText = [singleSuggestion ? suggestionUndoOneCopy(entry.bookmarkId) : (restoredLine ? `${t('undone')} ${restoredLine}` : t('undone')), recount, importLine].filter(Boolean).join(' ');
-    toast(undoText, singleSuggestion ? { key: 'suggestionUndoOne', args: { id: entry.bookmarkId } } : backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : undefined);
+    toast(undoText, singleSuggestion ? { key: 'suggestionUndoBack', args: { id: entry.bookmarkId } } : backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : undefined);
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? protectedDeleteBlockCopy() : undoMismatchCopy('move'), error?.message === 'protected' && !moveAttempted ? { key: 'protectedDeleteBlock' } : { key: moveAttempted ? '' : 'undoMismatch', args: { kind: 'move' } }); await refresh(); }
@@ -7111,6 +7173,9 @@ async function undoBatchMoves(button) {
     bodyArgs: undoArgs,
     rows: rows.slice(0, previewCount).map(entry => ({ label: entry.title || '', value: `${entry.toPath} → ${entry.fromPath}` })),
   }))) return toast(t('canceled'));
+  const undoScopeId = $('#scope-select')?.value || 'all';
+  const undoScopeName = libraryScopePath();
+  const undoScopeLanguage = language === 'zh' ? 'zh' : 'en';
   button.disabled = true;
   operationActive = true;
   let done = 0;
@@ -7163,7 +7228,7 @@ async function undoBatchMoves(button) {
       batchMoveResult.suggestionFacts = batchSuggestionFacts(batchMoveResult.placements || []);
     }
     const undoKept = (batchMoveResult?.placements || []).map(item => item.bookmarkId);
-    if (done) suggestionJourney = { kind: 'undone', acted: done, scopeId: $('#scope-select')?.value || 'all' };
+    if (done) suggestionJourney = { kind: 'undone', acted: done, scopeId: undoScopeId };
     const undoLine = done ? [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ') : t('batchUndoNone');
     toast(undoLine, done ? { key: 'batchUndoDone', args: undoCounts } : undefined);
     if (view === 'organize') showBatchResult();
@@ -7269,6 +7334,8 @@ async function applySelectedSuggestions() {
     bodyArgs: { count: moves.length, shown: previewCount, hidden: moves.length - previewCount, max: maxMoves, left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) },
     rows: moves.slice(0, previewCount).map(item => ({ label: item.title, value: `${item.fromPath} → ${item.toPath}` })),
   }))) return toast(t('batchCancelLeft', batchAcceptArgs({ left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) }, 'cancel')), { key: 'batchCancelLeft', args: { left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) } });
+  const batchScopeId = $('#scope-select')?.value || 'all';
+  const batchScopeName = libraryScopePath();
   operationActive = true;
   try {
     await lockMutation(async()=>{
@@ -7296,7 +7363,7 @@ async function applySelectedSuggestions() {
       ? t('batchMoveResult', { moved: result.applied, skipped: result.skipped, stopped: stoppedCount })
       : t('batchMoveDone', { moved: result.applied, skipped: result.skipped });
     const keptIds = (batchMoveResult?.appliedIds || []);
-    suggestionJourney = { kind: 'accepted', acted: result.applied, scopeId: $('#scope-select')?.value || 'all' };
+    suggestionJourney = { kind: 'accepted', acted: result.applied, scopeId: batchScopeId, scope: batchScopeName, scopeLanguage: language === 'zh' ? 'zh' : 'en' };
     toast([suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(keptIds))].filter(Boolean).join(' '), { key: 'batchSuggestionTags' });
     showBatchResult();
     await noteIndexAfterChange('move', result.applied, '#organize-result');
@@ -10007,10 +10074,15 @@ function switchLanguage() {
   }
   if (view === 'duplicates') renderDuplicates();
   const journeyToast = $('#toast');
-  if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'suggestionUndoOne') {
+  if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'suggestionUndoOne' || journeyToast.dataset.toastKey === 'suggestionUndoBack')) {
     let undoArgs = null;
     try { undoArgs = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { undoArgs = null; }
-    if (undoArgs?.id) journeyToast.textContent = suggestionUndoOneCopy(undoArgs.id);
+    if (undoArgs?.id) {
+      const saved = suggestionJourney;
+      suggestionJourney = null;
+      journeyToast.textContent = suggestionUndoOneCopy(undoArgs.id);
+      suggestionJourney = saved;
+    }
   }
   if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'batchSkipShownDone' || journeyToast.dataset.toastKey === 'batchSuggestionTags' || journeyToast.dataset.toastKey === 'batchUndoDone')) {
     const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
