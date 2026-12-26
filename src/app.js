@@ -9001,7 +9001,19 @@ async function runAi() {
   const inScope = eligible.filter(item => scopeIds.has(item.id));
   const recentFirst = recentBookmarks(inScope);
   const selected = aiTargetId ? eligible.filter(item => item.id === aiTargetId) : recentFirst.slice(0, 20);
-  if (!selected.length) { releaseSingleBusy(); return toast(t('aiNone')); }
+  if (!selected.length) {
+    releaseSingleBusy();
+    const heldBack = aiTargetId
+      ? live.bookmarks.filter(item => item.id === aiTargetId && hasRule(item, 'noCloud')).length
+      : scopedBookmarks.filter(item => hasRule(item, 'noCloud')).length;
+    if (heldBack) {
+      const started = libraryScopePath() || libraryScopeName();
+      return toast(language === 'zh'
+        ? `这 ${heldBack} 条设了不发送给 AI，所以这次不发送。这句属于开始时的「${started}」。书签没有改动。`
+        : `${heldBack === 1 ? 'This bookmark is' : `These ${heldBack} bookmarks are`} set not to be sent to AI, so nothing is sent. This line belongs to “${started}”, the folder when it started. Bookmarks were not changed.`);
+    }
+    return toast(t('aiNone'));
+  }
   const baseUrl = $('#ai-endpoint').value.trim(), model = $('#ai-model').value.trim(), apiKey = $('#ai-key').value;
   const folderChoices = live.folders.filter(item => !item.managed && !hasRule(item,'noCloud') && !hasRule(item,'protect')).slice(0,1000).map(item => ({id:item.id,path:item.path}));
   if (!baseUrl || !model || !apiKey) { releaseSingleBusy(); return sayAnalysisNeedsSetup(); }

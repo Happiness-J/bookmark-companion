@@ -27482,6 +27482,160 @@ test('bulk organize confirm, activity and undo stay with the scope that started 
   }
 });
 
+test('protection rules skip a locked folder, then let it move once the rule is gone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 30 },
+        { id: 'oak-copy', title: 'Oak copy', url: 'https://pair.example/oak', parentId: 'shelf', index: 2, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 10 },
+        { id: 'reed-copy', title: 'Reed copy', url: 'https://pair.example/reed', parentId: 'drawer', index: 1, dateAdded: 5 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        oak: { suggestedFolderId: 'drawer', summary: 'keep this oak summary' },
+        elm: { suggestedFolderId: 'drawer' },
+        reed: { suggestedFolderId: 'shelf' },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const target = String(url);
+        window.testRequests.push({ url: target, body: options && options.body });
+        if (target.includes('/chat/completions')) {
+          const input = JSON.parse(JSON.parse(options.body).messages.at(-1).content);
+          const content = JSON.stringify((input.bookmarks || []).map(item => ({ id: item.id, summary: 'Sent summary', tags: ['sent'], suggestedFolderId: null })));
+          return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return real(url, options);
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings > summary').click();
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').check();
+    await page.locator('#rule-noCloud').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /Saved\./.test(document.querySelector('#protection-status')?.textContent || ''));
+    const saved = await page.locator('#protection-status').innerText();
+    assert.match(saved, /This one is on “Bookmarks bar \/ Shelf”/);
+    assert.doesNotMatch(saved, /Drawer/);
+    const shelfIds = () => page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.id).join(','));
+    const drawerIds = () => page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.map(item => item.id).join(','));
+    assert.equal(await shelfIds(), 'oak,elm,oak-copy');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const shifted = await page.locator('#protection-status').innerText();
+    assert.match(shifted, /这一条写在「Bookmarks bar \/ Shelf」上/);
+    assert.doesNotMatch(shifted, /Drawer/);
+    assert.equal(shifted.includes('已保存'), true);
+    assert.equal(await page.locator('#rule-protect').isChecked(), true);
+    assert.equal(await page.locator('#rule-noCloud').isChecked(), true);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.textContent || '').includes('不能移动或删除'));
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').count(), 0);
+    assert.match(await page.locator('#organize-list').innerText(), /这里没有需要整理的书签/);
+    assert.doesNotMatch(await page.locator('#organize-list').innerText(), /Oak page|Elm page|Reed page/);
+    await page.locator('[data-view="duplicates"]').click();
+    const locked = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Oak page' });
+    await locked.waitFor();
+    const lockedText = await locked.innerText();
+    assert.match(lockedText, /不能移动或删除/);
+    assert.equal(await locked.getByRole('button', { name: /删除其余|Remove the other/ }).count(), 0);
+    assert.equal(await shelfIds(), 'oak,elm,oak-copy');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('sample-key');
+    await page.locator('#run-ai').click();
+    const aiConfirm = page.locator('#action-confirm');
+    await page.waitForFunction(() => /不发送给 AI/.test(document.querySelector('#toast')?.textContent || ''));
+    const notice = await page.locator('#toast').innerText();
+    assert.match(notice, /这 3 条设了不发送给 AI，所以这次不发送/);
+    assert.match(notice, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.doesNotMatch(notice, /Drawer|当前范围没有书签/);
+    assert.equal(await page.evaluate(() => window.testRequests.some(item => String(item.url).includes('/chat/completions'))), false);
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').evaluate(node => {
+      node.value = 'shelf';
+      node.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.locator('#rule-protect').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#rule-noCloud').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#save-protection').evaluate(node => node.click());
+    await page.waitForFunction(() => /规则已去掉|no rule now/.test(document.querySelector('#protection-status')?.textContent || ''));
+    const cleared = await page.locator('#protection-status').innerText();
+    assert.match(cleared, /「Bookmarks bar \/ Shelf」的规则已去掉/);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list input[type="checkbox"]').length >= 2);
+    const boxes = page.locator('#organize-list input[type="checkbox"]');
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    const moveText = await page.locator('#action-confirm').innerText();
+    assert.match(moveText, /Oak page/);
+    assert.match(moveText, /Elm page/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'oak'));
+    assert.match(await drawerIds(), /oak/);
+    assert.match(await drawerIds(), /elm/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="duplicates"]').click();
+    const open = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Oak page' });
+    await open.waitFor();
+    await open.getByRole('radio', { name: '留下这条' }).first().check();
+    await open.getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => !window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'oak-copy'));
+    assert.equal((await drawerIds()).includes('oak-copy'), false);
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.summary), 'keep this oak summary');
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('semantic index journey keeps the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
