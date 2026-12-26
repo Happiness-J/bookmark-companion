@@ -2112,7 +2112,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.equal(denied.requests.length, 1);
     assert.deepEqual(denied.requests[0].origins, ['http://*/*', 'https://*/*']);
     assert.match(denied.progress, /this check does not start/);
-    assert.match(denied.progress, /This scope has 1 bookmark/);
+    assert.match(denied.progress, /“Bookmarks bar”, the scope when this opened, has 1 bookmark/);
     assert.match(denied.progress, /No address is opened/);
     assert.match(denied.progress, /nothing was deleted/);
     assert.equal(denied.disabled, false);
@@ -2123,15 +2123,16 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.match(sites, /not allowed yet/);
     assert.match(sites, /asks before/);
     assert.match(sites, /this check does not start/);
-    assert.match(sites, /This scope has 1 bookmark/);
+    assert.match(sites, /“Bookmarks bar”, the scope when this opened, has 1 bookmark/);
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('当前范围有 1 条'));
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('打开时的范围「Bookmarks bar」有 1 条'));
     const zhProgress = await page.locator('#check-progress').innerText();
-    assert.match(zhProgress, /当前范围有 1 条/);
+    assert.match(zhProgress, /打开时的范围「Bookmarks bar」有 1 条/);
+    assert.match(zhProgress, /换范围不会把这句改成后来的范围/);
     assert.match(zhProgress, /没有打开任何网址/);
-    assert.match(await page.locator('#toast').innerText(), /当前范围有 1 条/);
+    assert.match(await page.locator('#toast').innerText(), /打开时的范围「Bookmarks bar」有 1 条/);
     assert.match(await page.locator('#permission-status').innerText(), /网站：还没允许/);
-    assert.match(await page.locator('#permission-status').innerText(), /当前范围有 1 条/);
+    assert.match(await page.locator('#permission-status').innerText(), /打开时的范围「Bookmarks bar」有 1 条/);
     await page.locator('#language-toggle').click();
     await page.locator('[data-view="health"]').click();
     await page.evaluate(() => {
@@ -2157,7 +2158,7 @@ test('link check asks on the confirm click and stays put when site access is dec
     assert.match(failed.toast, /Nothing started/);
     assert.match(failed.toast, /user gesture/);
     assert.match(failed.progress, /this check does not start/);
-    assert.match(failed.progress, /This scope has 1 bookmark/);
+    assert.match(failed.progress, /“Bookmarks bar”, the scope when this opened, has 1 bookmark/);
     assert.equal(failed.disabled, false);
     assert.equal(failed.fetches, 0);
     assert.deepEqual(errors, []);
@@ -26262,6 +26263,101 @@ test('a saved profile count stays the count from when it was saved after another
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(overflow <= 0, true);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'kept')), true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a declined link check keeps the folder it opened after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+        { id: 'copy', title: 'Kept copy', url: 'https://pair.example/kept?utm_source=mail', parentId: 'shelf', index: 1, dateAdded: 10 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 5 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const dup = await page.locator('#duplicates-list').innerText();
+    assert.match(dup, /Possible duplicate/);
+    assert.match(dup, /Kept page/);
+    assert.match(dup, /Kept copy/);
+    assert.doesNotMatch(dup, /Aside page/);
+    await page.locator('[data-view="health"]').click();
+    await page.evaluate(() => { window.permissionDecision = false; window.permissionRequests = []; });
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Check links in “Shelf”/);
+    assert.match(await dialog.innerText(), /2 bookmarks/);
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('the scope when this opened'));
+    const opened = await page.locator('#check-progress').innerText();
+    assert.match(opened, /this check does not start/);
+    assert.match(opened, /“Shelf”, the scope when this opened, has 2 bookmarks/);
+    assert.match(opened, /No address is opened/);
+    assert.doesNotMatch(opened, /Drawer|Aside page/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => document.querySelector('#check-links')?.textContent === 'Check “Drawer”');
+    const held = await page.locator('#check-progress').innerText();
+    assert.match(held, /“Shelf”, the scope when this opened, has 2 bookmarks/);
+    assert.doesNotMatch(held, /has 1 bookmark|Drawer/);
+    assert.match(await page.locator('#toast').innerText(), /“Shelf”, the scope when this opened, has 2 bookmarks/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const rewritten = await page.locator('#check-progress').innerText();
+    assert.match(rewritten, /打开时的范围「Shelf」有 2 条/);
+    assert.match(rewritten, /换范围不会把这句改成后来的范围/);
+    assert.match(rewritten, /没有打开任何网址/);
+    assert.doesNotMatch(rewritten, /打开时的范围「Drawer」|有 1 条|Aside page/);
+    assert.match(await page.locator('#toast').innerText(), /打开时的范围「Shelf」有 2 条/);
+    await page.locator('[data-view="settings"]').click();
+    assert.match(await page.locator('#permission-status').innerText(), /打开时的范围「Shelf」有 2 条/);
+    await page.locator('[data-view="duplicates"]').click();
+    const dupAfter = await page.locator('#duplicates-list').innerText();
+    assert.match(dupAfter, /这个范围现在没有重复组/);
+    assert.match(dupAfter, /Drawer/);
+    assert.doesNotMatch(dupAfter, /可能重复|Kept page|Kept copy/);
+    const left = await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id)));
+    assert.deepEqual(left, [['kept', 'copy'], ['aside']]);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);

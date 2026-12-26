@@ -615,11 +615,11 @@ function syncBookmarkDenial() {
     return;
   }
   if (toastNode.dataset.toastKey === 'healthPermissionDenied') {
-    let planned = Number.isInteger(args?.count) ? args.count : null;
-    if (!Number.isInteger(planned)) {
-      try { planned = JSON.parse($('#check-progress')?.dataset.healthNotStarted || 'null')?.count; } catch { planned = null; }
-    }
-    toastNode.textContent = healthNotStartedCopy(Number.isInteger(planned) ? planned : healthPlannedCount());
+    let held = null;
+    try { held = JSON.parse($('#check-progress')?.dataset.healthNotStarted || 'null'); } catch { held = null; }
+    const planned = Number.isInteger(args?.count) ? args.count : (Number.isInteger(held?.count) ? held.count : null);
+    const scopeName = held?.scope || args?.scope || '';
+    toastNode.textContent = healthNotStartedCopy(Number.isInteger(planned) ? planned : healthPlannedCount(), scopeName);
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -790,7 +790,12 @@ async function translate() {
     if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
     else node.textContent = text;
   });
-  if (progress?.dataset.healthNotStarted && !controller) progress.textContent = healthNotStartedCopy();
+  if (progress?.dataset.healthNotStarted && !controller) {
+    try {
+      const held = JSON.parse(progress.dataset.healthNotStarted);
+      progress.textContent = healthNotStartedCopy(held.count, held.scope);
+    } catch { progress.textContent = healthNotStartedCopy(); }
+  }
   syncBookmarkDenial();
   const continueToast = $('#toast');
   if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'welcomeContinue') continueToast.textContent = deniedContinueCopy();
@@ -918,7 +923,7 @@ async function translate() {
   } else if (progress?.dataset.healthNotStarted && !controller) {
     try {
       const held = JSON.parse(progress.dataset.healthNotStarted);
-      progress.textContent = healthNotStartedCopy(held.count);
+      progress.textContent = healthNotStartedCopy(held.count, held.scope);
     } catch { progress.textContent = healthNotStartedCopy(); }
   } else if (progress?.dataset.healthProgress && !controller) {
     try {
@@ -1247,7 +1252,12 @@ async function updateScope({reset = true} = {}) {
       progress.textContent = healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
     } else progress.textContent = '';
   } else if (progress && !healthRetryActive && progress.dataset.healthHold !== '1' && !progress.dataset.healthNotStarted) progress.textContent = '';
-  else if (progress?.dataset.healthNotStarted && !controller) progress.textContent = healthNotStartedCopy();
+  else if (progress?.dataset.healthNotStarted && !controller) {
+    try {
+      const held = JSON.parse(progress.dataset.healthNotStarted);
+      progress.textContent = healthNotStartedCopy(held.count, held.scope);
+    } catch { progress.textContent = healthNotStartedCopy(); }
+  }
   if (!analysisController) {
     const progress = $('#analysis-progress');
     let denied = null;
@@ -1301,10 +1311,18 @@ function siteAccessGranted(all) {
   const origins = all?.origins || [];
   return origins.some(origin => origin === 'http://*/*' || origin === 'https://*/*' || origin === '*://*/*' || origin === '<all_urls>');
 }
-function healthNotStartedCopy(count) {
+function healthNotStartedFacts(count) {
+  const planned = Number.isInteger(count) ? count : healthPlannedCount();
+  return { count: planned, scope: libraryScopeName() };
+}
+function healthNotStartedCopy(count, scopeName) {
   const planned = Number.isInteger(count) ? count : healthPlannedCount();
   const shown = language === 'zh' ? planned : englishCount(planned, 'bookmark');
-  return t('healthPermissionDenied', { count: shown });
+  const scope = scopeName || libraryScopeName();
+  const zh = language === 'zh';
+  return zh
+    ? `没有允许访问这些网站，所以这次检查不启动。打开时的范围「${scope}」有 ${shown} 条。没有打开任何网址，也没有删除。换范围不会把这句改成后来的范围。再点同一个检查按钮才会重新申请。在此之前网站仍是未允许。`
+    : `Site access was not allowed, so this check does not start. “${scope}”, the scope when this opened, has ${shown}. No address is opened and nothing was deleted. Changing the folder does not rewrite this line as the later scope. Ask again with the same check button. Websites stay not allowed until then.`;
 }
 function analysisScopePhrase(count) {
   const value = Number.isInteger(count) ? count : 0;
@@ -1356,10 +1374,10 @@ function rememberAnalysisDenied(facts) {
 function rememberHealthNotStarted(count) {
   const node = $('#check-progress');
   if (!node || controller) return;
-  const planned = Number.isInteger(count) ? count : healthPlannedCount();
-  node.dataset.healthNotStarted = JSON.stringify({ count: planned });
+  const facts = healthNotStartedFacts(count);
+  node.dataset.healthNotStarted = JSON.stringify(facts);
   delete node.dataset.healthHold;
-  node.textContent = healthNotStartedCopy(planned);
+  node.textContent = healthNotStartedCopy(facts.count, facts.scope);
 }
 function permissionLines(all) {
   const permissions = all?.permissions || [];
@@ -1390,7 +1408,11 @@ async function renderPermissionStatus() {
     if (generation !== renderPermissionStatus.generation) return;
     status.replaceChildren();
     for (const line of permissionLines(all)) status.append(el('span', 'permission-line', line));
-    if (!siteAccessGranted(all) && $('#check-progress')?.dataset.healthNotStarted) status.append(el('span', 'permission-line', healthNotStartedCopy()));
+    if (!siteAccessGranted(all) && $('#check-progress')?.dataset.healthNotStarted) {
+      let held = null;
+      try { held = JSON.parse($('#check-progress').dataset.healthNotStarted); } catch { held = null; }
+      status.append(el('span', 'permission-line', healthNotStartedCopy(held?.count, held?.scope)));
+    }
     if (!hasBookmarkPermission) status.append(el('span', 'permission-line', t('permissionBlockedSettings')));
     if (!hasBookmarkPermission && bookmarkAccessDenied) status.append(el('span', 'permission-line', deniedContinueCopy('settings')));
   } catch {
@@ -8163,7 +8185,8 @@ async function checkLinks() {
       const planned = healthPlannedCount();
       rememberHealthNotStarted(planned);
       await renderPermissionStatus();
-      return toast(healthNotStartedCopy(planned), { key: 'healthPermissionDenied', args: { count: planned } });
+      const deniedFacts = healthNotStartedFacts(planned);
+      return toast(healthNotStartedCopy(deniedFacts.count, deniedFacts.scope), { key: 'healthPermissionDenied', args: deniedFacts });
     }
     const progressNode = $('#check-progress');
     if (progressNode) delete progressNode.dataset.healthNotStarted;
