@@ -27110,3 +27110,181 @@ test('empty search keys land on clear search, and a failed write retries in the 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('duplicate keep and link-check outcomes stay with the folder that started them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'keep', title: 'Keep page', url: 'https://pair.testpage/same', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'drop', title: 'Drop page', url: 'https://pair.testpage/same#later', parentId: 'shelf', index: 1, dateAdded: 10 },
+        { id: 'ok', title: 'Ok page', url: 'https://ok.testpage/page', parentId: 'shelf', index: 2, dateAdded: 40 },
+        { id: 'gone', title: 'Gone page', url: 'https://gone.testpage/missing', parentId: 'shelf', index: 3, dateAdded: 20 },
+        { id: 'slow', title: 'Slow page', url: 'https://slow.testpage/wait', parentId: 'shelf', index: 4, dateAdded: 5 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://aside.testpage/one', parentId: 'drawer', index: 0, dateAdded: 8 },
+        { id: 'aside-copy', title: 'Aside copy', url: 'https://aside.testpage/one', parentId: 'drawer', index: 1, dateAdded: 4 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = { keep: { note: 'shelf note' }, drop: { tags: ['cedar'] } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.__healthTimeouts = [];
+      window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ = callback => {
+        window.__healthTimeouts.push(callback);
+      };
+      window.fetch = (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href, aborted: Boolean(options && options.signal && options.signal.aborted) });
+        if (href.includes('slow.testpage')) {
+          return new Promise((_, reject) => {
+            const fail = () => {
+              const error = new Error('The operation was aborted');
+              error.name = 'AbortError';
+              reject(error);
+            };
+            if (options && options.signal) {
+              if (options.signal.aborted) fail();
+              else options.signal.addEventListener('abort', fail, { once: true });
+            }
+          });
+        }
+        if (href.includes('gone.testpage')) return Promise.resolve({ status: 404, type: 'basic', redirected: false });
+        if (href.includes('ok.testpage') || href.includes('pair.testpage') || href.includes('aside.testpage')) return Promise.resolve({ status: 204, type: 'basic', redirected: false });
+        if (href.startsWith('http://127.0.0.1') || href.startsWith('http://localhost')) return real(url, options);
+        return Promise.resolve({ status: 204, type: 'basic', redirected: false });
+      };
+    });
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    const card = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Keep page' });
+    await card.waitFor();
+    await card.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await card.getByRole('checkbox', { name: 'Process this group too' }).check();
+    assert.match(await page.locator('#duplicates-list').innerText(), /1 of 1 group on this page selected/);
+    await card.getByRole('button', { name: 'Remove the other 1' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    await page.evaluate(() => document.querySelector('#duplicates-list .duplicate-group button')?.click());
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('.confirm-dialog').count(), 1);
+    assert.match(await confirm.innerText(), /Drop page/);
+    assert.match(await confirm.innerText(), /The one you keep has tags/);
+    assert.match(await confirm.innerText(), /1 to remove still have a note/);
+    await page.keyboard.press('Escape');
+    await confirm.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.id).join(',')), 'keep,drop,ok,gone,slow');
+    await card.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('Removed 1'));
+    const removedLine = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(removedLine, /This scope now has 4/);
+    assert.match(removedLine, /Duplicate groups were counted again: 0/);
+    assert.match(removedLine, /the tags stay on the one you kept/i);
+    assert.match(removedLine, /the note stays with that bookmark/i);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.id).join(',')), 'drop,ok,gone,slow');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'drop'));
+    await page.locator('[data-view="duplicates"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('Undid this removal'));
+    assert.match(await page.locator('[data-duplicate-status]').innerText(), /This scope now has 5/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /Exact duplicate · 2/);
+
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const health = page.locator('#health-confirm');
+    await health.waitFor();
+    assert.match(await health.innerText(), /Shelf/);
+    await page.evaluate(() => document.querySelector('#check-links')?.click());
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('.confirm-dialog').count(), 1);
+    await health.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('still waiting'));
+    const running = await page.locator('#check-progress').innerText();
+    assert.match(running, /This scope has 5 bookmarks/);
+    assert.doesNotMatch(running, /This line is for/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#check-links')?.textContent || '').includes('Drawer'));
+    const moved = await page.locator('#check-progress').innerText();
+    assert.match(moved, /This line is for “Bookmarks bar \/ Shelf”/);
+    assert.match(moved, /That scope has 5 bookmarks/);
+    assert.doesNotMatch(moved, /That scope has 2|This scope has 2/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const zhRun = await page.locator('#check-progress').innerText();
+    assert.match(zhRun, /这句是「Bookmarks bar \/ Shelf」的检查/);
+    assert.match(zhRun, /那次范围一共 5 条/);
+    assert.doesNotMatch(zhRun, /那次范围一共 2 条|这次范围一共 2 条|Drawer/);
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('检查已停下'));
+    const stopped = await page.locator('#check-progress').innerText();
+    assert.match(stopped, /这句是「Bookmarks bar \/ Shelf」的检查/);
+    assert.match(stopped, /看过/);
+    assert.match(stopped, /这次检查没有删除书签/);
+    assert.doesNotMatch(stopped, /Drawer|2 条/);
+    const saved = await page.evaluate(() => window.testData.checks);
+    assert.equal(saved.ok.status, 'online');
+    assert.equal(saved.gone.status, 'not-found');
+    assert.ok(['unreachable', 'not-checked'].includes(saved.slow.status));
+    if (saved.slow.status === 'unreachable') assert.equal(saved.slow.reason, 'timeout');
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="en"]').waitFor();
+    await page.locator('#scope-select').selectOption('shelf');
+    const beforeSecond = await page.evaluate(() => window.testRequests.filter(item => /example/.test(item.url)).length);
+    await page.locator('#check-links').click();
+    await page.waitForTimeout(300);
+    const secondClick = await page.evaluate(before => ({
+      requests: window.testRequests.filter(item => /example/.test(item.url)).length,
+      toast: document.querySelector('#toast')?.textContent || '',
+      running: document.querySelector('#check-links')?.disabled === true,
+      stopped: (document.querySelector('#check-progress')?.textContent || '').includes('Check stopped') || (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'),
+    }), beforeSecond);
+    if (secondClick.running) {
+      assert.match(secondClick.toast, /already in progress/);
+      assert.equal(secondClick.requests, beforeSecond);
+    } else {
+      assert.equal(secondClick.stopped, true);
+      assert.equal(secondClick.requests, beforeSecond);
+    }
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

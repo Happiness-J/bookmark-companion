@@ -8444,16 +8444,20 @@ async function checkLinks() {
   let inFlight = 0;
   const openIds = new Set();
   let cursor = 0;
+  const runScopeId = $('#scope-select')?.value || 'all';
+  const runScopeName = libraryScopePath();
+  const runScopeTotal = scopedBookmarks.length;
   const progressDetail = (stopped) => ({
     handled: counts.looked + counts.skipped + counts.failed, planned: items.length,
     looked: counts.looked, skipped: counts.skipped, failed: counts.failed, broken,
-    inFlight, notChecked, beyondLimit: plan.beyondLimit, scopeTotal: scopedBookmarks.length,
-    scopeId: $('#scope-select')?.value || 'all', scopeName: libraryScopePath(),
+    inFlight, notChecked, beyondLimit: plan.beyondLimit, scopeTotal: runScopeTotal,
+    scopeId: runScopeId, scopeName: runScopeName,
     stopped: stopped === undefined ? null : stopped
   });
   const progressLine = (stopped) => {
     const detail = progressDetail(stopped);
-    return healthProgressLine({ ...detail, language, stopped: detail.stopped === null ? undefined : detail.stopped });
+    const place = healthLineScope(detail);
+    return healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
   };
   const paintProgress = (stopped) => {
     const node = $('#check-progress');
@@ -8502,7 +8506,7 @@ async function checkLinks() {
   await Promise.all(workers);
   const stopped = run.signal.aborted;
   const progressHold = $('#check-progress');
-  const finishScope = $('#scope-select')?.value || 'all';
+  const finishScope = runScopeId;
   if (progressHold) {
     progressHold.dataset.healthHold = '1';
     progressHold.dataset.healthScope = finishScope;
@@ -8520,12 +8524,14 @@ async function checkLinks() {
     notChecked = marked.notChecked;
   } else checks = storedChecks;
   await chrome.storage.local.set({ checks });
+  const finishedDetail = progressDetail(stopped);
   if (controller === run) controller = null;
   $('#check-links').disabled = false; $('#stop-check').disabled = true; paintProgress(stopped); runningHealth = null;
   const finishLine = $('#check-progress');
   if (finishLine) {
     finishLine.dataset.healthHold = '1';
     finishLine.dataset.healthScope = finishScope;
+    finishLine.dataset.healthProgress = JSON.stringify(finishedDetail);
   }
   renderHealth();
   if (bookmarkImportRefresh) scheduleBookmarkRefresh(false);
