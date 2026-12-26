@@ -326,6 +326,22 @@ function providerStatus(kind, text) {
     status.textContent = '';
   }
 }
+function analysisScopeNow() {
+  const scopeId = $('#scope-select')?.value || 'all';
+  const scope = !scopeId || scopeId === 'all' ? libraryScopeName() : (libraryScopePath() || libraryScopeName());
+  return { scopeId, scope };
+}
+function rememberAnalysisScope(node) {
+  if (!node) return null;
+  const current = analysisScopeNow();
+  let held = null;
+  try { held = JSON.parse(node.dataset.analysisScope || 'null'); } catch { held = null; }
+  if (!held || typeof held.scopeId !== 'string' || typeof held.scope !== 'string') {
+    held = current;
+    node.dataset.analysisScope = JSON.stringify(held);
+  }
+  return held;
+}
 function sayAnalysisNeedsSetup() {
   const baseUrl = $('#ai-endpoint').value.trim();
   const model = $('#ai-model').value.trim();
@@ -344,16 +360,24 @@ function singleAnalysisDoneCopy(facts) {
   const changed = Number(facts?.changed) || 0;
   const total = Number(facts?.total) || 0;
   const zh = language === 'zh';
+  const scope = typeof facts?.scope === 'string' && facts.scope ? facts.scope : libraryScopeName();
+  const owned = zh
+    ? `这次结果属于开始时的「${scope}」，不是现在下拉框里的范围。`
+    : `This result belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`;
   const keptBits = [];
   if (keptSummary) keptBits.push(zh ? '你改过的摘要还在，没有被这次分析盖掉。' : 'A summary you edited is still there and was not replaced.');
   if (keptTags) keptBits.push(zh ? '你改过的标签还在，没有被这次分析盖掉。' : 'Tags you edited are still there and were not replaced.');
-  if (!total) return t('aiFailEmpty');
-  if (saved === total) return keptBits.length ? `${t('aiDone')} ${keptBits.join(' ')}` : t('aiDone');
+  if (!total) return `${t('aiFailEmpty')} ${owned}`;
+  if (saved === total) {
+    const lead = keptBits.length ? `${t('aiDone')} ${keptBits.join(' ')}` : t('aiDone');
+    return `${lead} ${owned}`;
+  }
   const parts = [];
   if (saved) parts.push(zh ? `已保存 ${saved} 条。` : `Saved ${saved}.`);
   parts.push(...keptBits);
   if (empty) parts.push(zh ? `${empty} 条没有建议，没有保存。` : `${empty} had no suggestion and were not saved.`);
   if (changed) parts.push(zh ? `${changed} 条在分析时变了，没有保存。` : `${changed} changed during analysis and were not saved.`);
+  parts.push(owned);
   parts.push(zh ? '书签没有改动。可以再试一次。' : 'No bookmarks were changed. You can try again.');
   return parts.join(' ');
 }
@@ -365,7 +389,13 @@ function currentProviderStatus() {
   const kind = status?.dataset.providerStatus || '';
   if (kind === 'selected') {
     const title = status.dataset.selectedTitle || '';
-    return `${language === 'zh' ? '已选择' : 'Selected'}: ${title}`;
+    const held = rememberAnalysisScope(status);
+    const owned = held?.scope
+      ? (language === 'zh'
+        ? `这次选择属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
+        : `This selection belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`)
+      : '';
+    return [`${language === 'zh' ? '已选择' : 'Selected'}: ${title}`, owned].filter(Boolean).join(' ');
   }
   if (kind === 'setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${t('analysisNeedsSetup')}`.trim();
   if (kind === 'test-setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${t('testNeedsSetup')}`.trim();
@@ -381,7 +411,16 @@ function currentProviderStatus() {
       : 'That address or model cannot be used. Analysis did not start and nothing was sent. Bookmarks were not changed. Fix it, then try again.';
   }
   if (kind === 'analysis') {
-    return status.dataset.failCode === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure({ code: status.dataset.failCode });
+    const held = rememberAnalysisScope(status);
+    if (status.dataset.failCode === 'missing-folder') {
+      const owned = held?.scope
+        ? (language === 'zh'
+          ? `这次结果属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
+          : `This result belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`)
+        : '';
+      return [t('aiFailFolder'), owned].filter(Boolean).join(' ');
+    }
+    return singleAnalysisFailure({ code: status.dataset.failCode }, held);
   }
   if (kind === 'profile') {
     return language === 'zh'
@@ -907,7 +946,7 @@ async function translate() {
   else if ($('#protected-folder')?.options?.length) restoreProtectionStatus();
   const doneStatus = $('#ai-status');
   if (doneStatus?.dataset.singleDone && !doneStatus.dataset.providerStatus && !aiSingleActive) {
-    try { doneStatus.textContent = singleAnalysisDoneCopy(JSON.parse(doneStatus.dataset.singleDone)); }
+    try { doneStatus.textContent = singleAnalysisDoneCopy({ ...JSON.parse(doneStatus.dataset.singleDone), ...rememberAnalysisScope(doneStatus) }); }
     catch { /* keep the line already shown */ }
   }
   const providerLine = currentProviderStatus();
@@ -1292,7 +1331,7 @@ async function updateScope({reset = true} = {}) {
   rewriteClearStatus();
   const doneStatus = $('#ai-status');
   if (doneStatus?.dataset.singleDone && !doneStatus.dataset.providerStatus && !aiSingleActive) {
-    try { doneStatus.textContent = singleAnalysisDoneCopy(JSON.parse(doneStatus.dataset.singleDone)); }
+    try { doneStatus.textContent = singleAnalysisDoneCopy({ ...JSON.parse(doneStatus.dataset.singleDone), ...rememberAnalysisScope(doneStatus) }); }
     catch { /* keep the line already shown */ }
   }
   document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
@@ -2205,12 +2244,18 @@ function classifyAnalysisError(error) {
   if (code === 'bad-address' || code === 'bad-model' || code === 'missing-key') return 'process-failed';
   return code;
 }
-function singleAnalysisFailure(error) {
+function singleAnalysisFailure(error, facts = null) {
   const code = classifyAnalysisError(error);
-  if (code === 'process-failed' || code === 'cancelled') return t('aiError');
+  const scope = typeof facts?.scope === 'string' && facts.scope ? facts.scope : '';
+  const owned = scope
+    ? (language === 'zh'
+      ? `这次结果属于开始时的「${scope}」，不是现在下拉框里的范围。`
+      : `This result belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`)
+    : '';
+  if (code === 'process-failed' || code === 'cancelled') return [t('aiError'), owned].filter(Boolean).join(' ');
   const [what, next] = providerFailureCopy(code, language);
   const kept = language === 'zh' ? '这次没有保存结果，书签没有改动。' : 'Nothing was saved and no bookmarks were changed.';
-  return language === 'zh' ? `${what}${kept}${next}` : `${what} ${kept} ${next}`;
+  return language === 'zh' ? `${what}${kept}${owned}${next}` : [what, kept, owned, next].filter(Boolean).join(' ');
 }
 
 function entryHasWrittenSummary(entry) {
@@ -3476,8 +3521,17 @@ function renderLibrary() {
         aiTargetId = bookmark.id;
         showView('settings');
         const status = $('#ai-status');
-        if (status) status.dataset.selectedTitle = bookmark.title;
-        providerStatus('selected', `${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`);
+        if (status) {
+          status.dataset.selectedTitle = bookmark.title;
+          status.dataset.analysisScope = JSON.stringify(analysisScopeNow());
+        }
+        const held = rememberAnalysisScope(status);
+        const owned = held?.scope
+          ? (language === 'zh'
+            ? `这次选择属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
+            : `This selection belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`)
+          : '';
+        providerStatus('selected', [`${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`, owned].filter(Boolean).join(' '));
         $('#ai-endpoint').focus();
       });
         actions.append(button);
@@ -8825,9 +8879,10 @@ async function runAi() {
     const keptFacts = { keptSummary: keptWrittenSummary, keptTags: keptWrittenTags, saved: savedCount, empty: emptyCount, changed: changedCount, total: results.length };
     const status = $('#ai-status');
     if (status) {
-      status.dataset.singleDone = JSON.stringify(keptFacts);
+      const held = rememberAnalysisScope(status) || analysisScopeNow();
+      status.dataset.singleDone = JSON.stringify({ ...keptFacts, ...held });
       delete status.dataset.providerStatus;
-      status.textContent = singleAnalysisDoneCopy(keptFacts);
+      status.textContent = singleAnalysisDoneCopy({ ...keptFacts, ...held });
     }
     render();
   } catch (error) {
@@ -8837,7 +8892,13 @@ async function runAi() {
       status.dataset.failCode = failCode;
       delete status.dataset.singleDone;
     }
-    providerStatus('analysis', failCode === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure(error));
+    const held = rememberAnalysisScope(status) || analysisScopeNow();
+    if (status) status.dataset.analysisScope = JSON.stringify(held);
+    providerStatus('analysis', failCode === 'missing-folder'
+      ? [t('aiFailFolder'), language === 'zh'
+        ? `这次结果属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
+        : `This result belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`].join(' ')
+      : singleAnalysisFailure(error, held));
   }
   finally { button.disabled = false; aiSingleActive = false; setAnalysisBusy(false); }
 }

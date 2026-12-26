@@ -25994,7 +25994,8 @@ test('a finished analysis keeps the note and tag line in the new language after 
     assert.match(rewritten, /分析结果已保存到本地/);
     assert.match(rewritten, /你改过的摘要还在，没有被这次分析盖掉/);
     assert.match(rewritten, /你改过的标签还在，没有被这次分析盖掉/);
-    assert.doesNotMatch(rewritten, /Analysis saved|summary you edited|Tags you edited/);
+    assert.match(rewritten, /这次结果属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.doesNotMatch(rewritten, /Analysis saved|summary you edited|Tags you edited|Drawer/);
     assert.equal(await page.evaluate(() => window.testData.metadata.reed.summary), 'hand brief about reeds');
     assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide']);
     assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
@@ -26743,6 +26744,120 @@ test('tag and note drafts stay with the bookmark that opened them', { skip: (!pl
     assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Cedar']);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
+test('an analysis result stays with the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    const row = title => page.locator('#library-list .bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: title }) });
+    await row('Oak page').getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('Selected: Oak page'));
+    const picked = await page.locator('#ai-status').innerText();
+    assert.match(picked, /This selection belongs to “Bookmarks bar \/ Shelf”/);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('mock-model');
+    await page.locator('#ai-key').fill('mock-key');
+    await page.locator('[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').fill('Sample AI');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.equal(await page.evaluate(() => window.testData.profiles?.[0]?.apiKey), undefined);
+    await page.locator('#profile-select').selectOption({ index: 1 });
+    await page.locator('#ai-key').fill('mock-key');
+    await page.locator('#run-ai').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#run-ai').click({ force: true });
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#run-ai')?.disabled);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#run-ai').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Analysis saved/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const saved = await page.locator('#ai-status').innerText();
+    assert.match(saved, /This result belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(saved, /No bookmarks were changed|Analysis saved/);
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('ai.example')).length), 1);
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.summary), 'Synthetic result');
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed?.summary), undefined);
+    assert.equal(await page.evaluate(() => window.testData.metadata.elm?.summary), undefined);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const held = await page.locator('#ai-status').innerText();
+    assert.match(held, /这次结果属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(held, /分析结果已保存到本地/);
+    assert.doesNotMatch(held, /Drawer|Analysis saved|This result belongs/);
+    assert.match(await row('Reed page').innerText(), /Reed page/);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Synthetic result/);
+    await page.evaluate(() => {
+      window.fetch = async () => { throw new Error('offline'); };
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await row('Elm page').getByRole('button', { name: 'AI 分析此条' }).click();
+    await page.locator('#ai-key').fill('mock-key');
+    await page.locator('#run-ai').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /连不上这个服务/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const failed = await page.locator('#ai-status').innerText();
+    assert.match(failed, /这次没有保存结果/);
+    assert.match(failed, /这次结果属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(failed, /可以再试一次|核对地址后再试/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => /could not be reached/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const failedEn = await page.locator('#ai-status').innerText();
+    assert.match(failedEn, /This result belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(failedEn, /Nothing was saved/);
+    assert.doesNotMatch(failedEn, /Drawer/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.elm?.summary), undefined);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed?.summary), undefined);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

@@ -234,6 +234,15 @@ test('cancellation interrupts fetch and body reads even when implementation igno
   });
 });
 
+test('a short provider timeout reports a timeout instead of a network failure', async () => {
+  globalThis.__providerTimeoutMs = 300;
+  try {
+    await assert.rejects(analyzeBookmarks({ ...config(), baseUrl: 'https://10.255.255.1/v1' }), (error) => error.message === 'AI 请求超时' && !error.message.includes(key));
+  } finally {
+    delete globalThis.__providerTimeoutMs;
+  }
+});
+
 test('timeout interrupts an unresponsive fetch and does not leak endpoint or key', async () => {
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (callback, delay, ...args) => realSetTimeout(callback, delay === 30_000 ? 5 : delay, ...args);

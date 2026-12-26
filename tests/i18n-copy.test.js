@@ -1145,3 +1145,14 @@ test('a suggestion decision and a missing field list keep a space between senten
   assert.match(app, /missing\.length === 2 \? missing\.join\(' and '\)/);
   assert.match(app, /\$\{missing\.slice\(0, -1\)\.join\(', '\)\} and \$\{missing\.at\(-1\)\}/);
 });
+
+test('an analysis result names the folder it started in both languages', () => {
+  assert.match(app, /function rememberAnalysisScope/);
+  assert.match(app, /function analysisScopeNow/);
+  assert.match(app, /这次结果属于开始时的「\$\{scope\}」，不是现在下拉框里的范围/);
+  assert.match(app, /This result belongs to “\$\{scope\}”, the folder when it started, not whatever the folder menu shows now/);
+  assert.match(app, /这次选择属于开始时的「\$\{held\.scope\}」，不是现在下拉框里的范围/);
+  assert.match(app, /This selection belongs to “\$\{held\.scope\}”, the folder when it started, not whatever the folder menu shows now/);
+  assert.match(app, /status\.dataset\.analysisScope = JSON\.stringify\(analysisScopeNow\(\)\)/);
+  assert.match(app, /singleAnalysisFailure\(error, held\)/);
+});
