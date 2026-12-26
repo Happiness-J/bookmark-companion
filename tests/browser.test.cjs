@@ -26367,3 +26367,95 @@ test('a declined link check keeps the folder it opened after another folder and 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('an import finish line keeps the settings from before the import after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 30 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.librarySort = 'title';
+      window.testData.searchEngines = ['baidu'];
+      window.testData.analysisPageContent = false;
+      window.testData.metadata = { kept: { note: 'shelf note', tags: ['birch'] } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-sort').selectOption('title');
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      shelf.children.push({ id: 'fresh', title: 'Fresh page', url: 'https://pair.example/fresh', parentId: 'shelf', index: 1, dateAdded: Date.now() });
+      window.emitBookmark('imported');
+    });
+    await page.locator('#import-notice').waitFor();
+    const opened = await page.locator('#import-notice').innerText();
+    assert.match(opened, /Language is English, sort is By title, fetch page content is off, and search engines are Baidu/);
+    assert.match(opened, /the same as before this import/);
+    assert.match(opened, /This import did not change them/);
+    assert.doesNotMatch(opened, /Google|Bing|secret/);
+    await page.locator('#library-sort').selectOption('recent');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#engine-baidu').evaluate(node => { node.checked = false; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#engine-google').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#analysis-page-content').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('排序是按标题'));
+    const rewritten = await page.locator('#import-notice').innerText();
+    assert.match(rewritten, /语言是中文，排序是按标题，抓取网页正文关着，搜索引擎是 Baidu/);
+    assert.match(rewritten, /和导入前一样/);
+    assert.match(rewritten, /这次导入没有改它们/);
+    assert.doesNotMatch(rewritten, /排序是最近添加|抓取网页正文开着|搜索引擎是 Google|secret/);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    assert.equal(await page.locator('#engine-google').isChecked(), true);
+    assert.equal(await page.locator('#engine-baidu').isChecked(), false);
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
+    const stored = await page.evaluate(() => window.chrome.storage.local.get(['language', 'librarySort', 'searchEngines', 'analysisPageContent']));
+    assert.equal(stored.language, 'zh');
+    assert.equal(stored.librarySort, 'recent');
+    assert.deepEqual(stored.searchEngines, ['google']);
+    assert.equal(stored.analysisPageContent, true);
+    const placed = await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id)));
+    assert.deepEqual(placed, [['kept', 'fresh'], ['aside']]);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

@@ -2041,9 +2041,10 @@ function bookmarkImportCopy(change, marked) {
       : (marked
         ? (marked === 1 ? 'That bookmark is marked New in Review. Added since access shows it too.' : `Those ${marked} are marked New in Review. Added since access shows them too.`)
         : 'Their dates are before this access, so Review does not mark them New. Added since access does not show them either.'));
+  const settings = currentViewSettingsLabel(importSettingsSnapshot);
   const notes = language === 'zh'
-    ? `新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。新书签不会自动受保护。${currentViewSettingsLabel()}，和导入前一样。这次导入没有改它们。`
-    : `A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them. A new bookmark is not protected on its own. ${currentViewSettingsLabel()}, the same as before this import. This import did not change them.`;
+    ? `新书签没有原来的笔记、标签和摘要。那些还在原来的书签上。HTML 文件里本来就没有这些。新书签不会自动受保护。${settings}，和导入前一样。这次导入没有改它们。`
+    : `A new bookmark does not get the old note, tags or summary. Those stay on the bookmark that already had them. The HTML file never had them. A new bookmark is not protected on its own. ${settings}, the same as before this import. This import did not change them.`;
   const scope = importScopeFacts(change);
   const scopeName = importScopeLabel();
   const sameLibrary = change.sameAddress || 0;
@@ -2120,6 +2121,15 @@ function applyImportReport(report, { announce = false } = {}) {
   const readable = importReportFrom(report);
   if (!readable) return false;
   importNotice = readable;
+  if (!importSettingsSnapshot && report?.settings && typeof report.settings === 'object') {
+    const saved = report.settings;
+    if (saved.language === 'en' || saved.language === 'zh') importSettingsSnapshot = {
+      language: saved.language,
+      sort: saved.sort === 'title' || saved.sort === 'folder' ? saved.sort : 'recent',
+      engines: typeof saved.engines === 'string' ? saved.engines : '',
+      pageContent: saved.pageContent === '1' ? '1' : '0',
+    };
+  }
   if (pageBusyForRefresh()) {
     rewriteOpenImportCopy();
     return true;
@@ -2131,6 +2141,7 @@ function applyImportReport(report, { announce = false } = {}) {
   return true;
 }
 function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nextFolders) {
+  if (!importSettingsSnapshot) importSettingsSnapshot = viewSettingsSnapshot();
   const previous = beforeBookmarks || [];
   const next = nextBookmarks || [];
   const source = importSourceText;
@@ -2150,7 +2161,7 @@ function reportBookmarkImport(beforeBookmarks, beforeFolders, nextBookmarks, nex
   const addedIds = next.filter(item => !previous.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
   const previousFolders = beforeFolders || [];
   const addedFolderIds = (nextFolders || []).filter(item => !previousFolders.some(itemBefore => itemBefore.id === item.id)).map(item => item.id);
-  const report = { ...change, addedIds, addedFolderIds, at: Date.now() };
+  const report = { ...change, addedIds, addedFolderIds, settings: importSettingsSnapshot, at: Date.now() };
   importReportStamp = report.at;
   applyImportReport(report, { announce: true });
   chrome.storage.local.set({ importReport: report }).catch(error => {
@@ -9898,6 +9909,7 @@ $('#export-data').addEventListener('click',async()=>{
   downloadExport(extensionDataExportFilename(exportedAt), new Blob([serializeExportPayload(payload)], { type: 'application/json' }), t('metaExport', dataArgs), { kind: 'data', ...dataArgs });
 });
 function reportImportFault(kind) {
+  if (!importSettingsSnapshot) importSettingsSnapshot = viewSettingsSnapshot();
   const total = hasBookmarkPermission ? allBookmarks.length : (importNotice?.change?.total || 0);
   const report = {
     added: 0,
@@ -9909,6 +9921,7 @@ function reportImportFault(kind) {
     fault: kind === 'empty' || kind === 'read' || kind === 'large' ? kind : 'bad-format',
     addedIds: [],
     addedFolderIds: [],
+    settings: importSettingsSnapshot,
     at: Date.now(),
   };
   importReportStamp = report.at;
@@ -10082,15 +10095,28 @@ $('#export-bookmarks').addEventListener('click',async()=>{
   }
 });
 
-function currentViewSettingsLabel() {
+function viewSettingsSnapshot() {
+  return {
+    language: language === 'zh' ? 'zh' : 'en',
+    sort: librarySortValue(),
+    engines: selectedSearchEngineIds().join(','),
+    pageContent: $('#analysis-page-content')?.checked === true ? '1' : '0',
+  };
+}
+function currentViewSettingsLabel(saved = null) {
   const noted = $('#duplicate-export-status');
-  const sort = noted && !noted.hidden && noted.dataset.sort ? noted.dataset.sort : librarySortValue();
-  const engines = noted && !noted.hidden && noted.dataset.engines !== undefined
-    ? noted.dataset.engines.split(',').filter(Boolean)
-    : selectedSearchEngineIds();
-  const pageContent = noted && !noted.hidden && noted.dataset.pageContent != null
-    ? noted.dataset.pageContent === '1'
-    : $('#analysis-page-content')?.checked === true;
+  const held = saved;
+  const sort = held?.sort || (noted && !noted.hidden && noted.dataset.sort ? noted.dataset.sort : librarySortValue());
+  const engines = held
+    ? String(held.engines || '').split(',').filter(Boolean)
+    : (noted && !noted.hidden && noted.dataset.engines !== undefined
+      ? noted.dataset.engines.split(',').filter(Boolean)
+      : selectedSearchEngineIds());
+  const pageContent = held
+    ? held.pageContent === '1'
+    : (noted && !noted.hidden && noted.dataset.pageContent != null
+      ? noted.dataset.pageContent === '1'
+      : $('#analysis-page-content')?.checked === true);
   const sortName = sort === 'title' ? t('librarySortTitle') : sort === 'folder' ? t('librarySortFolder') : t('librarySortRecent');
   const engineName = engines.length ? engines.map(id => ({ google:'Google', bing:'Bing', ddg:'DuckDuckGo', baidu:'Baidu' }[id])).join(', ') : (language === 'zh' ? '没有搜索引擎' : 'no search engines');
   const pageName = language === 'zh'
@@ -10383,6 +10409,7 @@ function onBookmarkImportEnded() {
 let bookmarkImportRefresh = false;
 let importBeganAtStamp = 0;
 let importSnapshot = null;
+let importSettingsSnapshot = null;
 let lastKnownBookmarks = [];
 let lastKnownFolders = [];
 let importReportStamp = 0;
