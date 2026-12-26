@@ -8004,6 +8004,7 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
       const storedCounts = clearCounts.kind ? clearCounts : {
         ...clearCounts,
         openedSettings: clearCounts.openedSettings || {
+          language: language === 'zh' ? 'zh' : 'en',
           sort: librarySortValue(),
           recent: $('#new-only')?.checked === true,
           pageContent: $('#analysis-page-content')?.checked === true,
@@ -8955,6 +8956,7 @@ function rememberOpenedClearSettings(dialog = document.querySelector('#action-co
   if (!counts || counts.kind) return null;
   if (!counts.openedSettings) {
     counts.openedSettings = {
+      language: language === 'zh' ? 'zh' : 'en',
       sort: librarySortValue(),
       recent: $('#new-only')?.checked === true,
       pageContent: $('#analysis-page-content')?.checked === true,
@@ -8969,7 +8971,9 @@ function openedClearSettings() {
   return rememberOpenedClearSettings();
 }
 function clearSettingsFacts(opened) {
+  const recorded = opened?.language === 'en' || opened?.language === 'zh' ? opened.language : (language === 'zh' ? 'zh' : 'en');
   return {
+    language: recorded,
     sort: opened?.sort || librarySortValue(),
     recent: opened ? opened.recent === true : $('#new-only')?.checked === true,
     pageContent: opened ? opened.pageContent === true : $('#analysis-page-content')?.checked === true,
@@ -8987,7 +8991,8 @@ function clearKeptSettingsLine(opened = null) {
   const engineName = engines.length
     ? engines.map(id => ({ google: 'Google', bing: 'Bing', ddg: 'DuckDuckGo', baidu: 'Baidu' }[id])).join(', ')
     : (language === 'zh' ? '没有搜索引擎' : 'no search engines');
-  const languageName = language === 'zh' ? '中文' : 'English';
+  const recorded = facts.language === 'zh' ? 'zh' : 'en';
+  const languageName = language === 'zh' ? (recorded === 'zh' ? '中文' : '英文') : (recorded === 'zh' ? 'Chinese' : 'English');
   const recentName = language === 'zh'
     ? (recent ? '授权后新添加开着' : '授权后新添加关着')
     : (recent ? 'added since access is on' : 'added since access is off');
