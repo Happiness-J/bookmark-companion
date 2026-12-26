@@ -3824,7 +3824,7 @@ test('a second page follows a skip, a note, activity and a cleared index', { ski
     if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
     try {
       const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
-      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
     } catch { if (!res.headersSent) res.writeHead(404).end(); }
   });
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
@@ -26454,6 +26454,87 @@ test('an import finish line keeps the settings from before the import after anot
     assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an open note stays with its bookmark after the folder changes, then follows the language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Shelf' });
+    const reed = () => page.locator('#library-list .bookmark-row').filter({ hasText: 'Reed page' });
+    await reed().getByRole('button', { name: 'Add note' }).click();
+    await reed().locator('[data-note-editor] textarea').fill('reed note still open');
+    await reed().getByRole('button', { name: 'Add tags' }).click();
+    await reed().locator('[data-tag-editor] input').fill('Guide');
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.waitForFunction(() => /no longer in “Drawer”/.test(document.querySelector('#toast')?.textContent || ''));
+    const dropped = await page.locator('#toast').innerText();
+    assert.match(dropped, /an unsaved note, unsaved tags were not saved/);
+    assert.match(dropped, /bookmark was not changed/);
+    assert.doesNotMatch(dropped, /Shelf/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const chinese = await page.locator('#toast').innerText();
+    assert.match(chinese, /这条已经不在「Drawer」里/);
+    assert.match(chinese, /没保存的笔记、没保存的标签没有保存/);
+    assert.doesNotMatch(chinese, /Shelf|an unsaved note/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => /「Drawer」/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.doesNotMatch(await page.locator('#toast').innerText(), /全部书签/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Reed page'));
+    const editor = reed().locator('[data-note-editor] textarea');
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), 'reed note still open');
+    assert.match(await reed().locator('[data-note-editor]').innerText(), /保存笔记/);
+    assert.equal(await reed().locator('[data-tag-editor] input').inputValue(), 'Guide');
+    assert.match(await reed().locator('[data-tag-editor]').innerText(), /保存标签/);
+    await page.locator('#search-input').fill('missing-pair-token');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 0);
+    await page.getByRole('button', { name: '清空搜索' }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Reed page'));
+    assert.equal(await reed().locator('[data-note-editor] textarea').inputValue(), 'reed note still open');
+    assert.equal(await reed().locator('[data-tag-editor] input').inputValue(), 'Guide');
+    assert.equal(await page.evaluate(() => window.testData.metadata?.reed?.note), undefined);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

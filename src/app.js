@@ -601,6 +601,11 @@ function syncBookmarkDenial() {
     placeToastAction(toastNode, { keep: true });
     return;
   }
+  if (toastNode.dataset.toastKey === 'libraryDraftDropped') {
+    toastNode.textContent = libraryDraftDroppedCopy(args || {});
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
   if (toastNode.dataset.toastKey === 'noteInboxRecount') {
     const removedNow = args?.removed === true;
     const changedElsewhere = args?.elsewhere === true;
@@ -654,11 +659,15 @@ function syncBookmarkDenial() {
 function editorDrafts() {
   return [...document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]')].map(editor => {
     const field = editor.querySelector('textarea, input');
+    const opened = field?.dataset.openedNote ?? field?.dataset.openedTags ?? field?.dataset.openedSummary ?? '';
     const focused = editor.contains(document.activeElement);
     return {
       kind: editor.dataset.noteEditor ? 'note' : editor.dataset.tagEditor ? 'tag' : 'summary',
       id: editor.dataset.noteEditor || editor.dataset.tagEditor || editor.dataset.summaryEditor,
       value: field?.value ?? '',
+      opened,
+      changed: (field?.value ?? '') !== opened && (field?.value ?? '') !== savedDraftValue({ kind: editor.dataset.noteEditor ? 'note' : editor.dataset.tagEditor ? 'tag' : 'summary', id: editor.dataset.noteEditor || editor.dataset.tagEditor || editor.dataset.summaryEditor }),
+      connected: editor.isConnected,
       focused
     };
   });
@@ -3044,6 +3053,52 @@ async function saveUserNote(bookmark, value, button) {
       : storageFailureText(error, 'note'));
   } finally { operationActive = false; }
 }
+let libraryDraftsHeld = [];
+function holdLibraryDrafts(drafts) {
+  const incoming = (drafts || []).filter(draft => draft.changed && (draft.value || '').trim());
+  if (!incoming.length) return;
+  const kept = new Map(libraryDraftsHeld.map(draft => [`${draft.kind}:${draft.id}`, draft]));
+  for (const draft of incoming) kept.set(`${draft.kind}:${draft.id}`, draft);
+  libraryDraftsHeld = [...kept.values()];
+}
+function savedDraftValue(draft) {
+  const entry = metadata[draft.id];
+  if (draft.kind === 'note') return noteText(entry);
+  if (draft.kind === 'summary') return typeof entry?.summary === 'string' ? entry.summary : '';
+  const tags = Array.isArray(entry?.tags) ? entry.tags.filter(tag => typeof tag === 'string') : [];
+  return tags.join(', ');
+}
+function draftMatchesSaved(draft) {
+  return (draft.value ?? '') === savedDraftValue(draft);
+}
+function takeHeldLibraryDrafts(ids) {
+  const visible = ids instanceof Set ? ids : new Set(ids || []);
+  const back = libraryDraftsHeld.filter(draft => visible.has(draft.id));
+  if (back.length) {
+    const released = new Set(back.map(draft => `${draft.kind}:${draft.id}`));
+    libraryDraftsHeld = libraryDraftsHeld.filter(draft => !released.has(`${draft.kind}:${draft.id}`));
+  }
+  return back;
+}
+function libraryDraftDroppedCopy(args = {}) {
+  const zhParts = [];
+  const enParts = [];
+  if (args.note) { zhParts.push('没保存的笔记'); enParts.push('an unsaved note'); }
+  if (args.tag) { zhParts.push('没保存的标签'); enParts.push('unsaved tags'); }
+  if (args.summary) { zhParts.push('没保存的摘要'); enParts.push('an unsaved summary'); }
+  const scope = args.scope || libraryScopeName();
+  return language === 'zh'
+    ? `这条已经不在「${scope}」里。${zhParts.join('、')}没有保存，书签没有改动。回到原来的范围可以再写。`
+    : `That bookmark is no longer in “${scope}”. ${enParts.join(', ')} ${enParts.length === 1 ? 'was' : 'were'} not saved, and the bookmark was not changed. Go back to the earlier folder to write it again.`;
+}
+function noteDroppedLibraryDrafts(drafts) {
+  const dropped = (drafts || []).filter(draft => draft.changed && (draft.value || '').trim());
+  if (!dropped.length) return;
+  holdLibraryDrafts(dropped);
+  const kinds = new Set(dropped.map(draft => draft.kind));
+  const args = { scope: libraryScopeName(), note: kinds.has('note'), tag: kinds.has('tag'), summary: kinds.has('summary') };
+  toast(libraryDraftDroppedCopy(args), { key: 'libraryDraftDropped', args });
+}
 function highlightLibrarySelection() {
   const list = $('#library-list');
   const searching = Boolean($('#search-input')?.value.trim());
@@ -3141,6 +3196,7 @@ function appendEmptyLibraryGuide(container) {
   line.dataset.emptyLibrary = '1';
   container.append(line);
 }
+
 function libraryCountText(shown, total, extra, listed, { searching = false } = {}) {
   const visible = Number.isInteger(listed) ? Math.min(listed, shown) : shown;
   const truncated = visible < shown;
@@ -3180,6 +3236,7 @@ function deniedImportLine() {
   line.textContent = text;
 }
 function renderLibrary() {
+  const drafts = editorDrafts();
   if (!hasBookmarkPermission) {
     $('#library-count').textContent = ''; $('#search-scope-hint').textContent = '';
     syncBookmarkDenial();
@@ -3288,6 +3345,7 @@ function renderLibrary() {
   if (!list.length && !matchedFolders.length) {
     if (query) {
       container.replaceChildren();
+      noteDroppedLibraryDrafts(drafts);
       const reminderLine = searchEnabled && searchReminderActive
         ? (language === 'zh' ? '搜索页提醒开着，和设置里一致。' : 'Search-page reminders are on, matching Settings.')
         : (language === 'zh' ? '搜索页提醒关着，和设置里一致。这里仍按标题、网址、目录、笔记、摘要和标签来找。' : 'Search-page reminders are off, matching Settings. This search still looks through titles, addresses, folders, notes, summaries and tags.');
@@ -3323,6 +3381,7 @@ function renderLibrary() {
       : t('libraryEmptyFolder');
     const node = empty(container, message);
     if (wholeLibraryEmpty) appendEmptyLibraryGuide(container);
+    noteDroppedLibraryDrafts(drafts);
     return node;
   }
   container.replaceChildren();
@@ -3438,6 +3497,12 @@ function renderLibrary() {
   }
   if (list.length > displayLimit) { const remaining = list.length - displayLimit; const button = el('button', 'load-more', `${t('loadMore')} · ${t('libraryRemaining', { remaining })} (${displayLimit} / ${list.length})`); button.addEventListener('click', () => { displayLimit += 50; renderLibrary(); }); container.append(button); }
   highlightLibrarySelection();
+  const visible = new Set(list.slice(0, displayLimit).map(item => item.id));
+  const stillOpen = drafts.filter(draft => visible.has(draft.id) && draft.connected !== true);
+  const held = drafts.length ? takeHeldLibraryDrafts(visible) : libraryDraftsHeld.filter(draft => visible.has(draft.id));
+  const returning = held.filter(draft => !stillOpen.some(open => open.kind === draft.kind && open.id === draft.id));
+  restoreEditorDrafts([...stillOpen, ...returning]);
+  noteDroppedLibraryDrafts(drafts.filter(draft => !visible.has(draft.id)));
 }
 function suggestions() {
   const protectedIds = ruleSet([...scopedBookmarks, ...allFolders], 'protect');
