@@ -1115,8 +1115,8 @@ test('an empty or unreadable import keeps the count in both languages', () => {
   assert.match(app, /This file could not be read, so nothing was imported/);
   assert.match(app, /书签计数还是/);
   assert.match(app, /The library count stays/);
-  assert.match(app, /当前范围「\$\{scopeName\}」的计数也还是这些/);
-  assert.match(app, /keeps that same count/);
+  assert.match(app, /当前范围「\${scopeName}」还是 \${scopePhrase}，不是上面的全库计数/);
+  assert.match(app, /still has \${scopePhrase}, not the library count above/);
   assert.match(app, /const welcome = hasBookmarkPermission \? '' : welcomeStepCopy\(\)/);
   assert.match(app, /访问已经允许，欢迎卡不在这一步里/);
   assert.match(app, /the welcome card is not part of this step/);

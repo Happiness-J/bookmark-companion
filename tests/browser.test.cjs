@@ -15997,7 +15997,7 @@ test('an empty file and a bad bookmark file keep the library count, in both lang
     const emptyNotice = await page.locator('#import-notice').innerText();
     assert.match(emptyNotice, /This file is empty, so nothing was imported/);
     assert.match(emptyNotice, /The library count stays 2 bookmarks/);
-    assert.match(emptyNotice, /This scope, “Shelf”, keeps that same count/);
+    assert.match(emptyNotice, /This scope, “Shelf”, still has 1 bookmark, not the library count above/);
     assert.match(emptyNotice, /Nothing was added/);
     assert.doesNotMatch(emptyNotice, /Import finished/);
     assert.match(await page.locator('#library-count').innerText(), /1/);
@@ -16006,14 +16006,14 @@ test('an empty file and a bad bookmark file keep the library count, in both lang
     const emptyZh = await page.locator('#import-notice').innerText();
     assert.match(emptyZh, /这个文件是空的，所以没有导入/);
     assert.match(emptyZh, /书签计数还是 2 条/);
-    assert.match(emptyZh, /当前范围「Shelf」的计数也还是这些/);
+    assert.match(emptyZh, /当前范围「Shelf」还是 1 条，不是上面的全库计数/);
     assert.match(emptyZh, /这次没有新增/);
     assert.doesNotMatch(emptyZh, /导入结束/);
     await page.locator('#scope-select').selectOption('drawer');
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('当前范围「Drawer」'));
     const drawerZh = await page.locator('#import-notice').innerText();
     assert.match(drawerZh, /书签计数还是 2 条/);
-    assert.match(drawerZh, /当前范围「Drawer」的计数也还是这些/);
+    assert.match(drawerZh, /当前范围「Drawer」还是 1 条，不是上面的全库计数/);
     assert.match(await page.locator('#library-count').innerText(), /1/);
     await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('This scope, “Drawer”'));
@@ -16022,20 +16022,21 @@ test('an empty file and a bad bookmark file keep the library count, in both lang
     const badNotice = await page.locator('#import-notice').innerText();
     assert.match(badNotice, /This file is not a bookmark file, so nothing was imported/);
     assert.match(badNotice, /The library count stays 2 bookmarks/);
-    assert.match(badNotice, /This scope, “Drawer”, keeps that same count/);
+    assert.match(badNotice, /This scope, “Drawer”, still has 1 bookmark, not the library count above/);
     assert.doesNotMatch(badNotice, /Import finished/);
     await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('不是书签文件'));
     const badZh = await page.locator('#import-notice').innerText();
     assert.match(badZh, /这个文件不是书签文件，所以没有导入/);
     assert.match(badZh, /书签计数还是 2 条/);
-    assert.match(badZh, /当前范围「Drawer」的计数也还是这些/);
+    assert.match(badZh, /当前范围「Drawer」还是 1 条，不是上面的全库计数/);
     assert.match(badZh, /目录规则没有改/);
     assert.doesNotMatch(badZh, /导入结束/);
     await page.locator('#scope-select').selectOption('all');
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('当前范围「'));
     const allZh = await page.locator('#import-notice').innerText();
     assert.match(allZh, /书签计数还是 2 条/);
+    assert.match(allZh, /当前范围「全部书签」还是 2 条，不是上面的全库计数/);
     assert.match(await page.locator('#library-count').innerText(), /2/);
     const after = await page.evaluate(() => JSON.stringify(window.testTree));
     const rulesAfter = await page.evaluate(() => JSON.stringify(window.testData.protectionRules));
@@ -25174,6 +25175,117 @@ test('a finished link check keeps its folder after the scope changes and the lan
     assert.match(englishList, /The finish line above still belongs to “Bookmarks bar \/ Shelf”/);
     assert.match(englishList, /does not rewrite it as this scope/);
     assert.deepEqual(await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id))), [['kept', 'kept-two'], ['aside']]);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a failed import names the folder count, then a csv export stays separate from the html file', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', acceptDownloads: true });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'shelf', title:'Shelf', parentId:'1', children:[
+        { id:'kept', title:'Kept page', url:'https://pair.example/kept', parentId:'shelf', index:0, dateAdded:10 },
+        { id:'again', title:'Kept page again', url:'https://pair.example/kept', parentId:'shelf', index:1, dateAdded:20 },
+      ]},
+      { id:'drawer', title:'Drawer', parentId:'1', children:[
+        { id:'aside', title:'Aside page', url:'https://pair.example/aside', parentId:'drawer', index:0, dateAdded:30 },
+      ]},
+    ]}]}];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.metadata = { kept: { note: 'violet note', tags: ['Guide'] } };
+      window.testData.profiles = [{ id: 'keyed', name: 'Keyed', baseUrl: 'https://ai.example/v1', model: 'mock', apiKey: 'secret-key-value' }];
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    const htmlDownload = page.waitForEvent('download');
+    await page.locator('#export-bookmarks').click();
+    const htmlFile = await htmlDownload;
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('Aside page'), false);
+    assert.equal(html.includes('violet note'), false);
+    assert.equal(html.includes('secret-key-value'), false);
+    await page.evaluate(() => { window.__bookmarkImportOffer = { text: '' }; });
+    await page.locator('#import-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个文件是空的'));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const empty = await page.locator('#import-notice').innerText();
+    assert.match(empty, /这个文件是空的，所以没有导入/);
+    assert.match(empty, /书签计数还是 3 条/);
+    assert.match(empty, /当前范围「Shelf」还是 2 条，不是上面的全库计数/);
+    assert.match(empty, /目录规则没有改/);
+    assert.doesNotMatch(empty, /导入结束/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('当前范围「Drawer」还是 1 条'));
+    const drawer = await page.locator('#import-notice').innerText();
+    assert.match(drawer, /书签计数还是 3 条/);
+    assert.doesNotMatch(drawer, /还是 2 条/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || '').includes('This scope, “Drawer”, still has 1 bookmark'));
+    const english = await page.locator('#import-notice').innerText();
+    assert.match(english, /The library count stays 3 bookmarks/);
+    assert.match(english, /not the library count above/);
+    assert.doesNotMatch(english, /Import finished/);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const csvFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks-csv').click(),
+    ]).then(([file]) => file);
+    const csv = readFileSync(await csvFile.path(), 'utf8').trim().split('\n');
+    assert.equal(csv.length, 2);
+    assert.equal(csv.some(line => line.includes('Aside page')), true);
+    assert.equal(csv.some(line => line.includes('Kept page')), false);
+    assert.equal(csv.join('\n').includes('violet note'), false);
+    assert.equal(csv.join('\n').includes('secret-key-value'), false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This CSV has 1 bookmark'));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /does not contain notes, summaries or tags/);
+    assert.doesNotMatch(toast, /This HTML file has/);
+    const after = await page.evaluate(() => window.testTree[0].children[0].children.map(folder => folder.children.map(item => item.id)));
+    assert.deepEqual(after, [['kept', 'again'], ['aside']]);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     await context.close();

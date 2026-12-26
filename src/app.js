@@ -1918,9 +1918,11 @@ function importFaultCopy(kind) {
   const phrase = language === 'zh' ? `${count} 条` : englishCount(count, 'bookmark');
   const key = kind === 'empty' ? 'importFaultEmpty' : kind === 'read' ? 'importFaultRead' : kind === 'large' ? 'importFaultLarge' : 'importFaultBad';
   const scopeName = importScopeLabel();
+  const scopeCount = hasBookmarkPermission ? importCountPool().length : count;
+  const scopePhrase = language === 'zh' ? `${scopeCount} 条` : englishCount(scopeCount, 'bookmark');
   const scope = language === 'zh'
-    ? `当前范围「${scopeName}」的计数也还是这些。这次没有新增，待处理里不标成新书签。「授权后新添加」里也看不到。目录规则没有改。`
-    : `This scope, “${scopeName}”, keeps that same count. Nothing was added, so Review does not mark anything New. Added since access does not show one either. Folder rules were not changed.`;
+    ? `当前范围「${scopeName}」还是 ${scopePhrase}，不是上面的全库计数。这次没有新增，待处理里不标成新书签。「授权后新添加」里也看不到。目录规则没有改。`
+    : `This scope, “${scopeName}”, still has ${scopePhrase}, not the library count above. Nothing was added, so Review does not mark anything New. Added since access does not show one either. Folder rules were not changed.`;
   return `${t(key, { count: phrase })} ${scope}`;
 }
 function bookmarkImportCopy(change, marked) {
