@@ -472,6 +472,7 @@ function currentProviderStatus() {
   return '';
 }
 let toastAction = null;
+let semanticActionOpen = false;
 function placeToastAction(node, options = {}) {
   node.querySelector('[data-toast-action]')?.remove();
   const action = options.action || null;
@@ -7448,6 +7449,13 @@ function rewriteClearStatus() {
     if (rewritten) node.textContent = rewritten;
   } catch { /* keep the line already shown */ }
 }
+function semanticOwnedLine(detail) {
+  const scope = typeof detail?.scope === 'string' ? detail.scope : '';
+  if (!scope) return '';
+  return language === 'zh'
+    ? `这次结果属于开始时的「${scope}」，不是现在下拉框里的范围。`
+    : `This result belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`;
+}
 function semanticStatusFromDetail(detail) {
   if (!detail || typeof detail !== 'object') return '';
   if (detail.kind === 'engine-note') return engineIndexNote();
@@ -7463,7 +7471,7 @@ function semanticStatusFromDetail(detail) {
     return `${reason} ${progress}`;
   }
   if (detail.kind === 'index') {
-    return `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`;
+    return [semanticOwnedLine(detail), `${semanticProgressLine(detail.state || {}, language)} ${semanticInventoryLine({ language, stored: detail.stored, dimension: detail.dimension })}`].filter(Boolean).join(' ');
   }
   if (detail.kind === 'search') {
     const unfinished = detail.done ? '' : (language === 'zh'
@@ -7475,7 +7483,7 @@ function semanticStatusFromDetail(detail) {
         ? '搜索词已从书签搜索带到这里，这次已经发送过。按意思找和上面的书签搜索不是同一件事。'
         : 'The search text was carried over from bookmark search and was sent for this search. Search by meaning is not the same as the bookmark search above.')
       : '';
-    return `${unfinished}${semanticSearchLine({ language, shown: detail.shown, eligible: detail.eligible, searchable: detail.searchable, heldBack: detail.heldBack, querySent: detail.querySent === true })} ${inventory}${carried ? ` ${carried}` : ''}`;
+    return [semanticOwnedLine(detail), `${unfinished}${semanticSearchLine({ language, shown: detail.shown, eligible: detail.eligible, searchable: detail.searchable, heldBack: detail.heldBack, querySent: detail.querySent === true })} ${inventory}${carried ? ` ${carried}` : ''}`].filter(Boolean).join(' ');
   }
   return '';
 }
@@ -7493,6 +7501,12 @@ function semanticProgressText(state) {
   showSemanticStatus(semanticProgressLine(state, language));
 }
 async function semanticAction(build) {
+  if (semanticActive || semanticActionOpen || analysisController || aiSingleActive) return;
+  semanticActionOpen = true;
+  try { await runSemanticAction(build); }
+  finally { semanticActionOpen = false; }
+}
+async function runSemanticAction(build) {
   if (semanticActive || analysisController || aiSingleActive) return;
   const peerNode = $('#semantic-status');
   if (peerNode?.dataset.peer === '1') {
@@ -7514,6 +7528,7 @@ async function semanticAction(build) {
       : 'That address or model cannot be used. No index was built and no search text was sent. Bookmarks were not changed.');
     return;
   }
+  const startedScope = semanticScopeNow();
   const candidates = allBookmarks.filter(item=>!hasRule(item,'noCloud'));
   const snapshots = new Map(candidates.map(item=>[item.id,item]));
   const indexItems = candidates.map(item=>({id:item.id,title:item.title,url:item.url,summary:(metadata[item.id]?.summary || '').slice(0,8192)}));
@@ -7543,7 +7558,7 @@ async function semanticAction(build) {
       : 'The permission for that address could not be opened. No index was built and no search text was sent. Bookmarks were not changed.');
     return;
   }
-  if (!(await confirmLive('semantic-send', { build, candidates: candidates.length, batchSize: SEMANTIC_LIMITS.batchSize, batches: indexBatches, query, baseUrl, recount: Boolean(build) }))) {
+  if (!(await confirmLive('semantic-send', { build, candidates: candidates.length, batchSize: SEMANTIC_LIMITS.batchSize, batches: indexBatches, query, baseUrl, recount: true, scopeId: startedScope.scopeId, scope: startedScope.scope }))) {
     showSemanticStatus(language === 'zh'
       ? '你取消了。这次没有发送书签，也没有发送搜索词。书签没有改动。'
       : 'You cancelled. No bookmark text was sent and no search text was sent. Bookmarks were not changed.');
@@ -7578,11 +7593,13 @@ async function semanticAction(build) {
         restart = true; state = await runSemanticIndex({...options,restart});
       }
       const saved = await getSemanticIndexState({ store, baseUrl, model });
-      showSemanticStatus(`${semanticProgressLine(state, language)} ${semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension })}`, {
+      showSemanticStatus([semanticOwnedLine(startedScope), `${semanticProgressLine(state, language)} ${semanticInventoryLine({ language, stored: saved.records, dimension: saved.dimension })}`].filter(Boolean).join(' '), {
         kind: 'index',
         state,
         stored: saved.records,
         dimension: saved.dimension,
+        scopeId: startedScope.scopeId,
+        scope: startedScope.scope,
       });
       pendingSemanticNotice = true;
     } else {
@@ -7602,8 +7619,8 @@ async function semanticAction(build) {
           ? `索引还没建完。${semanticProgressLine(indexState.state, language)}`
           : `The index is not finished. ${semanticProgressLine(indexState.state, language)} `);
         const inventory = semanticInventoryLine({ language, stored: indexState.records, dimension: indexState.dimension });
-        const detail = { kind: 'search', done: indexState.state.status === 'completed', state: indexState.state, stored: indexState.records, dimension: indexState.dimension, shown: 0, eligible: candidates.length, searchable: 0, heldBack, querySent: false };
-        showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown: 0, eligible: candidates.length, searchable: 0, heldBack, querySent: false })} ${inventory}`, detail);
+        const detail = { kind: 'search', done: indexState.state.status === 'completed', state: indexState.state, stored: indexState.records, dimension: indexState.dimension, shown: 0, eligible: candidates.length, searchable: 0, heldBack, querySent: false, scopeId: startedScope.scopeId, scope: startedScope.scope };
+        showSemanticStatus([semanticOwnedLine(startedScope), `${unfinished}${semanticSearchLine({ language, shown: 0, eligible: candidates.length, searchable: 0, heldBack, querySent: false })} ${inventory}`].filter(Boolean).join(' '), detail);
         const staleEmpty = empty($('#semantic-results'), t('semanticStaleEmpty'));
         if (staleEmpty) staleEmpty.dataset.i18n = 'semanticStaleEmpty';
         return;
@@ -7614,7 +7631,7 @@ async function semanticAction(build) {
       let shown = 0;
       for (const item of ranked) {
         const bookmark = byId.get(records[item.index].id); const indexItem = indexById.get(bookmark?.id);
-        if (!bookmark || !indexItem || !await checkBatch([indexItem])) continue;
+        if (!bookmark || !scopeHolds(startedScope.scopeId, bookmark.parentId) || !indexItem || !await checkBatch([indexItem])) continue;
         const row = bookmarkRow(bookmark);
         const why = el('div','bookmark-why semantic-hit');
         why.dataset.score = item.score.toFixed(3);
@@ -7629,8 +7646,8 @@ async function semanticAction(build) {
         ? `索引还没建完。${semanticProgressLine(indexState.state, language)}`
         : `The index is not finished. ${semanticProgressLine(indexState.state, language)} `);
       const inventory = semanticInventoryLine({ language, stored: indexState.records, dimension: indexState.dimension });
-      const detail = { kind: 'search', done: indexState.state.status === 'completed', state: indexState.state, stored: indexState.records, dimension: indexState.dimension, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true };
-      showSemanticStatus(`${unfinished}${semanticSearchLine({ language, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true })} ${inventory}`, detail);
+      const detail = { kind: 'search', done: indexState.state.status === 'completed', state: indexState.state, stored: indexState.records, dimension: indexState.dimension, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true, scopeId: startedScope.scopeId, scope: startedScope.scope };
+      showSemanticStatus([semanticOwnedLine(startedScope), `${unfinished}${semanticSearchLine({ language, shown, eligible: candidates.length, searchable: records.length, heldBack, querySent: true })} ${inventory}`].filter(Boolean).join(' '), detail);
     }
   } catch (error) {
     const failed = error?.name === 'AbortError' || error?.code === 'DATA_CHANGED';
@@ -8077,20 +8094,41 @@ function currentAnalysisOneFacts(baseUrl) {
     folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true,
   };
 }
+function semanticScopeNow() {
+  const scopeId = $('#scope-select')?.value || 'all';
+  const scope = !scopeId || scopeId === 'all' ? libraryScopeName() : (libraryScopePath() || libraryScopeName());
+  return { scopeId, scope };
+}
 function currentSemanticSendFacts(facts) {
-  const candidates = allBookmarks.filter(item => !hasRule(item, 'noCloud'));
-  return { ...facts, candidates: candidates.length, batches: Math.ceil(candidates.length / SEMANTIC_LIMITS.batchSize) || 0 };
+  const scope = facts.scopeId ? { scopeId: facts.scopeId, scope: facts.scope } : semanticScopeNow();
+  if (!facts.build) return { ...facts, ...scope, candidates: facts.candidates, batches: facts.batches };
+  const looking = scopeFromLoadedTree(scope.scopeId);
+  const savedBookmarks = scopedBookmarks;
+  const savedFolders = scopedFolders;
+  scopedBookmarks = looking.bookmarks;
+  scopedFolders = looking.folders;
+  let candidates;
+  try { candidates = allBookmarks.filter(item => !hasRule(item, 'noCloud')); }
+  finally {
+    scopedBookmarks = savedBookmarks;
+    scopedFolders = savedFolders;
+  }
+  return { ...facts, ...scope, candidates: candidates.length, batches: Math.ceil(candidates.length / SEMANTIC_LIMITS.batchSize) || 0 };
 }
 function settingsConfirmCopy(kind, facts) {
   const zh = language === 'zh';
   const phrase = (count, singular, plural = `${singular}s`) => zh ? String(count) : englishCount(count, singular, plural);
   if (kind === 'semantic-send') {
     const batches = phrase(facts.batches, 'batch', 'batches');
+    const scope = facts.scope || (zh ? '全部书签' : 'All bookmarks');
+    const owned = zh
+      ? `这次${facts.build ? '索引' : '搜索'}属于开始时的「${scope}」，不是现在下拉框里的范围。`
+      : `This ${facts.build ? 'index' : 'search'} belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`;
     const lead = facts.build
       ? (zh
-        ? `${facts.candidates} 条书签的标题、完整 URL 和摘要可能被分批发送给服务商。每批最多 ${facts.batchSize} 条，这次大约 ${facts.batches} 批。已有有效索引的会跳过，实际发送可能更少。`
-        : `${phrase(facts.candidates, 'bookmark')} may have titles, complete URLs and summaries sent in batches. At most ${facts.batchSize} per batch, about ${batches} this time. An entry that already has a valid index is skipped, so fewer may be sent.`)
-      : (zh ? `搜索词将发送至服务商：${facts.query}` : `Query will be sent to provider: ${facts.query}`);
+        ? `${facts.candidates} 条书签的标题、完整 URL 和摘要可能被分批发送给服务商。每批最多 ${facts.batchSize} 条，这次大约 ${facts.batches} 批。已有有效索引的会跳过，实际发送可能更少。${owned}`
+        : `${phrase(facts.candidates, 'bookmark')} may have titles, complete URLs and summaries sent in batches. At most ${facts.batchSize} per batch, about ${batches} this time. An entry that already has a valid index is skipped, so fewer may be sent. ${owned}`)
+      : (zh ? `搜索词将发送至服务商：${facts.query}${owned}` : `Query will be sent to provider: ${facts.query} ${owned}`);
     return { title: zh ? (facts.build ? '建立或继续索引？' : '搜索这个索引？') : (facts.build ? 'Build or resume this index?' : 'Search this index?'), body: `${lead}\n${facts.baseUrl}` };
   }
   if (kind === 'semantic-restart') return { title: zh ? '重新扫描这个索引？' : 'Scan this index again?', body: zh ? '暂停后的书签内容已变化。重新扫描不会删除旧索引，但可能再次调用模型。' : 'Bookmarks changed since the paused scan. Restarting does not delete old records, but it may call the model again.' };

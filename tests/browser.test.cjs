@@ -27481,3 +27481,166 @@ test('bulk organize confirm, activity and undo stay with the scope that started 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('semantic index journey keeps the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak lantern guide', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed harbor note', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testOrigins = ['https://index.example/*']; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        const target = String(url);
+        if (target.includes('/embeddings')) {
+          window.testRequests.push({ url: target, body: options && options.body });
+          const input = JSON.parse(options.body).input;
+          const vector = text => text.includes('lantern') ? [1, 0] : text.includes('harbor') ? [0, 1] : [0.2, 0.2];
+          return new Response(JSON.stringify({ data: input.map((item, index) => ({ index, embedding: vector(String(item)) })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return real(url, options);
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://index.example/v1');
+    await page.locator('#embedding-model').fill('index-embed');
+    await page.locator('#ai-key').fill('sample-key');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-semantic').click();
+    await page.locator('#build-index').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /3 bookmarks/);
+    assert.match(opened, /This index belongs to “Bookmarks bar \/ Shelf”/);
+    assert.doesNotMatch(opened, /2 bookmarks|Drawer/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const shifted = await page.locator('#action-confirm').innerText();
+    assert.match(shifted, /这次索引属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(shifted, /3 条书签/);
+    assert.doesNotMatch(shifted, /1 条书签|Drawer/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /这次结果属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const built = await page.locator('#semantic-status').innerText();
+    assert.match(built, /看过 3 \/ 3|索引建完/);
+    assert.doesNotMatch(built, /Drawer/);
+    const sentBodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).map(item => String(item.body || '')));
+    assert.equal(sentBodies.some(body => body.includes('pair.example/oak')), true);
+    assert.equal(sentBodies.some(body => body.includes('pair.example/reed')), true);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#semantic-query').fill('lantern');
+    await page.locator('#semantic-search').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#scope-select').selectOption('all');
+    const searchConfirm = await page.locator('#action-confirm').innerText();
+    assert.match(searchConfirm, /lantern/);
+    assert.match(searchConfirm, /这次搜索属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.doesNotMatch(searchConfirm, /Drawer/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Oak lantern guide/.test(document.querySelector('#semantic-results')?.textContent || ''));
+    const hit = await page.locator('#semantic-results').innerText();
+    assert.match(hit, /Oak lantern guide/);
+    assert.match(hit, /Elm page/);
+    assert.doesNotMatch(hit, /Reed harbor note/);
+    const hitStatus = await page.locator('#semantic-status').innerText();
+    assert.match(hitStatus, /列出 2 条/);
+    assert.doesNotMatch(hitStatus, /禁止发送 AI/);
+    assert.match(hitStatus, /这次结果属于开始时的「Bookmarks bar \/ Shelf」/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#semantic-query').fill('harbor');
+    await page.locator('#semantic-search').click();
+    await page.locator('#action-confirm').waitFor();
+    const missConfirm = await page.locator('#action-confirm').innerText();
+    assert.match(missConfirm, /harbor/);
+    assert.match(missConfirm, /这次搜索属于开始时的「Bookmarks bar \/ Drawer」/);
+    assert.doesNotMatch(missConfirm, /Shelf/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /列出 1 条/.test(document.querySelector('#semantic-status')?.textContent || '') && /Reed harbor note/.test(document.querySelector('#semantic-results')?.textContent || ''));
+    const miss = `${await page.locator('#semantic-status').innerText()}\n${await page.locator('#semantic-results').innerText()}`;
+    assert.match(miss, /列出 1 条/);
+    assert.match(miss, /Reed harbor note/);
+    assert.match(miss, /这次结果属于开始时的「Bookmarks bar \/ Drawer」/);
+    assert.doesNotMatch(miss, /Oak lantern guide/);
+    await page.locator('#clear-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /本地索引/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const cleared = await page.locator('#semantic-status').innerText();
+    assert.match(cleared, /只删了当前这一份地址和模型的本地索引/);
+    assert.match(cleared, /按意思找要为这一份重新建立/);
+    assert.equal(await page.locator('#semantic-results').innerText(), '');
+    const rows = await page.evaluate(async () => {
+      const request = indexedDB.open('bookmark-companion-semantic-index');
+      const db = await new Promise((resolveDb, rejectDb) => { request.onsuccess = () => resolveDb(request.result); request.onerror = () => rejectDb(request.error); });
+      const names = [...db.objectStoreNames];
+      const storeName = names.find(name => name.toLowerCase().includes('vector') || name.toLowerCase().includes('record')) || names[0];
+      if (!storeName) return 0;
+      const count = await new Promise(resolveCount => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).count();
+        req.onsuccess = () => resolveCount(req.result);
+        req.onerror = () => resolveCount(-1);
+      });
+      db.close();
+      return count;
+    });
+    assert.equal(rows, 0);
+    await page.locator('#semantic-search').click();
+    await page.waitForTimeout(400);
+    if (await page.locator('#action-confirm').count()) {
+      const again = await page.locator('#action-confirm').innerText();
+      assert.match(again, /harbor/);
+      await page.clickConfirm(true);
+    }
+    await page.waitForFunction(() => /没有可搜索的索引|没有发送搜索词/.test(document.querySelector('#semantic-status')?.textContent || '')).catch(async error => {
+      throw new Error((await page.locator('#semantic-status').innerText()) + '\n' + error.message);
+    });
+    await page.locator('#build-index').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.evaluate(() => document.querySelector('#build-index').click());
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('#action-confirm').count(), 1);
+    await page.clickConfirm(false);
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length), sentBodies.length + 2);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
