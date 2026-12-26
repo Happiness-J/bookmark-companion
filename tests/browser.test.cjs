@@ -26180,3 +26180,94 @@ test('a clear confirm keeps the search engines it opened with after another fold
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a saved profile count stays the count from when it was saved after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Kept page', url: 'https://pair.example/kept', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').waitFor({ state: 'visible' });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('secret-key');
+    await page.locator('#profile-name').fill('Guide setup');
+    await page.locator('#save-profile').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-status').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('1 profile saved'));
+    assert.match(await page.locator('#ai-status').innerText(), /The key is not saved/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles || []).includes('secret')), false);
+    await page.evaluate(async () => {
+      const current = window.testData.profiles || [];
+      await window.chrome.storage.local.set({ profiles: [...current, { id: 'second', name: 'Second setup', baseUrl: 'https://pair.example/v2', model: 'second-model' }] });
+    });
+    await page.waitForTimeout(700);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const line = await page.locator('#ai-status').innerText();
+    assert.match(line, /现在有 1 个配置/);
+    assert.doesNotMatch(line, /现在有 2 个配置|secret/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await page.locator('#ai-status').innerText(), /1 profile saved/);
+    assert.doesNotMatch(await page.locator('#ai-status').innerText(), /2 profiles saved|secret/);
+    assert.equal(await page.locator('#ai-key').inputValue(), 'secret-key');
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Tab');
+    const focused = await page.evaluate(() => {
+      const node = document.activeElement;
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return { tag: node.tagName, outline: style.outlineStyle, inside: rect.right <= innerWidth + 1 && rect.left >= -1 };
+    });
+    assert.notEqual(focused.tag, 'BODY');
+    assert.notEqual(focused.outline, 'none');
+    assert.equal(focused.inside, true);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.equal(overflow <= 0, true);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'kept')), true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

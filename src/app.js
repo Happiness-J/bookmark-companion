@@ -313,6 +313,7 @@ function currentTestFailure(code) {
 function providerStatus(kind, text) {
   const status = $('#ai-status');
   if (!status) return;
+  if (kind !== 'profile-saved') delete status.dataset.profileSavedCount;
   if (text) {
     status.dataset.i18n = '';
     status.dataset.providerStatus = kind;
@@ -9240,8 +9241,13 @@ function savedProfileId() {
   const selected = $('#profile-select')?.value || '';
   return (Array.isArray(profiles) ? profiles : []).some(item => item.id === selected) ? selected : '';
 }
+function profileSavedCount() {
+  const saved = Number($('#ai-status')?.dataset.profileSavedCount);
+  if (Number.isInteger(saved) && saved >= 0) return saved;
+  return Array.isArray(profiles) ? profiles.length : 0;
+}
 function profileSavedCopy(renamed) {
-  const count = Array.isArray(profiles) ? profiles.length : 0;
+  const count = profileSavedCount();
   const countLine = language === 'zh'
     ? `现在有 ${count} 个配置。`
     : `${englishCount(count, 'profile')} saved.`;
@@ -9345,9 +9351,12 @@ $('#save-profile').addEventListener('click',async()=>{
     await chrome.storage.local.set({profiles});
     renderProfiles();
     $('#profile-select').value = profile.id;
-    providerStatus('profile-saved', profileSavedCopy(renamed));
     const status = $('#ai-status');
-    if (status) status.dataset.profileRenamed = renamed ? '1' : '0';
+    if (status) {
+      status.dataset.profileRenamed = renamed ? '1' : '0';
+      status.dataset.profileSavedCount = String(Array.isArray(profiles) ? profiles.length : 0);
+    }
+    providerStatus('profile-saved', profileSavedCopy(renamed));
   } catch (error) {
     profiles = previous;
     renderProfiles();
