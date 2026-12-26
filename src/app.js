@@ -5368,8 +5368,8 @@ async function moveSearchResults(shown, button, options = {}) {
     bodyKey: 'searchMoveBody',
     bodyArgs: { movable: ready.length, protected: protectedRows.length, shown: previewCount, hidden: Math.max(0, ready.length - previewCount), already },
     rows: [
-      ...ready.slice(0, previewCount).map(bookmark => ({ label: t('titleLabel'), labelKey: 'titleLabel', value: `${bookmark.title}\n${bookmark.path}`, bookmarkId: bookmark.id })),
-      ...protectedRows.slice(0, 3).map(bookmark => ({ label: t('duplicateProtectedRow'), labelKey: 'duplicateProtectedRow', value: `${bookmark.title}\n${bookmark.path}`, bookmarkId: bookmark.id })),
+      ...ready.slice(0, previewCount).map(bookmark => ({ label: t('titleLabel'), labelKey: 'titleLabel', value: `${bookmark.title}\n${bookmark.path}` })),
+      ...protectedRows.slice(0, 3).map(bookmark => ({ label: t('duplicateProtectedRow'), labelKey: 'duplicateProtectedRow', value: `${bookmark.title}\n${bookmark.path}` })),
     ],
   }))) return toast(t('canceled'));
   if (creating) {
@@ -5953,6 +5953,7 @@ function duplicateConfirmValue(bookmark) {
   return `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}`;
 }
 function rewriteDuplicateConfirm(dialog) {
+  if (!dialog.querySelector('[data-duplicate-plans]')) return;
   dialog.querySelectorAll('[data-confirm-bookmark]').forEach(node => {
     const bookmark = allBookmarks.find(item => item.id === node.dataset.confirmBookmark);
     const value = duplicateConfirmValue(bookmark);
