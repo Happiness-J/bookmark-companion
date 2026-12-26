@@ -930,6 +930,7 @@ async function translate() {
     if (rewriteHealthConfirm(dialog)) return;
     if (dialog.dataset.confirmLive) { rewriteLiveConfirm(dialog); return; }
     translateConfirmDialog(dialog);
+    rememberOpenedClearSettings(dialog);
     const clearBody = dialog.querySelector('[data-clear-counts]');
     if (clearBody) {
       let counts = null;
@@ -7900,7 +7901,19 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
     if (copy.bodyArgs) paragraph.dataset.confirmArgs = JSON.stringify(copy.bodyArgs);
     if (bodyRest) paragraph.dataset.confirmRest = bodyRest;
     if (protectedFacts) paragraph.dataset.protectedFacts = JSON.stringify(protectedFacts);
-    if (clearCounts) paragraph.dataset.clearCounts = JSON.stringify(clearCounts);
+    if (clearCounts) {
+      const storedCounts = clearCounts.kind ? clearCounts : {
+        ...clearCounts,
+        openedSettings: clearCounts.openedSettings || {
+          sort: librarySortValue(),
+          recent: $('#new-only')?.checked === true,
+          pageContent: $('#analysis-page-content')?.checked === true,
+          engines: selectedSearchEngineIds(),
+          profiles: Array.isArray(profiles) ? profiles.length : 0,
+        },
+      };
+      paragraph.dataset.clearCounts = JSON.stringify(storedCounts);
+    }
     if (Array.isArray(duplicatePlans)) {
       paragraph.dataset.duplicatePlans = JSON.stringify(duplicatePlans);
       paragraph.dataset.duplicateProtected = String(duplicateProtected || 0);
@@ -8834,12 +8847,43 @@ $('#clear-index').addEventListener('click',async()=>{
   catch { toast(language === 'zh' ? '索引没有删掉。当前这个模型的本地索引还在，笔记和记录也还在。书签没有改动。' : 'The index was not deleted. This model’s local index is still there, and so are notes and activity. Bookmarks were not changed.'); }
   finally { localIndexClear = false; store?.close(); }
 });
-function clearKeptSettingsLine() {
-  const sort = librarySortValue();
+function rememberOpenedClearSettings(dialog = document.querySelector('#action-confirm')) {
+  const node = dialog?.querySelector?.('[data-clear-counts]');
+  if (!node) return null;
+  let counts = null;
+  try { counts = JSON.parse(node.dataset.clearCounts || 'null'); } catch { counts = null; }
+  if (!counts || counts.kind) return null;
+  if (!counts.openedSettings) {
+    counts.openedSettings = {
+      sort: librarySortValue(),
+      recent: $('#new-only')?.checked === true,
+      pageContent: $('#analysis-page-content')?.checked === true,
+      engines: selectedSearchEngineIds(),
+      profiles: Array.isArray(profiles) ? profiles.length : 0,
+    };
+    node.dataset.clearCounts = JSON.stringify(counts);
+  }
+  return counts.openedSettings;
+}
+function openedClearSettings() {
+  return rememberOpenedClearSettings();
+}
+function clearSettingsFacts(opened) {
+  return {
+    sort: opened?.sort || librarySortValue(),
+    recent: opened ? opened.recent === true : $('#new-only')?.checked === true,
+    pageContent: opened ? opened.pageContent === true : $('#analysis-page-content')?.checked === true,
+    engines: opened?.engines || selectedSearchEngineIds(),
+    profiles: Number.isInteger(opened?.profiles) ? opened.profiles : (Array.isArray(profiles) ? profiles.length : 0),
+  };
+}
+function clearKeptSettingsLine(opened = null) {
+  const facts = clearSettingsFacts(opened);
+  const sort = facts.sort;
   const sortName = sort === 'title' ? t('librarySortTitle') : sort === 'folder' ? t('librarySortFolder') : t('librarySortRecent');
-  const recent = $('#new-only')?.checked === true;
-  const pageContent = $('#analysis-page-content')?.checked === true;
-  const engines = selectedSearchEngineIds();
+  const recent = facts.recent;
+  const pageContent = facts.pageContent;
+  const engines = facts.engines;
   const engineName = engines.length
     ? engines.map(id => ({ google: 'Google', bing: 'Bing', ddg: 'DuckDuckGo', baidu: 'Baidu' }[id])).join(', ')
     : (language === 'zh' ? '没有搜索引擎' : 'no search engines');
@@ -8850,13 +8894,13 @@ function clearKeptSettingsLine() {
   const pageName = language === 'zh'
     ? (pageContent ? '抓取网页正文开着' : '抓取网页正文关着')
     : (pageContent ? 'fetch page content is on' : 'fetch page content is off');
-  const profileCount = Array.isArray(profiles) ? profiles.length : 0;
+  const profileCount = facts.profiles;
   return language === 'zh'
     ? `留下的设置仍是：语言${languageName}，排序${sortName}，${recentName}，${pageName}，搜索引擎 ${engineName}。已保存的服务配置 ${profileCount} 个，不含密钥。`
     : `Settings that stay: language ${languageName}, sort ${sortName}, ${recentName}, ${pageName}, search engines ${engineName}. Saved provider profiles: ${profileCount === 1 ? '1 profile' : profileCount + ' profiles'}, never the key.`;
 }
 function clearDataKeptLine() {
-  const settings = clearKeptSettingsLine();
+  const settings = clearKeptSettingsLine(openedClearSettings());
   return language === 'zh'
     ? `不会清掉：Chrome 书签、保护规则、已保存的服务配置（不含密钥）、授权起点。${settings}密钥本来就不会被保存。`
     : `Leaves Chrome bookmarks, protection rules, saved provider profiles (never the key) and the access baseline. ${settings} The key is never stored.`;
