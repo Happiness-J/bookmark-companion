@@ -1393,6 +1393,14 @@ function translateConfirmDialog(dialog) {
     let args = null;
     try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
     if (node.dataset.confirmBody === 'duplicateBatchProtected' && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
+    if (node.dataset.confirmBody === 'searchMoveBody' && args && Number.isInteger(args.movable)) {
+      const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
+      args = { ...args, movable: phrase(args.movable), protected: phrase(args.protected) };
+      const already = Number.isInteger(args.already) ? args.already : 0;
+      node.dataset.confirmRest = already
+        ? (language === 'zh' ? `另外 ${already} 条已经在这个目录，不会再移动。` : `${englishCount(already, 'bookmark')} already in that folder stays.`)
+        : '';
+    }
     if (node.dataset.confirmBody === 'searchDeleteBody' && args && Number.isInteger(args.removable)) {
       const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
       args = { ...args, removable: phrase(args.removable), protected: phrase(args.protected) };
@@ -5357,9 +5365,11 @@ async function moveSearchResults(shown, button, options = {}) {
     title: t('searchMoveTitle'),
     titleKey: 'searchMoveTitle',
     body,
+    bodyKey: 'searchMoveBody',
+    bodyArgs: { movable: ready.length, protected: protectedRows.length, shown: previewCount, hidden: Math.max(0, ready.length - previewCount), already },
     rows: [
-      ...ready.slice(0, previewCount).map(bookmark => ({ label: t('titleLabel'), labelKey: 'titleLabel', value: `${bookmark.title}\n${bookmark.path}` })),
-      ...protectedRows.slice(0, 3).map(bookmark => ({ label: t('duplicateProtectedRow'), labelKey: 'duplicateProtectedRow', value: `${bookmark.title}\n${bookmark.path}` })),
+      ...ready.slice(0, previewCount).map(bookmark => ({ label: t('titleLabel'), labelKey: 'titleLabel', value: `${bookmark.title}\n${bookmark.path}`, bookmarkId: bookmark.id })),
+      ...protectedRows.slice(0, 3).map(bookmark => ({ label: t('duplicateProtectedRow'), labelKey: 'duplicateProtectedRow', value: `${bookmark.title}\n${bookmark.path}`, bookmarkId: bookmark.id })),
     ],
   }))) return toast(t('canceled'));
   if (creating) {
