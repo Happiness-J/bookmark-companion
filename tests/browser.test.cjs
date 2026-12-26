@@ -25919,6 +25919,95 @@ test('one link-check removal confirm keeps the folder count it opened with after
   }
 });
 
+test('a finished analysis keeps the note and tag line in the new language after the folder changes', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Shelf' });
+    const reed = () => page.locator('#library-list .bookmark-row').filter({ hasText: 'Reed page' });
+    await reed().getByRole('button', { name: 'Add note' }).click();
+    await reed().locator('[data-note-editor] textarea').fill('reed note about ponds');
+    await reed().locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note about ponds');
+    await reed().getByRole('button', { name: 'Add tags' }).click();
+    await reed().locator('[data-tag-editor] input').fill('Guide');
+    await reed().locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.tags?.join() === 'Guide');
+    await reed().getByRole('button', { name: 'Write summary' }).click();
+    await reed().locator('[data-summary-editor] textarea').fill('hand brief about reeds');
+    await reed().locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.summary === 'hand brief about reeds');
+    await reed().getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('mock-model');
+    await page.locator('#ai-key').fill('mock-key');
+    await page.locator('#run-ai').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /summary you edited/i.test(document.querySelector('#ai-status')?.textContent || '') && /tags you edited/i.test(document.querySelector('#ai-status')?.textContent || ''));
+    const opened = await page.locator('#ai-status').innerText();
+    assert.match(opened, /Analysis saved/);
+    assert.match(opened, /A summary you edited is still there/);
+    assert.match(opened, /Tags you edited are still there/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.summary), 'hand brief about reeds');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
+    await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const rewritten = await page.locator('#ai-status').innerText();
+    assert.match(rewritten, /分析结果已保存到本地/);
+    assert.match(rewritten, /你改过的摘要还在，没有被这次分析盖掉/);
+    assert.match(rewritten, /你改过的标签还在，没有被这次分析盖掉/);
+    assert.doesNotMatch(rewritten, /Analysis saved|summary you edited|Tags you edited/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.summary), 'hand brief about reeds');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
+    const sent = await page.evaluate(() => (window.testRequests || []).map(item => String(item.url)));
+    assert.equal(sent.filter(url => url.includes('ai.example')).length, 1);
+    assert.equal(sent.some(url => /pair\.example/.test(url)), false);
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('an export status keeps the note and broken counts from the folder it wrote after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');

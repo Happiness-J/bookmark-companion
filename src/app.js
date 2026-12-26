@@ -316,10 +316,12 @@ function providerStatus(kind, text) {
   if (text) {
     status.dataset.i18n = '';
     status.dataset.providerStatus = kind;
+    delete status.dataset.singleDone;
     status.textContent = text;
   } else {
     delete status.dataset.i18n;
     delete status.dataset.providerStatus;
+    delete status.dataset.singleDone;
     status.textContent = '';
   }
 }
@@ -332,6 +334,27 @@ function sayAnalysisNeedsSetup() {
   providerStatus('setup', message);
   toast(message);
   (baseUrl ? (model ? $('#ai-key') : $('#ai-model')) : $('#ai-endpoint')).focus();
+}
+function singleAnalysisDoneCopy(facts) {
+  const keptSummary = facts?.keptSummary === true;
+  const keptTags = facts?.keptTags === true;
+  const saved = Number(facts?.saved) || 0;
+  const empty = Number(facts?.empty) || 0;
+  const changed = Number(facts?.changed) || 0;
+  const total = Number(facts?.total) || 0;
+  const zh = language === 'zh';
+  const keptBits = [];
+  if (keptSummary) keptBits.push(zh ? '你改过的摘要还在，没有被这次分析盖掉。' : 'A summary you edited is still there and was not replaced.');
+  if (keptTags) keptBits.push(zh ? '你改过的标签还在，没有被这次分析盖掉。' : 'Tags you edited are still there and were not replaced.');
+  if (!total) return t('aiFailEmpty');
+  if (saved === total) return keptBits.length ? `${t('aiDone')} ${keptBits.join(' ')}` : t('aiDone');
+  const parts = [];
+  if (saved) parts.push(zh ? `已保存 ${saved} 条。` : `Saved ${saved}.`);
+  parts.push(...keptBits);
+  if (empty) parts.push(zh ? `${empty} 条没有建议，没有保存。` : `${empty} had no suggestion and were not saved.`);
+  if (changed) parts.push(zh ? `${changed} 条在分析时变了，没有保存。` : `${changed} changed during analysis and were not saved.`);
+  parts.push(zh ? '书签没有改动。可以再试一次。' : 'No bookmarks were changed. You can try again.');
+  return parts.join(' ');
 }
 function currentProviderStatus() {
   const baseUrl = $('#ai-endpoint')?.value.trim() || '';
@@ -867,6 +890,11 @@ async function translate() {
   if (protectionStatus?.dataset.state === 'draft') showProtectionDraftStatus(protectionStatus.dataset.draftPeer === '1');
   else if (protectionStatus?.dataset.state === 'peer') showProtectionPeerStatus();
   else if ($('#protected-folder')?.options?.length) restoreProtectionStatus();
+  const doneStatus = $('#ai-status');
+  if (doneStatus?.dataset.singleDone && !doneStatus.dataset.providerStatus && !aiSingleActive) {
+    try { doneStatus.textContent = singleAnalysisDoneCopy(JSON.parse(doneStatus.dataset.singleDone)); }
+    catch { /* keep the line already shown */ }
+  }
   const providerLine = currentProviderStatus();
   if (providerLine) providerStatus($('#ai-status').dataset.providerStatus, providerLine);
   restoreEditorDrafts(drafts);
@@ -1048,7 +1076,10 @@ function showView(name) {
   if (name !== 'settings') {
     aiTargetId = null;
     const status = $('#ai-status');
-    if (status) status.textContent = '';
+    if (status) {
+      status.textContent = '';
+      delete status.dataset.singleDone;
+    }
   } else if ($('#protection-status')?.dataset.state === 'draft') showProtectionDraftStatus($('#protection-status').dataset.draftPeer === '1');
   else restoreProtectionStatus();
   paintRunAiLabel();
@@ -1237,6 +1268,11 @@ async function updateScope({reset = true} = {}) {
     }
   } else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   rewriteClearStatus();
+  const doneStatus = $('#ai-status');
+  if (doneStatus?.dataset.singleDone && !doneStatus.dataset.providerStatus && !aiSingleActive) {
+    try { doneStatus.textContent = singleAnalysisDoneCopy(JSON.parse(doneStatus.dataset.singleDone)); }
+    catch { /* keep the line already shown */ }
+  }
   document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
   if (view === 'organize') {
     if (suggestionJourney) showBatchResult();
@@ -8662,27 +8698,21 @@ async function runAi() {
     aiTargetId = null; paintRunAiLabel();
     const emptyCount = results.length - usable.length;
     const changedCount = usable.length - savedCount;
-    const keptBits = [];
-    if (keptWrittenSummary) keptBits.push(language === 'zh' ? '你改过的摘要还在，没有被这次分析盖掉。' : 'A summary you edited is still there and was not replaced.');
-    if (keptWrittenTags) keptBits.push(language === 'zh' ? '你改过的标签还在，没有被这次分析盖掉。' : 'Tags you edited are still there and were not replaced.');
-    if (!usable.length) $('#ai-status').textContent = t('aiFailEmpty');
-    else if (savedCount === results.length) $('#ai-status').textContent = keptBits.length
-      ? `${t('aiDone')} ${keptBits.join(' ')}`
-      : t('aiDone');
-    else {
-      const parts = [];
-      if (savedCount) parts.push(language === 'zh' ? `已保存 ${savedCount} 条。` : `Saved ${savedCount}.`);
-      parts.push(...keptBits);
-      if (emptyCount) parts.push(language === 'zh' ? `${emptyCount} 条没有建议，没有保存。` : `${emptyCount} had no suggestion and were not saved.`);
-      if (changedCount) parts.push(language === 'zh' ? `${changedCount} 条在分析时变了，没有保存。` : `${changedCount} changed during analysis and were not saved.`);
-      parts.push(language === 'zh' ? '书签没有改动。可以再试一次。' : 'No bookmarks were changed. You can try again.');
-      $('#ai-status').textContent = parts.join(' ');
+    const keptFacts = { keptSummary: keptWrittenSummary, keptTags: keptWrittenTags, saved: savedCount, empty: emptyCount, changed: changedCount, total: results.length };
+    const status = $('#ai-status');
+    if (status) {
+      status.dataset.singleDone = JSON.stringify(keptFacts);
+      delete status.dataset.providerStatus;
+      status.textContent = singleAnalysisDoneCopy(keptFacts);
     }
     render();
   } catch (error) {
     const failCode = error?.code === 'missing-folder' ? 'missing-folder' : classifyAnalysisError(error);
     const status = $('#ai-status');
-    if (status) status.dataset.failCode = failCode;
+    if (status) {
+      status.dataset.failCode = failCode;
+      delete status.dataset.singleDone;
+    }
     providerStatus('analysis', failCode === 'missing-folder' ? t('aiFailFolder') : singleAnalysisFailure(error));
   }
   finally { button.disabled = false; aiSingleActive = false; setAnalysisBusy(false); }
