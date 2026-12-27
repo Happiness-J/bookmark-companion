@@ -28923,3 +28923,121 @@ test('analysis queue journey keeps pause, resume and reopen with the folder it s
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('fuzzy and content search keep the folder and language that started them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak guide', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        oak: { summary: 'cedar brief stays on oak', tags: ['birch-tag'] },
+        reed: { summary: 'cedar brief stays on reed', tags: ['birch-tag'] },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak guide', { exact: true }).waitFor();
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('gudie');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('Oak guide'));
+    const typo = await page.locator('#library-list .bookmark-row').first().innerText();
+    assert.match(typo, /Oak guide/);
+    assert.match(typo, /Library only/);
+    assert.doesNotMatch(typo, /Reed page/);
+    const typoHint = await page.locator('#search-scope-hint').innerText();
+    assert.match(typoHint, /Searching every bookmark/);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('cedar brief');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('summary'));
+    const summaryWhy = await page.locator('#library-list .bookmark-why').first().innerText();
+    assert.match(summaryWhy, /summary/);
+    assert.doesNotMatch(summaryWhy, /tag/);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('birch-tag');
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('tag'));
+    const tagWhy = await page.locator('#library-list .bookmark-why').first().innerText();
+    assert.match(tagWhy, /tag/);
+    assert.match(tagWhy, /This tag counts only in this bookmark search/);
+    const titles = await page.locator('#library-list .bookmark-title').allTextContents();
+    assert.deepEqual(titles, ['Oak guide', 'Reed page']);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => document.querySelector('#library-list')?.getAttribute('aria-activedescendant') === 'library-result-0');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), 'Oak guide');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#search-scope-hint')?.textContent || '').includes('这句属于开始时的「Bookmarks bar / Shelf」') && (document.querySelector('#library-list')?.textContent || '').includes('Reed page'));
+    const shifted = await page.locator('#search-scope-hint').innerText();
+    assert.match(shifted, /不是现在下拉框里的范围/);
+    assert.match(shifted, /只搜索「Bookmarks bar \/ Drawer」/);
+    assert.match(shifted, /笔记命中不会进入向量索引/);
+    assert.doesNotMatch(shifted, /Shelf」和它里面的目录/);
+    const shiftedWhy = await page.locator('#library-list .bookmark-why').first().innerText();
+    assert.match(shiftedWhy, /这行属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(shiftedWhy, /标签/);
+    assert.doesNotMatch(shiftedWhy, /Oak guide/);
+    assert.equal(await page.locator('#library-list .bookmark-title').innerText(), 'Reed page');
+    const selected = await page.locator('#library-list [aria-selected="true"]').innerText();
+    assert.match(selected, /Reed page/);
+    assert.match(selected, /这行属于开始时的「Bookmarks bar \/ Shelf」/);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('没有这个词');
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('没有找到匹配的书签') && (document.querySelector('#search-scope-hint')?.textContent || '').includes('正在搜索全部书签'));
+    const empty = await page.locator('#library-list .empty').innerText();
+    assert.match(empty, /没有找到匹配的书签/);
+    assert.match(empty, /方向键选不中这一行/);
+    assert.match(empty, /标题、网址、目录、笔记、摘要和标签/);
+    assert.doesNotMatch(empty, /Drawer/);
+    const emptyHint = await page.locator('#search-scope-hint').innerText();
+    assert.match(emptyHint, /正在搜索全部书签/);
+    assert.match(emptyHint, /笔记、摘要和标签都会比对/);
+    assert.doesNotMatch(emptyHint, /Drawer|只搜索/);
+    await page.locator('#search-input').press('ArrowDown');
+    await page.waitForFunction(() => document.activeElement?.textContent === '清空搜索');
+    assert.equal(await page.locator('#library-list .empty').getAttribute('data-shortcut'), 'empty');
+    const titlesAfter = await page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(titlesAfter, ['Oak guide', 'Reed page']);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

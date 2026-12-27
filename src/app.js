@@ -308,7 +308,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
 let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, analysisKeptTags = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
-let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, searchTagOpenedScope = '', scopeGeneration = 0, analysisJobLive = null, importNotice = null;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, searchStartedScope = null, scopeBeforeChange = 'all', searchTagOpenedScope = '', scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
@@ -3505,6 +3505,15 @@ function libraryCountText(shown, total, extra, listed, { searching = false } = {
   const narrow = truncated ? ` · ${t('libraryNarrow')}` : '';
   return `${base}${narrow}${extra}`;
 }
+function searchStartedLine(zh) {
+  if (!searchStartedScope || !searchScopeOverride) return '';
+  const looking = $('#scope-select')?.value || 'all';
+  if ((searchStartedScope.scopeId || 'all') === looking) return '';
+  const scope = searchStartedScope.scope || '';
+  return zh
+    ? `这句属于开始时的「${scope}」，不是现在下拉框里的范围。`
+    : `This line belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`;
+}
 function libraryListedPool() {
   const query = $('#search-input')?.value.trim() || '';
   const searchAll = Boolean(query && !searchScopeOverride);
@@ -3556,7 +3565,11 @@ function renderLibrary() {
     list = sortLibraryBookmarks(list, librarySortValue());
   }
   libraryRows = [];
+  const keptSelection = selectionState.index;
   selectionState.reset(query ? Math.min(list.length, displayLimit) : 0);
+  if (query && keptSelection >= 0 && keptSelection < selectionState.count) {
+    for (let step = 0; step <= keptSelection; step += 1) selectionState.move('ArrowDown');
+  }
   const matchedFolders = query ? searchFolders(query, searchAll ? allFolders : scopedFolders) : [];
   const scopeId = $('#scope-select')?.value || 'all';
   const scopeName = libraryScopeName();
@@ -3586,6 +3599,8 @@ function renderLibrary() {
       ? `这是书签搜索，不是按意思找。只搜索「${libraryScopePath()}」和它里面的目录。再改一次关键词会回到全部书签。不发送搜索词。笔记命中不会进入向量索引。${reminderHint}`
       : `This is bookmark search, not search by meaning. Only “${libraryScopePath()}” and the folders inside it. Edit the search to look through everything again. The search text is not sent. A note match is not added to the vector index. ${reminderHint}`;
   }
+  const startedSearch = searchStartedLine(language === 'zh');
+  if (startedSearch && query) $('#search-scope-hint').textContent = `${$('#search-scope-hint').textContent} ${startedSearch}`;
   const folderCount = matchedFolders.length ? (language === 'zh' ? `${matchedFolders.length} ${t('folders')}` : englishCount(matchedFolders.length, 'folder')) : '';
   const pageRows = list.slice(0, displayLimit);
   const protectedInFilter = pageRows.filter(bookmark => bookmark.url && hasRule(bookmark, 'protect')).length;
@@ -3647,11 +3662,12 @@ function renderLibrary() {
       const reminderLine = searchEnabled && searchReminderActive
         ? (language === 'zh' ? '搜索页提醒开着，和设置里一致。' : 'Search-page reminders are on, matching Settings.')
         : (language === 'zh' ? '搜索页提醒关着，和设置里一致。这里仍按标题、网址、目录、笔记、摘要和标签来找。' : 'Search-page reminders are off, matching Settings. This search still looks through titles, addresses, folders, notes, summaries and tags.');
-      container.append(el('div', 'empty', `${recentOnly ? t('libraryEmptySearchRecent') : t('libraryEmptySearch')} ${reminderLine}`));
+      const startedEmpty = searchStartedLine(language === 'zh');
+      container.append(el('div', 'empty', `${recentOnly ? t('libraryEmptySearchRecent') : t('libraryEmptySearch')} ${reminderLine}${startedEmpty ? ` ${startedEmpty}` : ''}`));
       const actions = el('div', 'button-row');
       const clearSearch = el('button', 'button subtle small-button', language === 'zh' ? '清空搜索' : 'Clear search');
       clearSearch.type = 'button';
-      clearSearch.addEventListener('click', () => { $('#search-input').value = ''; displayLimit = 50; renderLibrary(); $('#search-input').focus(); });
+      clearSearch.addEventListener('click', () => { $('#search-input').value = ''; searchStartedScope = null; searchScopeOverride = false; displayLimit = 50; renderLibrary(); $('#search-input').focus(); });
       actions.append(clearSearch);
       if (recentOnly) {
         const clearRecent = el('button', 'button subtle small-button', language === 'zh' ? '取消授权后新添加' : 'Clear added since access');
@@ -3755,6 +3771,8 @@ function renderLibrary() {
           ? [language === 'zh' ? '标签只在这次书签搜索里。按意思找不拿标签当命中原因。' : 'This tag counts only in this bookmark search. Search by meaning does not use the tag as the reason.']
           : []),
       ];
+      const startedRow = searchStartedLine(language === 'zh');
+      if (startedRow) why.push(startedRow.replace(/这句/, '这行').replace(/This line/, 'This row'));
       if (why.length) main.append(el('div', 'bookmark-why', why.join(language === 'zh' ? ' · ' : ' · ')));
       const failedCopy = searchFailedRowCopy(bookmark);
       if (failedCopy) main.append(el('div', 'bookmark-why search-failed-result', failedCopy));
@@ -10271,8 +10289,9 @@ for (const id of ['#ai-endpoint', '#ai-model']) {
 $('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); const stayed = view; await refresh(); showView(stayed); toast(accessRestoreCopy(null, kept), { key: kept ? 'accessBaselineKept' : 'accessBaseline' }); } else { bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); await renderPermissionStatus(); } } catch { toast(t('grantError'), { key: 'grantError' }); } });
 $('#decline-bookmarks').addEventListener('click',()=>{ bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); renderPermissionStatus(); });
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
-$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; searchScopeOverride = Boolean($('#search-input').value.trim()); const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
-$('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;renderLibrary();rewriteExportDuplicateStatus();});
+$('#scope-select').addEventListener('focus', () => { scopeBeforeChange = $('#scope-select').value || 'all'; });
+$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } scopeBeforeChange = $('#scope-select').value || 'all'; searchScopeOverride = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
+$('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;renderLibrary();rewriteExportDuplicateStatus();});
 $('#search-input').addEventListener('keydown',event=>{
   if (event.key === 'Escape' && $('#search-input').value) {
     event.preventDefault();
@@ -11417,6 +11436,7 @@ function applyCarriedLibraryQuery() {
   displayLimit = 50;
   folderLimit = 50;
   searchScopeOverride = false;
+  searchStartedScope = null;
 }
 chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false }).then(result => {
   applyCarriedLibraryQuery();
