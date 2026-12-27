@@ -253,6 +253,10 @@ function retryStorageWrite(kind) {
     const status = $('#ai-status');
     if (status) status.dataset.profileRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope || '' });
   }
+  if (kind === 'preset' && pending?.scope) {
+    const status = $('#ai-status');
+    if (status) status.dataset.presetRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope, action: pending.action || 'save', id: pending.id || '', name: pending.name || '' });
+  }
   if ((kind === 'engines' || kind === 'page' || kind === 'view') && pending?.scope) {
     const status = $('#semantic-status');
     if (status) status.dataset.settingsRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope });
@@ -277,6 +281,13 @@ function retryStorageWrite(kind) {
     return box?.dispatchEvent(new Event('change'));
   }
   if (kind === 'language') return $('#language-toggle')?.click();
+  if (kind === 'preset') {
+    const action = pending?.action || 'save';
+    if (pending?.name != null) $('#local-preset-name').value = pending.name;
+    if (action === 'rename') return $('#rename-local-preset')?.click();
+    if (action === 'delete') return $('#delete-local-preset')?.click();
+    return $('#save-local-preset')?.click();
+  }
   if (kind === 'profile') return $('#save-profile')?.click();
   if (kind === 'profile-delete') return $('#delete-profile')?.click();
   if (kind === 'summary' && pending?.id) {
@@ -533,7 +544,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -759,6 +770,15 @@ function syncBookmarkDenial() {
   if (toastNode.dataset.toastKey === 'inboxTemplateSaved' || toastNode.dataset.toastKey === 'inboxTemplateRenamed' || toastNode.dataset.toastKey === 'inboxTemplateDeleted') {
     toastNode.textContent = inboxTemplateDoneCopy(toastNode.dataset.toastKey, args || {});
     placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'localPresetSaved' || toastNode.dataset.toastKey === 'localPresetRenamed' || toastNode.dataset.toastKey === 'localPresetDeleted') {
+    toastNode.textContent = localPresetDoneCopy(toastNode.dataset.toastKey, args || {});
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'presetWriteFailed' || toastNode.dataset.storageFailure?.endsWith(':preset')) {
+    rewriteStorageFailureToast();
     return;
   }
   if (toastNode.dataset.toastKey === 'folderMoveDone') {
@@ -2969,12 +2989,48 @@ function renderLocalModelPresets() {
   const builtin = !select.value || localModelPresets.find(item => item.id === select.value)?.builtin !== false;
   $('#rename-local-preset').disabled = builtin;
   $('#delete-local-preset').disabled = builtin;
+  markLocalPresetFields();
+}
+function selectedLocalPreset() {
+  return localModelPresets.find(item => item.id === ($('#local-preset-select')?.value || activeLocalPresetId)) || null;
+}
+function localPresetFieldsMatch(preset = selectedLocalPreset()) {
+  if (!preset) return false;
+  const fields = applyLocalModelPreset(preset);
+  return $('#ai-endpoint')?.value.trim() === fields.endpoint && $('#ai-model')?.value.trim() === fields.model;
+}
+function localPresetMarkCopy() {
+  const preset = selectedLocalPreset();
+  const node = $('#local-preset-mark');
+  if (!preset || !node) return '';
+  const name = localPresetLabel(preset);
+  const matched = node.dataset.matched === '1';
+  return language === 'zh'
+    ? (matched ? `地址和模型仍是「${name}」。改过之后就不再算这个预设。` : `地址或模型已经改过，不再是「${name}」。下拉框仍停在这个预设上。`)
+    : (matched ? `The address and model still match “${name}”. Editing either one leaves this preset.` : `The address or model was edited, so this is no longer “${name}”. The menu still shows that preset.`);
+}
+function markLocalPresetFields() {
+  const node = $('#local-preset-mark');
+  const preset = selectedLocalPreset();
+  if (!node) return;
+  if (!preset) {
+    node.hidden = true;
+    node.textContent = '';
+    delete node.dataset.matched;
+    delete node.dataset.presetId;
+    return;
+  }
+  node.hidden = false;
+  node.dataset.presetId = preset.id;
+  node.dataset.matched = localPresetFieldsMatch(preset) ? '1' : '0';
+  node.textContent = localPresetMarkCopy();
 }
 function fillLocalPreset(preset) {
   const fields = applyLocalModelPreset(preset);
   $('#ai-endpoint').value = fields.endpoint;
   $('#ai-model').value = fields.model;
   $('#ai-key').value = '';
+  markLocalPresetFields();
 }
 function addStat(label, value, icon) { const box = el('div','stat card'); box.append(el('div','stat-label',label)); const bottom = el('div','stat-bottom'); bottom.append(el('span','stat-number',String(value)),el('span','stat-icon',icon)); box.append(bottom); return box; }
 function empty(container, message) { const node = el('div','empty',message); container.replaceChildren(node); return node; }
@@ -10049,6 +10105,45 @@ $('#local-preset-select').addEventListener('change', () => {
   activeLocalPresetId = $('#local-preset-select').value;
   renderLocalModelPresets();
 });
+function localPresetPlace(args = {}) {
+  if (!args.scope) return '';
+  return settingsStartedLine(args.scopeId, args.scope);
+}
+function localPresetDoneCopy(key, args = {}) {
+  const name = args.name || '';
+  const place = localPresetPlace(args);
+  const owned = place ? (language === 'zh' ? place : ` ${place}`) : '';
+  const zh = language === 'zh';
+  if (key === 'localPresetRenamed') {
+    return zh
+      ? `已把「${args.from || name}」改成「${name}」。${owned}地址和模型还留在输入框里。书签没有改动，也没有发送请求。`
+      : `“${args.from || name}” is now “${name}”.${owned} The address and model stay in the fields. Bookmarks were not changed and nothing was sent.`;
+  }
+  if (key === 'localPresetDeleted') {
+    return zh
+      ? `已删掉「${name}」。${owned}地址和模型还留在输入框里，已经建立的索引还在。书签没有改动。`
+      : `“${name}” is deleted.${owned} The address and model stay in the fields, and an index already built stays. Bookmarks were not changed.`;
+  }
+  return zh
+    ? `已保存「${name}」。${owned}没有改动书签，也没有发送请求。`
+    : `“${name}” is saved.${owned} Bookmarks were not changed and nothing was sent.`;
+}
+function rememberPresetScope(status, extra = {}) {
+  if (!status) return analysisScopeNow();
+  let retried = null;
+  try { retried = JSON.parse(status.dataset.presetRetryScope || 'null'); } catch { retried = null; }
+  delete status.dataset.presetRetryScope;
+  const current = retried && typeof retried.scope === 'string' ? retried : { ...analysisScopeNow(), ...extra };
+  status.dataset.presetScope = JSON.stringify({ ...current, ...extra, scopeId: current.scopeId, scope: current.scope });
+  return JSON.parse(status.dataset.presetScope);
+}
+function presetScopeArgs(extra = {}) {
+  const status = $('#ai-status');
+  let held = null;
+  try { held = JSON.parse(status?.dataset.presetScope || 'null'); } catch { held = null; }
+  const current = held && typeof held.scope === 'string' ? held : analysisScopeNow();
+  return { ...current, ...extra };
+}
 $('#apply-local-preset').addEventListener('click', () => {
   const preset = localModelPresets.find(item => item.id === $('#local-preset-select').value);
   if (!preset) return;
@@ -10066,6 +10161,7 @@ $('#save-local-preset').addEventListener('click', async () => {
   const name = $('#local-preset-name').value.trim();
   const endpoint = $('#ai-endpoint').value.trim();
   const model = $('#ai-model').value.trim();
+  const started = analysisScopeNow();
   try {
     const stored = await chrome.storage.local.get({ [LOCAL_PRESET_KEY]: [] });
     const next = saveLocalModelPreset(stored[LOCAL_PRESET_KEY], { name, endpoint, model });
@@ -10074,11 +10170,16 @@ $('#save-local-preset').addEventListener('click', async () => {
     activeLocalPresetId = next[0].id;
     $('#local-preset-name').value = '';
     renderLocalModelPresets();
-    toast(t('localPresetSaved'));
+    rememberPresetScope($('#ai-status'), { action: 'save', name });
+    toast(localPresetDoneCopy('localPresetSaved', presetScopeArgs({ name })), { key: 'localPresetSaved', args: presetScopeArgs({ name }) });
   } catch (error) {
     if (error?.message === 'invalid name') toast(t('localPresetNameInvalid'));
     else if (error?.message === 'invalid preset') toast(t('localPresetInvalid'));
-    else toast(storageFailureText(error, 'preset'));
+    else {
+      pendingStorageRetry = { kind: 'preset', action: 'save', name, scopeId: started.scopeId, scope: started.scope };
+      const failed = markStorageFailure(error, 'preset', 'preset', started.scopeId, started.scope);
+      if (failed) failed.dataset.toastKey = 'presetWriteFailed';
+    }
   }
 });
 $('#rename-local-preset').addEventListener('click', async () => {
@@ -10086,6 +10187,8 @@ $('#rename-local-preset').addEventListener('click', async () => {
   const preset = localModelPresets.find(item => item.id === id);
   if (!preset || preset.builtin) return toast(t('localPresetBuiltin'));
   const name = $('#local-preset-name').value.trim();
+  const from = preset.name;
+  const started = analysisScopeNow();
   try {
     const stored = await chrome.storage.local.get({ [LOCAL_PRESET_KEY]: [] });
     const next = renameLocalModelPreset(stored[LOCAL_PRESET_KEY], id, name);
@@ -10094,17 +10197,24 @@ $('#rename-local-preset').addEventListener('click', async () => {
     activeLocalPresetId = id;
     $('#local-preset-name').value = '';
     renderLocalModelPresets();
-    toast(t('localPresetRenamed'));
+    rememberPresetScope($('#ai-status'), { action: 'rename', id, name, from });
+    toast(localPresetDoneCopy('localPresetRenamed', presetScopeArgs({ name, from })), { key: 'localPresetRenamed', args: presetScopeArgs({ name, from }) });
   } catch (error) {
     if (error?.message === 'builtin') toast(t('localPresetBuiltin'));
     else if (error?.message === 'invalid name' || error?.message === 'duplicate name' || error?.message === 'missing') toast(t('localPresetNameInvalid'));
-    else toast(storageFailureText(error));
+    else {
+      pendingStorageRetry = { kind: 'preset', action: 'rename', id, name, scopeId: started.scopeId, scope: started.scope };
+      const failed = markStorageFailure(error, 'preset', 'preset', started.scopeId, started.scope);
+      if (failed) failed.dataset.toastKey = 'presetWriteFailed';
+    }
   }
 });
 $('#delete-local-preset').addEventListener('click', async () => {
   const id = $('#local-preset-select').value;
   const preset = localModelPresets.find(item => item.id === id);
   if (!preset || preset.builtin) return toast(t('localPresetBuiltin'));
+  const name = localPresetLabel(preset);
+  const started = analysisScopeNow();
   try {
     const stored = await chrome.storage.local.get({ [LOCAL_PRESET_KEY]: [] });
     const next = deleteLocalModelPreset(stored[LOCAL_PRESET_KEY], id);
@@ -10112,11 +10222,20 @@ $('#delete-local-preset').addEventListener('click', async () => {
     localModelPresets = listLocalModelPresets(next);
     activeLocalPresetId = '';
     renderLocalModelPresets();
-    toast(t('localPresetDeleted'), { key: 'localPresetDeleted' });
+    rememberPresetScope($('#ai-status'), { action: 'delete', id, name });
+    toast(localPresetDoneCopy('localPresetDeleted', presetScopeArgs({ name })), { key: 'localPresetDeleted', args: presetScopeArgs({ name }) });
   } catch (error) {
-    toast(error?.message === 'builtin' ? t('localPresetBuiltin') : storageFailureText(error));
+    if (error?.message === 'builtin') toast(t('localPresetBuiltin'));
+    else {
+      pendingStorageRetry = { kind: 'preset', action: 'delete', id, name, scopeId: started.scopeId, scope: started.scope };
+      const failed = markStorageFailure(error, 'preset', 'preset', started.scopeId, started.scope);
+      if (failed) failed.dataset.toastKey = 'presetWriteFailed';
+    }
   }
 });
+for (const id of ['#ai-endpoint', '#ai-model']) {
+  $(id)?.addEventListener('input', () => markLocalPresetFields());
+}
 $('#grant-bookmarks').addEventListener('click',async()=>{ try { const granted = await chrome.permissions.request({permissions:['bookmarks']}); if (granted) { bookmarkAccessDenied = false; const {newBookmarksSince} = await chrome.storage.local.get('newBookmarksSince'); const kept = Boolean(newBookmarksSince); if (!kept) await chrome.storage.local.set({newBookmarksSince:Date.now()}); subscribeBookmarkChanges(); const stayed = view; await refresh(); showView(stayed); toast(accessRestoreCopy(null, kept), { key: kept ? 'accessBaselineKept' : 'accessBaseline' }); } else { bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); await renderPermissionStatus(); } } catch { toast(t('grantError'), { key: 'grantError' }); } });
 $('#decline-bookmarks').addEventListener('click',()=>{ bookmarkAccessDenied = true; showWelcomeRules(); showDeniedProtection(); toast(deniedContinueCopy(), { key: 'welcomeContinue' }); render(); renderPermissionStatus(); });
 $('#refresh-button').addEventListener('click',()=>refresh().catch(()=>toast(t('permissionMissing'))));
@@ -10524,6 +10643,11 @@ function switchLanguage() {
     let saved = null;
     try { saved = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { saved = null; }
     if (saved) journeyToast.textContent = inboxTemplateDoneCopy(journeyToast.dataset.toastKey, saved);
+  }
+  if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'localPresetSaved' || journeyToast.dataset.toastKey === 'localPresetRenamed' || journeyToast.dataset.toastKey === 'localPresetDeleted')) {
+    let saved = null;
+    try { saved = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    if (saved) journeyToast.textContent = localPresetDoneCopy(journeyToast.dataset.toastKey, saved);
   }
   if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'batchSkipShownDone' || journeyToast.dataset.toastKey === 'batchSuggestionTags' || journeyToast.dataset.toastKey === 'batchUndoDone')) {
     const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));

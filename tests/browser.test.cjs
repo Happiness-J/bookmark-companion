@@ -28626,3 +28626,115 @@ test('page analysis keeps the fetched quote, the edited summary and the folder i
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('local model preset journey keeps the mark, the folder and the language it started', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('kept-model');
+    await page.locator('#ai-key').fill('sample-key');
+    await page.locator('#local-preset-select').selectOption('builtin-ollama-qwen');
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://localhost:11434/v1' && document.querySelector('#ai-model').value === 'qwen2.5' && document.querySelector('#ai-key').value === '');
+    const filled = await page.locator('#local-preset-mark').innerText();
+    assert.match(filled, /still match “Ollama · qwen2.5”/);
+    assert.equal(await page.locator('#local-preset-mark').getAttribute('data-matched'), '1');
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:11435/v1');
+    await page.locator('#ai-endpoint').dispatchEvent('input');
+    await page.waitForFunction(() => document.querySelector('#local-preset-mark')?.dataset.matched === '0');
+    const edited = await page.locator('#local-preset-mark').innerText();
+    assert.match(edited, /no longer “Ollama · qwen2.5”/);
+    assert.match(edited, /menu still shows that preset/);
+    assert.equal(await page.locator('#local-preset-select').inputValue(), 'builtin-ollama-qwen');
+    await page.locator('#ai-model').fill('qwen2.5');
+    await page.locator('#local-preset-name').fill('Desk');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => /“Desk” is saved/.test(document.querySelector('#toast')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#toast')?.textContent || ''));
+    const saved = await page.locator('#toast').innerText();
+    assert.match(saved, /Bookmarks were not changed and nothing was sent/);
+    assert.doesNotMatch(saved, /Drawer|这句属于|sample-key/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || '') && /已保存「Desk」/.test(document.querySelector('#toast')?.textContent || ''));
+    const savedZh = await page.locator('#toast').innerText();
+    assert.match(savedZh, /不是现在下拉框里的范围/);
+    assert.match(savedZh, /没有改动书签，也没有发送请求/);
+    assert.doesNotMatch(savedZh, /Drawer|is saved/);
+    const markZh = await page.locator('#local-preset-mark').innerText();
+    assert.match(markZh, /地址和模型仍是「Desk」/);
+    assert.doesNotMatch(markZh, /不再是「Desk」|Drawer/);
+    await page.evaluate(() => {
+      const real = window.chrome.storage.local.set.bind(window.chrome.storage.local);
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'localModelPresets')) throw new Error('write failed');
+        return real(items);
+      };
+    });
+    await page.locator('#local-preset-name').fill('Desk again');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => /本地预设这次没有写上/.test(document.querySelector('#toast')?.textContent || '') && /这句属于「Bookmarks bar \/ Drawer」/.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /重试这次写入/);
+    assert.doesNotMatch(failed, /Shelf|sample-key/);
+    assert.equal(await page.evaluate(() => (window.testData.localModelPresets || []).some(item => item.name === 'Desk again')), false);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async items => {
+        window.testData = { ...window.testData, ...items };
+        return items;
+      };
+    });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => (window.testData.localModelPresets || []).some(item => item.name === 'Desk again') && /这句属于开始时的「Bookmarks bar \/ Drawer」/.test(document.querySelector('#toast')?.textContent || '') && /已保存「Desk again」/.test(document.querySelector('#toast')?.textContent || ''));
+    const retried = await page.locator('#toast').innerText();
+    assert.match(retried, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(retried, /Shelf|sample-key/);
+    const titles = await page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(titles, ['Oak page', 'Reed page']);
+    assert.equal(requests.some(url => /pair\.example|localhost:11434|127\.0\.0\.1:11435/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
