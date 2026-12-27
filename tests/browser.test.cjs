@@ -29449,3 +29449,131 @@ test('a duplicate removal confirm keeps the folder it opened with after another 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('a refused bookmark grant keeps the view chosen while access was off', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 10 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    const titles = () => page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(await titles(), ['Elm page', 'Oak page', 'Reed page']);
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#engine-google').uncheck();
+    await page.locator('#engine-bing').uncheck();
+    await page.locator('#engine-ddg').check();
+    await page.waitForFunction(() => window.testData.librarySort === 'title' && (window.testData.searchEngines || []).join() === 'ddg');
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Access starts here'));
+    const before = await page.evaluate(() => window.testData.newBookmarksSince || 0);
+    assert.ok(before > 0);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#revoke-bookmarks').click();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#onboarding').waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.permissionDecision = false; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('You can continue on this page'));
+    const refused = await page.locator('#toast').innerText();
+    assert.match(refused, /leave search empty, and language, sort and fetch page content can still be changed/);
+    assert.match(refused, /cannot list titles, addresses or folders/);
+    assert.match(refused, /The welcome card stays/);
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince || 0), before);
+    await page.locator('[data-view="library"]').click();
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Oak page|Elm page|Reed page|pair\.example|other\.example/);
+    await page.locator('#library-sort').selectOption('folder');
+    await page.locator('#new-only').check();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#engine-ddg').uncheck();
+    await page.locator('#engine-baidu').check();
+    await page.waitForFunction(() => window.testData.librarySort === 'folder' && window.testData.newOnly === true && (window.testData.searchEngines || []).join() === 'baidu');
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince || 0), before);
+    assert.deepEqual(await titles(), ['Elm page', 'Oak page', 'Reed page']);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const refusedZh = await page.locator('#toast').innerText();
+    assert.match(refusedZh, /搜索先留空，语言、排序和抓取网页正文仍能改/);
+    assert.match(refusedZh, /书签库列不出标题、网址或目录/);
+    assert.match(refusedZh, /欢迎卡会留着/);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#engine-baidu').isChecked(), true);
+    assert.equal(await page.locator('#engine-ddg').isChecked(), false);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#grant-bookmarks').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('又允许访问了'));
+    const again = await page.locator('#toast').innerText();
+    assert.match(again, /上次记下的起点还在/);
+    assert.match(again, /当前范围「全部书签」里有 3 条/);
+    assert.match(again, /没有移动或删除/);
+    assert.equal(await page.evaluate(() => window.testData.newBookmarksSince || 0), before);
+    assert.equal(await page.locator('#onboarding').isHidden(), true);
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').length > 0);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Oak page|Elm page|Reed page/);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await page.locator('#new-only').uncheck();
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('#library-list').getByText('Elm page', { exact: true }).waitFor();
+    await page.locator('#library-list').getByText('Reed page', { exact: true }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#engine-baidu').isChecked(), true);
+    assert.equal(await page.locator('#engine-google').isChecked(), false);
+    assert.equal(await page.locator('#engine-bing').isChecked(), false);
+    assert.equal(await page.locator('#engine-ddg').isChecked(), false);
+    const stored = await page.evaluate(() => window.chrome.storage.local.get(['librarySort', 'newOnly', 'searchEngines', 'newBookmarksSince']));
+    assert.equal(stored.librarySort, 'folder');
+    assert.equal(stored.newOnly, false);
+    assert.deepEqual(stored.searchEngines, ['baidu']);
+    assert.equal(stored.newBookmarksSince, before);
+    assert.deepEqual(await titles(), ['Elm page', 'Oak page', 'Reed page']);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
