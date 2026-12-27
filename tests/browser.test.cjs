@@ -29368,3 +29368,84 @@ test('undo after deleting one bookmark keeps the folder it started after another
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a duplicate removal confirm keeps the folder it opened with after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/same', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'oak-copy', title: 'Oak copy', url: 'https://pair.example/same', parentId: 'shelf', index: 1, dateAdded: 10 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/same', parentId: 'drawer', index: 0, dateAdded: 40 },
+        { id: 'reed-copy', title: 'Reed copy', url: 'https://other.example/same', parentId: 'drawer', index: 1, dateAdded: 20 },
+        { id: 'reed-third', title: 'Reed third', url: 'https://other.example/same', parentId: 'drawer', index: 2, dateAdded: 5 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { oak: { note: 'oak note' }, 'oak-copy': { tags: ['cedar'] } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    const card = page.locator('#duplicates-list .duplicate-group').filter({ hasText: 'Oak page' });
+    await card.waitFor();
+    await card.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await card.getByRole('button', { name: 'Remove the other 1' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const opened = await dialog.innerText();
+    assert.match(opened, /Remove the bookmarks you did not keep\?/);
+    assert.match(opened, /Oak copy/);
+    assert.match(opened, /https:\/\/pair\.example\/same/);
+    assert.match(opened, /Oak page/);
+    assert.doesNotMatch(opened, /Reed page|Reed copy|other\.example/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await dialog.locator('[data-confirm-language]').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('这句属于开始时的'));
+    const switched = await dialog.innerText();
+    assert.match(switched, /删掉这组里没选中的书签/);
+    assert.match(switched, /Oak copy/);
+    assert.match(switched, /Oak page/);
+    assert.match(switched, /有标签：cedar/);
+    assert.match(switched, /有笔记/);
+    assert.match(switched, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.doesNotMatch(switched, /Reed page|Reed copy|Reed third|other\.example|Has tags|Has a note|Remove the bookmarks/);
+    await dialog.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    const titles = await page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(titles, ['Oak copy', 'Oak page', 'Reed copy', 'Reed page', 'Reed third']);
+    assert.equal(requests.some(url => !url.startsWith('http://127.0.0.1:')), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

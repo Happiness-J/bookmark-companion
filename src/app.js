@@ -6569,8 +6569,19 @@ function duplicateConfirmValue(bookmark) {
   if (!bookmark) return '';
   return `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}`;
 }
+function duplicateConfirmStartedLine(scopeId, scopeName) {
+  const looking = $('#scope-select')?.value || 'all';
+  const frozen = scopeId && scopeId !== looking;
+  const name = scopeName || (language === 'zh' ? '当时的范围' : 'the folder when it started');
+  return frozen
+    ? (language === 'zh'
+      ? `这句属于开始时的「${name}」，不是现在下拉框里的范围。`
+      : `This line belongs to “${name}”, the folder when it started, not whatever the folder menu shows now.`)
+    : (language === 'zh' ? `这句属于「${name}」。` : `This line belongs to “${name}”.`);
+}
 function rewriteDuplicateConfirm(dialog) {
   if (!dialog.querySelector('[data-duplicate-plans]')) return;
+  const body = dialog.querySelector('[data-duplicate-plans]');
   dialog.querySelectorAll('[data-confirm-bookmark]').forEach(node => {
     const bookmark = allBookmarks.find(item => item.id === node.dataset.confirmBookmark);
     const value = duplicateConfirmValue(bookmark);
@@ -6590,7 +6601,8 @@ function rewriteDuplicateConfirm(dialog) {
     extras: (item.extras || []).map(bookmark => allBookmarks.find(entry => entry.id === bookmark.id)).filter(Boolean),
   })).filter(item => item.keep && item.group.length);
   if (live.length !== plans.length) return;
-  node.textContent = duplicateConfirmBody(live, Number(node.dataset.duplicateProtected) || 0);
+  const started = duplicateConfirmStartedLine(node.dataset.duplicateScope, node.dataset.duplicateScopeName);
+  node.textContent = [duplicateConfirmBody(live, Number(node.dataset.duplicateProtected) || 0), started].filter(Boolean).join('\n\n');
 }
 function duplicateTagFacts(bookmarks = scopedBookmarks) {
   const list = Array.isArray(bookmarks) ? bookmarks : [];
@@ -7092,7 +7104,12 @@ function removeSelectedDuplicates(ordered, button) {
   return removeDuplicateGroups(chosen, button);
 }
 function duplicateKeepFromCard(key, fallback) {
-  if (confirmInFlight) return duplicateKeep.get(key) || fallback;
+  const opened = $('#action-confirm [data-duplicate-plans]');
+  const openedScope = opened?.dataset.duplicateScope || '';
+  const currentScope = $('#scope-select')?.value || 'all';
+  // A confirm that is already open belongs to the folder it started in.
+  // Radios redrawn for another folder must not replace that choice.
+  if (confirmInFlight || (openedScope && openedScope !== currentScope)) return duplicateKeep.get(key) || fallback;
   const picked = document.querySelector(`[data-group-key="${CSS.escape(key)}"] input[type="radio"]:checked`);
   return picked?.value || duplicateKeep.get(key) || fallback;
 }
@@ -7127,7 +7144,9 @@ async function removeDuplicateGroups(plans, button) {
   }
   if (prepared.some(item => !item.keep || !item.extras.length)) return toast(t('duplicateNoneSelected'));
   const protectedBookmarks = prepared.flatMap(item => item.group).filter(item => hasRule(item, 'protect'));
-  const notesWithProtection = duplicateConfirmBody(prepared, protectedBookmarks.length);
+  const openedScopeId = $('#scope-select')?.value || 'all';
+  const openedScopeName = libraryScopePath();
+  const notesWithProtection = [duplicateConfirmBody(prepared, protectedBookmarks.length), duplicateConfirmStartedLine(openedScopeId, openedScopeName)].filter(Boolean).join('\n\n');
   const duplicatePlans = prepared.map(item => ({
     group: item.group.map(bookmark => ({ id: bookmark.id })),
     keep: { id: item.keep.id },
@@ -8655,6 +8674,8 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
     if (Array.isArray(duplicatePlans)) {
       paragraph.dataset.duplicatePlans = JSON.stringify(duplicatePlans);
       paragraph.dataset.duplicateProtected = String(duplicateProtected || 0);
+      paragraph.dataset.duplicateScope = $('#scope-select')?.value || 'all';
+      paragraph.dataset.duplicateScopeName = libraryScopePath();
     }
     card.append(paragraph);
   }
@@ -10729,6 +10750,11 @@ function switchLanguage() {
   const next = language === 'zh' ? 'en' : 'zh';
   noteLanguageChoice(next);
   language = next;
+  document.querySelectorAll('.confirm-dialog').forEach(dialog => {
+    if (dialog.id === 'health-confirm') return;
+    if (dialog.dataset.confirmLive) return;
+    translateConfirmDialog(dialog);
+  });
   const heldFailure = $('#toast')?.dataset.storageFailure || '';
   translate();
   rewriteSectionClearToast();
@@ -11494,7 +11520,10 @@ async function followStoredView() {
   const pageContent = $('#analysis-page-content');
   if (pageContent) pageContent.checked = kept.analysisPageContent === true;
   if (language !== previous) await translate();
-  document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
+  document.querySelectorAll('.confirm-dialog').forEach(dialog => {
+    if (dialog.dataset.confirmLive) rewriteLiveConfirm(dialog);
+    else translateConfirmDialog(dialog);
+  });
 }
 function scheduleBookmarkRefresh(reportImport = false) {
   if (reportImport) bookmarkImportRefresh = true;
