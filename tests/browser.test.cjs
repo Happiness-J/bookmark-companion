@@ -28135,3 +28135,148 @@ test('a folder rename and move keep the scope and language that started them', {
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('search and view settings keep the folder and language that started them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#engine-ddg').check();
+    await page.waitForFunction(() => /Search engines only change search-page reminders/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const engineNote = await page.locator('#semantic-status').innerText();
+    assert.match(engineNote, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.doesNotMatch(engineNote, /开始时|这句属于/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const shiftedEngine = await page.locator('#semantic-status').innerText();
+    assert.match(shiftedEngine, /搜索引擎只管搜索页提醒/);
+    assert.match(shiftedEngine, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(shiftedEngine, /Drawer/);
+    const engines = await page.evaluate(() => window.testData.searchEngines.slice().sort());
+    assert.deepEqual(engines, ['bing', 'ddg', 'google']);
+    await page.locator('#analysis-page-content').check();
+    await page.waitForFunction(() => /抓取网页正文开着/.test(document.querySelector('#semantic-status')?.textContent || '') && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const pageZh = await page.locator('#semantic-status').innerText();
+    assert.match(pageZh, /不是现在下拉框里的范围/);
+    assert.match(pageZh, /现在不会去抓/);
+    assert.doesNotMatch(pageZh, /Drawer|Fetch page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && /Fetch page content is on/.test(document.querySelector('#semantic-status')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const pageLine = await page.locator('#semantic-status').innerText();
+    assert.match(pageLine, /Nothing is fetched now/);
+    assert.doesNotMatch(pageLine, /Drawer|这句属于|抓取网页/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#library-list').getByText('Reed page', { exact: true }).count(), 0);
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => /Sort is By title/.test(document.querySelector('#semantic-status')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const sortLine = await page.locator('#semantic-status').innerText();
+    assert.match(sortLine, /Bookmarks were not changed/);
+    assert.doesNotMatch(sortLine, /Drawer|这句属于|Reed page/);
+    const listed = await page.locator('#library-list').innerText();
+    assert.match(listed, /Oak page/);
+    assert.doesNotMatch(listed, /Reed page/);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#restore-defaults').click();
+    await page.locator('#action-confirm').waitFor();
+    const restoreAsk = await page.locator('#action-confirm').innerText();
+    assert.match(restoreAsk, /Restore the view defaults/);
+    assert.match(restoreAsk, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.doesNotMatch(restoreAsk, /Drawer|恢复默认/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#action-confirm button[data-confirm-language]').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#action-confirm')?.textContent || ''));
+    const restoreZh = await page.locator('#action-confirm').innerText();
+    assert.match(restoreZh, /恢复默认显示？/);
+    assert.match(restoreZh, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(restoreZh, /Drawer/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /已恢复默认显示/.test(document.querySelector('#toast')?.textContent || '') && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    const restored = await page.locator('#toast').innerText();
+    assert.match(restored, /没有改动书签/);
+    assert.doesNotMatch(restored, /Drawer/);
+    const defaults = await page.evaluate(() => ({
+      language: window.testData.language,
+      sort: window.testData.librarySort,
+      page: window.testData.analysisPageContent,
+      engines: window.testData.searchEngines.slice().sort(),
+      titles: window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort(),
+    }));
+    assert.deepEqual(defaults, { language: 'zh', sort: 'recent', page: false, engines: ['bing', 'google'], titles: ['Oak page', 'Reed page'] });
+    await page.evaluate(() => {
+      const real = window.chrome.storage.local.set.bind(window.chrome.storage.local);
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'searchEngines')) throw new Error('write failed');
+        return real(items);
+      };
+    });
+    await page.locator('#engine-baidu').evaluate(node => {
+      node.checked = true;
+      node.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => /搜索引擎这次没有写上/.test(document.querySelector('#toast')?.textContent || '') && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /重试这次写入/);
+    assert.doesNotMatch(failed, /Drawer/);
+    assert.equal(await page.locator('#engine-baidu').isChecked(), false);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async items => {
+        window.testData = { ...window.testData, ...items };
+        return items;
+      };
+    });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => Array.isArray(window.testData.searchEngines) && window.testData.searchEngines.includes('baidu') && /这句属于「Bookmarks bar \/ Shelf」/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const retried = await page.locator('#semantic-status').innerText();
+    assert.match(retried, /搜索引擎只管搜索页提醒/);
+    assert.doesNotMatch(retried, /Drawer|不是现在下拉框里的范围/);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

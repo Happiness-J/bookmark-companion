@@ -215,19 +215,25 @@ function storageFailureFromDataset(value) {
   const error = code === 'quota' ? { name: 'QuotaExceededError' } : { message: 'write failed' };
   return kind === 'import' ? importReportSaveFailure(error) : storageFailureText(error, kind || undefined);
 }
-function storageFailureText(error, kind) {
+function storageFailureText(error, kind, scopeId, scope) {
   const full = storageQuotaError(error);
   const what = storageWriteKind(kind);
   const again = language === 'zh' ? '点「重试这次写入」。' : 'Use “Retry this write”.';
+  const place = scope ? settingsStartedLine(scopeId, scope) : '';
+  const owned = place ? (language === 'zh' ? place : ` ${place}`) : '';
   return language === 'zh'
-    ? (full ? `插件存储快满了，${what}这次没有写上。已经在的笔记、规则和设置还在，没有改成一份读不全的。书签没有改动。删掉一些笔记、检查结果或操作记录后${again}` : `${what}这次没有写上。已经在的笔记、规则和设置还在。书签没有改动。${again}`)
-    : (full ? `Extension storage is nearly full, so ${what} was not saved. Notes, rules and settings already here stay, and were not replaced with an unreadable copy. Bookmarks were not changed. Remove some notes, check results or activity, then ${again[0].toLowerCase()}${again.slice(1)}` : `${what[0].toUpperCase()}${what.slice(1)} was not saved. Notes, rules and settings already here stay. Bookmarks were not changed. ${again}`);
+    ? (full ? `插件存储快满了，${what}这次没有写上。已经在的笔记、规则和设置还在，没有改成一份读不全的。${owned}书签没有改动。删掉一些笔记、检查结果或操作记录后${again}` : `${what}这次没有写上。已经在的笔记、规则和设置还在。${owned}书签没有改动。${again}`)
+    : (full ? `Extension storage is nearly full, so ${what} was not saved. Notes, rules and settings already here stay, and were not replaced with an unreadable copy.${owned} Bookmarks were not changed. Remove some notes, check results or activity, then ${again[0].toLowerCase()}${again.slice(1)}` : `${what[0].toUpperCase()}${what.slice(1)} was not saved. Notes, rules and settings already here stay.${owned} Bookmarks were not changed. ${again}`);
 }
 
 let pendingStorageRetry = null;
-function markStorageFailure(error, kind, retry) {
+function markStorageFailure(error, kind, retry, scopeId, scope) {
   const code = `${storageQuotaError(error) ? 'quota' : 'write'}:${kind || ''}`;
-  const node = toast(storageFailureText(error, kind), { storageFailure: code, action: retry ? { labelKey: 'storageRetry', run: () => retryStorageWrite(retry) } : null });
+  let opened = null;
+  try { opened = JSON.parse($('#semantic-status')?.dataset.detail || 'null'); } catch { opened = null; }
+  const startedScopeId = scopeId || opened?.scopeId || $('#scope-select')?.value || 'all';
+  const startedScope = scope || opened?.scope || libraryScopePath() || libraryScopeName();
+  const node = toast(storageFailureText(error, kind, startedScopeId, startedScope), { storageFailure: code, args: { scopeId: startedScopeId, scope: startedScope }, action: retry ? { labelKey: 'storageRetry', run: () => retryStorageWrite(retry) } : null });
   if (!node) return node;
   if (retry) node.dataset.storageRetry = retry;
   else delete node.dataset.storageRetry;
@@ -512,7 +518,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -737,6 +743,11 @@ function syncBookmarkDenial() {
   }
   if (toastNode.dataset.toastKey === 'folderMoveDone') {
     toastNode.textContent = [t('moved'), folderMoveStartedLine(args?.scopeId, args?.scope)].filter(Boolean).join(' ');
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'restoredDefaults') {
+    toastNode.textContent = [t('restoredDefaults'), settingsStartedLine(args?.scopeId, args?.scope)].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -1053,7 +1064,11 @@ function rewriteStorageFailureToast() {
   if (!toastNode || toastNode.hidden || !toastNode.dataset.storageFailure) return;
   const failure = toastNode.dataset.storageFailure;
   const retry = toastNode.dataset.storageRetry || '';
-  toastNode.textContent = storageFailureFromDataset(failure);
+  let saved = null;
+  try { saved = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { saved = null; }
+  const [, kind] = String(failure).split(':');
+  const error = failure.startsWith('quota:') ? { name: 'QuotaExceededError' } : { message: 'write failed' };
+  toastNode.textContent = kind === 'import' ? importReportSaveFailure(error) : storageFailureText(error, kind || undefined, saved?.scopeId, saved?.scope);
   toastNode.dataset.storageFailure = failure;
   if (!retry) return;
   toastNode.dataset.storageRetry = retry;
@@ -1640,6 +1655,11 @@ function translateConfirmDialog(dialog) {
     if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
       rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
     }
+    if (node.dataset.confirmBody === 'confirmRestoreBody' && rest) {
+      let saved = null;
+      try { saved = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { saved = null; }
+      rest = settingsStartedLine(saved?.scopeId, rest);
+    }
     node.textContent = [lead, rest].filter(Boolean).join('\n\n');
     if (node.dataset.confirmBody === 'searchTagBody') {
       let saved = null;
@@ -1847,7 +1867,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     try {
       const own = JSON.parse($('#semantic-status').dataset.detail);
       if (own?.kind === 'cleared') rewriteClearStatus();
-      else if (['search', 'search-failure', 'index', 'index-deleted', 'engine-note'].includes(own?.kind)) {
+      else if (['search', 'search-failure', 'index', 'index-deleted', 'engine-note', 'page-note', 'sort-note'].includes(own?.kind)) {
         const rewritten = semanticStatusFromDetail(own);
         if (rewritten) $('#semantic-status').textContent = rewritten;
       } else rememberSemanticStatus({ external: true }).catch(()=>{});
@@ -7487,10 +7507,37 @@ function showSemanticStatus(text, detail) {
   else delete node.dataset.detail;
   node.textContent = text;
 }
-function engineIndexNote() {
+function settingsStartedLine(scopeId, scope) {
+  const looking = $('#scope-select')?.value || 'all';
+  const name = scope || libraryScopePath();
+  const zh = language === 'zh';
+  if (scopeId && scopeId !== looking) {
+    return zh
+      ? `这句属于开始时的「${name}」，不是现在下拉框里的范围。`
+      : `This line belongs to “${name}”, the folder when it started, not whatever the folder menu shows now.`;
+  }
+  return zh ? `这句属于「${name}」。` : `This line belongs to “${name}”.`;
+}
+function engineIndexNote(scopeId, scope) {
+  const place = settingsStartedLine(scopeId, scope);
   return language === 'zh'
-    ? '搜索引擎只管搜索页提醒。它不是按意思找，也不会使用或删除已经建立的索引。书签没有改动。'
-    : 'Search engines only change search-page reminders. They are not search by meaning, and they do not use or delete an index already built. Bookmarks were not changed.';
+    ? `搜索引擎只管搜索页提醒。它不是按意思找，也不会使用或删除已经建立的索引。${place}书签没有改动。`
+    : `Search engines only change search-page reminders. They are not search by meaning, and they do not use or delete an index already built. ${place} Bookmarks were not changed.`;
+}
+function pageContentNote(scopeId, scope, checked) {
+  const place = settingsStartedLine(scopeId, scope);
+  return language === 'zh'
+    ? `抓取网页正文${checked ? '开着' : '关着'}。它只决定以后分析时要不要向网站要正文，现在不会去抓。${place}书签没有改动。`
+    : `Fetch page content is ${checked ? 'on' : 'off'}. It only decides whether a later analysis asks a site for the page. Nothing is fetched now. ${place} Bookmarks were not changed.`;
+}
+function sortNote(scopeId, scope, sort) {
+  const place = settingsStartedLine(scopeId, scope);
+  const name = language === 'zh'
+    ? (sort === 'title' ? '按标题' : sort === 'folder' ? '按目录' : '最近添加')
+    : (sort === 'title' ? 'By title' : sort === 'folder' ? 'By folder' : 'Recently added');
+  return language === 'zh'
+    ? `排序是${name}。列表按这个顺序重排，书签没有改动。${place}`
+    : `Sort is ${name}. The list uses that order. Bookmarks were not changed. ${place}`;
 }
 function deletedIndexLine() {
   return language === 'zh'
@@ -7527,7 +7574,9 @@ function semanticOwnedLine(detail) {
 }
 function semanticStatusFromDetail(detail) {
   if (!detail || typeof detail !== 'object') return '';
-  if (detail.kind === 'engine-note') return engineIndexNote();
+  if (detail.kind === 'engine-note') return engineIndexNote(detail.scopeId, detail.scope);
+  if (detail.kind === 'page-note') return pageContentNote(detail.scopeId, detail.scope, detail.checked === true);
+  if (detail.kind === 'sort-note') return sortNote(detail.scopeId, detail.scope, detail.sort);
   if (detail.kind === 'index-deleted') return deletedIndexLine();
   if (detail.kind === 'cleared') return clearedIndexLine(detail.accessStill === true);
   if (detail.kind === 'search-failure') {
@@ -9943,6 +9992,23 @@ $('#analysis-page-content')?.addEventListener('change', () => {
   rewriteClearKeptStatus();
   rewriteExportDuplicateStatus();
   const checked = $('#analysis-page-content').checked;
+  const status = $('#semantic-status');
+  if (status && !semanticActive && status.dataset.peer !== '1') {
+    let startedScopeId = $('#scope-select')?.value || 'all';
+    let startedScope = libraryScopePath() || libraryScopeName();
+    try {
+      const opened = JSON.parse(status.dataset.detail || 'null');
+      if (opened?.scopeId && opened?.scope) {
+        startedScopeId = opened.scopeId;
+        startedScope = opened.scope;
+      }
+    } catch { /* the folder showing now is the one this change started in */ }
+    status.dataset.pageNote = '1';
+    status.dataset.live = '1';
+    status.dataset.hold = '1';
+    status.dataset.detail = JSON.stringify({ kind: 'page-note', scopeId: startedScopeId, scope: startedScope, checked });
+    status.textContent = pageContentNote(startedScopeId, startedScope, checked);
+  }
   chrome.storage.local.set({ analysisPageContent: checked }).catch(error => {
     $('#analysis-page-content').checked = !checked;
     pendingStorageRetry = { kind: 'page', value: checked };
@@ -9972,6 +10038,22 @@ $('#library-sort').addEventListener('change', () => {
   const next = librarySortValue();
   const previous = appliedLibrarySort;
   appliedLibrarySort = next;
+  const status = $('#semantic-status');
+  if (status && !semanticActive && status.dataset.peer !== '1') {
+    let startedScopeId = $('#scope-select')?.value || 'all';
+    let startedScope = libraryScopePath() || libraryScopeName();
+    try {
+      const opened = JSON.parse(status.dataset.detail || 'null');
+      if (opened?.scopeId && opened?.scope) {
+        startedScopeId = opened.scopeId;
+        startedScope = opened.scope;
+      }
+    } catch { /* the folder showing now is the one this change started in */ }
+    status.dataset.live = '1';
+    status.dataset.hold = '1';
+    status.dataset.detail = JSON.stringify({ kind: 'sort-note', scopeId: startedScopeId, scope: startedScope, sort: next });
+    status.textContent = sortNote(startedScopeId, startedScope, next);
+  }
   chrome.storage.local.set({ librarySort: next }).catch(error => {
     appliedLibrarySort = previous;
     $('#library-sort').value = previous;
@@ -10009,8 +10091,17 @@ for (const id of ['google','bing','ddg','baidu']) {
       status.dataset.engineNote = '1';
       status.dataset.live = '1';
       status.dataset.hold = '1';
-      status.dataset.detail = JSON.stringify({ kind: 'engine-note' });
-      status.textContent = engineIndexNote();
+      let startedScopeId = $('#scope-select')?.value || 'all';
+      let startedScope = libraryScopePath() || libraryScopeName();
+      try {
+        const opened = JSON.parse(status.dataset.detail || 'null');
+        if (opened?.scopeId && opened?.scope) {
+          startedScopeId = opened.scopeId;
+          startedScope = opened.scope;
+        }
+      } catch { /* the folder showing now is the one this change started in */ }
+      status.dataset.detail = JSON.stringify({ kind: 'engine-note', scopeId: startedScopeId, scope: startedScope });
+      status.textContent = engineIndexNote(startedScopeId, startedScope);
     }
   });
 }
@@ -10028,14 +10119,24 @@ function applyViewDefaults() {
   render();
 }
 $('#restore-defaults').addEventListener('click', async () => {
-  if (!(await confirmAction({ title: t('confirmRestore'), titleKey: 'confirmRestore', body: t('confirmRestoreBody'), bodyKey: 'confirmRestoreBody' }))) return;
+  let startedScopeId = $('#scope-select')?.value || 'all';
+  let startedScope = libraryScopePath() || libraryScopeName();
+  try {
+    const opened = JSON.parse($('#semantic-status')?.dataset.detail || 'null');
+    if (opened?.scopeId && opened?.scope) {
+      startedScopeId = opened.scopeId;
+      startedScope = opened.scope;
+    }
+  } catch { /* the folder showing now is the one this restore started in */ }
+  const place = settingsStartedLine(startedScopeId, startedScope);
+  if (!(await confirmAction({ title: t('confirmRestore'), titleKey: 'confirmRestore', body: `${t('confirmRestoreBody')}\n${place}`, bodyKey: 'confirmRestoreBody', bodyArgs: { scopeId: startedScopeId }, bodyRest: startedScope }))) return;
   try {
     await chrome.storage.local.set(DEFAULT_VIEW);
     applyViewDefaults();
   } catch (error) {
     toast(storageFailureText(error));
   }
-  toast(t('restoredDefaults'));
+  toast(`${t('restoredDefaults')} ${settingsStartedLine(startedScopeId, startedScope)}`, { key: 'restoredDefaults', args: { scopeId: startedScopeId, scope: startedScope } });
 });
 $('#inbox-template-select').addEventListener('change',()=>{
   const drafts = editorDrafts().filter(draft => (draft.value || '').trim());
@@ -10180,6 +10281,11 @@ function switchLanguage() {
   if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   else if (lastAnalysisJob) renderAnalysisProgress(lastAnalysisJob);
   else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
+  let heldSettingsLine = '';
+  try {
+    const heldDetail = JSON.parse($('#semantic-status')?.dataset.detail || 'null');
+    if (heldDetail?.kind === 'engine-note' || heldDetail?.kind === 'page-note' || heldDetail?.kind === 'sort-note') heldSettingsLine = JSON.stringify(heldDetail);
+  } catch { heldSettingsLine = ''; }
   if ($('#action-confirm') || $('#health-confirm')) {
     document.querySelectorAll('.confirm-dialog').forEach(dialog => {
       if (rewriteHealthConfirm(dialog) || rewriteHealthDeleteConfirm(dialog)) return;
@@ -10224,6 +10330,18 @@ function switchLanguage() {
     journeyToast.textContent = [suggestionJourneyCopy(), tags, ...decision].filter(Boolean).join(' ');
   }
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
+    if (heldSettingsLine) {
+      const status = $('#semantic-status');
+      if (status && !status.dataset.detail) {
+        status.dataset.detail = heldSettingsLine;
+        status.dataset.live = '1';
+        status.dataset.hold = '1';
+      }
+      try {
+        const rewritten = semanticStatusFromDetail(JSON.parse(status?.dataset.detail || 'null'));
+        if (rewritten && status) status.textContent = rewritten;
+      } catch { /* keep the line already shown */ }
+    }
     if (language !== next) return;
     const statusNode = $('#protection-status');
     const chosenId = $('#protected-folder')?.value || '';
