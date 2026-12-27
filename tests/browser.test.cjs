@@ -27614,7 +27614,10 @@ test('protection rules skip a locked folder, then let it move once the rule is g
     assert.match(moveText, /Oak page/);
     assert.match(moveText, /Elm page/);
     await page.clickConfirm(true);
-    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'oak'));
+    await page.waitForFunction(() => {
+      const drawer = window.testTree[0].children[0].children.find(item => item.id === 'drawer');
+      return drawer.children.some(item => item.id === 'oak') && drawer.children.some(item => item.id === 'elm');
+    });
     assert.match(await drawerIds(), /oak/);
     assert.match(await drawerIds(), /elm/);
     await page.locator('#scope-select').selectOption('all');
@@ -27625,11 +27628,11 @@ test('protection rules skip a locked folder, then let it move once the rule is g
     await open.getByRole('button', { name: '删掉其余 1 条' }).click();
     await page.locator('#action-confirm').waitFor();
     await page.clickConfirm(true);
-    await page.waitForFunction(() => !window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'oak-copy'));
+    await page.waitForFunction(() => (window.testData.history || []).some(item => item.action === 'remove' && item.bookmarkId === 'oak' && item.state === 'applied'));
     assert.equal((await drawerIds()).includes('oak-copy'), false);
     const removedOak = await page.evaluate(() => (window.testData.history || []).find(item => item.action === 'remove' && item.bookmarkId === 'oak'));
     assert.equal(removedOak?.title, 'Oak page');
-    if (removedOak?.removedMeta) assert.equal(removedOak.removedMeta.summary, 'keep this oak summary');
+    assert.equal(removedOak?.removedMeta?.summary, 'keep this oak summary');
     assert.equal(await page.evaluate(() => window.testData.metadata.oak), undefined);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
