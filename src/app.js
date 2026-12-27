@@ -544,7 +544,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -560,6 +560,13 @@ function syncBookmarkDenial() {
   try { args = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { args = undefined; }
   if ((toastNode.dataset.toastKey === 'suggestionUndoOne' || toastNode.dataset.toastKey === 'suggestionUndoBack') && args?.id) {
     toastNode.textContent = suggestionUndoOneCopy(args.id);
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'activityUndoMove') {
+    const bookmarkId = args?.id || '';
+    const importLine = bookmarkId ? importActionLine('undo-move', bookmarkId) : '';
+    toastNode.textContent = [t('undone'), importLine].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -1518,6 +1525,13 @@ async function updateScope({reset = true} = {}) {
     try { saved = JSON.parse(grantToast.dataset.toastArgs || 'null'); } catch { saved = null; }
     if (saved) grantToast.textContent = summarySavedCopy(saved);
   }
+  if (grantToast && !grantToast.hidden && grantToast.dataset.toastKey === 'activityUndoMove') {
+    let saved = null;
+    try { saved = JSON.parse(grantToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    const bookmarkId = saved?.id || '';
+    const importLine = bookmarkId ? importActionLine('undo-move', bookmarkId) : '';
+    grantToast.textContent = [t('undone'), importLine].filter(Boolean).join(' ');
+  }
   render();
   paintRunAiLabel();
 }
@@ -1830,7 +1844,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     const previousLanguage = language;
     const storedViewLanguage = storedLanguage(kept.language, language);
     if (languageChoice) language = languageChoice;
-    else if ((document.documentElement.dataset.languageSave === '1' || $('#action-confirm') || $('#health-confirm')) && (previousLanguage === 'en' || previousLanguage === 'zh')) language = previousLanguage;
+    else if ((document.documentElement.dataset.languageSave === '1' || languageChoice || $('#action-confirm') || $('#health-confirm')) && (previousLanguage === 'en' || previousLanguage === 'zh')) language = previousLanguage;
     else language = storedViewLanguage;
     const sortControl = $('#library-sort');
     if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(kept.librarySort);
@@ -1938,7 +1952,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   const previousLanguage = language;
   const storedViewLanguage = storedLanguage(data.language, language);
   if (languageChoice) language = languageChoice;
-  else if ((document.documentElement.dataset.languageSave === '1' || $('#action-confirm') || $('#health-confirm')) && (previousLanguage === 'en' || previousLanguage === 'zh')) language = previousLanguage;
+  else if ((document.documentElement.dataset.languageSave === '1' || languageChoice || $('#action-confirm') || $('#health-confirm')) && (previousLanguage === 'en' || previousLanguage === 'zh')) language = previousLanguage;
   else language = storedViewLanguage;
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(data.librarySort);
@@ -7483,7 +7497,7 @@ async function undoMove(entry, button) {
     } else if (!backToSearch && suggestionJourney) suggestionJourney = { ...suggestionJourney, kind: 'undone', acted: 1 };
     suggestionUndoHeld = { id: entry.bookmarkId, scopeId: undoScopeId, scope: undoScopeName };
     const undoText = [singleSuggestion ? suggestionUndoOneCopy(entry.bookmarkId) : (restoredLine ? `${t('undone')} ${restoredLine}` : t('undone')), recount, importLine].filter(Boolean).join(' ');
-    toast(undoText, singleSuggestion ? { key: 'suggestionUndoBack', args: { id: entry.bookmarkId } } : backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : undefined);
+    toast(undoText, singleSuggestion ? { key: 'suggestionUndoBack', args: { id: entry.bookmarkId } } : backToSearch ? { key: 'searchMoveRecount', args: { moved: 1, stayed: 0, undone: true, query: searchQuery, importLine } } : { key: 'activityUndoMove', args: { id: entry.bookmarkId, importLine } });
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? protectedDeleteBlockCopy() : undoMismatchCopy('move'), error?.message === 'protected' && !moveAttempted ? { key: 'protectedDeleteBlock' } : { key: moveAttempted ? '' : 'undoMismatch', args: { kind: 'move' } }); await refresh(); }
@@ -10794,7 +10808,15 @@ function switchLanguage() {
     renderInbox();
   }
   if (view === 'duplicates') renderDuplicates();
+  if (view === 'activity') renderHistory();
   const journeyToast = $('#toast');
+  if (journeyToast && !journeyToast.hidden && journeyToast.dataset.toastKey === 'activityUndoMove') {
+    let saved = null;
+    try { saved = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    const bookmarkId = saved?.id || '';
+    const importLine = bookmarkId ? importActionLine('undo-move', bookmarkId) : '';
+    journeyToast.textContent = [t('undone'), importLine].filter(Boolean).join(' ');
+  }
   if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'suggestionUndoOne' || journeyToast.dataset.toastKey === 'suggestionUndoBack')) {
     let undoArgs = null;
     try { undoArgs = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { undoArgs = null; }
@@ -11506,7 +11528,7 @@ async function followStoredView() {
   const previous = language;
   const storedViewLanguage = storedLanguage(kept.language, language);
   if (languageChoice) language = languageChoice;
-  else if (document.documentElement.dataset.languageSave === '1' && (previous === 'en' || previous === 'zh')) language = previous;
+  else if ((document.documentElement.dataset.languageSave === '1' || languageChoice) && (previous === 'en' || previous === 'zh')) language = previous;
   else language = storedViewLanguage;
   const sortControl = $('#library-sort');
   if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(kept.librarySort);

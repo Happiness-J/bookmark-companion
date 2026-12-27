@@ -29570,6 +29570,109 @@ test('undo after a folder rename puts the bookmark back in the renamed folder', 
   }
 });
 
+test('activity undo journey keeps the moved bookmark and rewrites that undo after another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#search-input').fill('Oak page');
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Oak page' });
+    await row.waitFor();
+    assert.equal(await row.count(), 1);
+    await chooseMove(row.locator('select.move-select'), 'drawer');
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Bookmark moved/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    await activity.getByText('Moved “Oak page”').waitFor();
+    await page.locator('#search-input').evaluate(node => {
+      node.value = '';
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelector('#search-input')?.value === '');
+    const before = await activity.innerText();
+    assert.match(before, /From Bookmarks bar \/ Shelf to Bookmarks bar \/ Drawer/);
+    assert.match(before, /You can undo this/);
+    assert.doesNotMatch(before, /Already undone|Reed page/);
+    await activity.getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => /Undone/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#toast')?.dataset.toastKey === 'activityUndoMove');
+    const undone = await page.locator('#toast').innerText();
+    assert.match(undone, /^Undone/);
+    assert.doesNotMatch(undone, /cannot be undone|Nothing was moved|search text stays|Reed page/i);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /已撤销/.test(document.querySelector('#toast')?.textContent || '') && /已经撤销/.test(document.querySelector('#activity-list')?.textContent || ''));
+    const shifted = await page.locator('#toast').innerText();
+    assert.match(shifted, /已撤销/);
+    assert.doesNotMatch(shifted, /Undone|cannot be undone|Nothing was moved|搜索词还在/);
+    const listed = await activity.innerText();
+    assert.match(listed, /Oak page/);
+    assert.match(listed, /已经撤销，不能再撤一次/);
+    assert.match(listed, /当前范围现在 1 条/);
+    assert.doesNotMatch(listed, /You can undo this|Already undone|Reed page|This folder now has/);
+    const placed = await page.evaluate(async () => {
+      const walk = node => {
+        if (node.url) return [{ id: node.id, parentId: node.parentId, title: node.title, url: node.url }];
+        return (node.children || []).flatMap(walk);
+      };
+      const tree = await window.chrome.bookmarks.getTree();
+      const rows = walk(tree[0]);
+      const history = (window.testData.history || []).filter(item => item && item.bookmarkId === 'oak');
+      return {
+        oak: rows.find(item => item.id === 'oak') || null,
+        count: rows.length,
+        undone: history.map(item => Boolean(item.undone)),
+      };
+    });
+    assert.equal(placed.count, 2);
+    assert.equal(placed.oak?.parentId, 'shelf');
+    assert.equal(placed.oak?.title, 'Oak page');
+    assert.equal(placed.oak?.url, 'https://pair.example/oak');
+    assert.deepEqual(placed.undone, [true]);
+    assert.equal(requests.some(url => /pair\.example|other\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('a refused bookmark grant keeps the view chosen while access was off', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
