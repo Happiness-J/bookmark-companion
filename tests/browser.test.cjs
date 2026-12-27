@@ -28266,12 +28266,181 @@ test('search and view settings keep the folder and language that started them', 
         return items;
       };
     });
-    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#scope-select').selectOption('drawer');
     await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
-    await page.waitForFunction(() => Array.isArray(window.testData.searchEngines) && window.testData.searchEngines.includes('baidu') && /这句属于「Bookmarks bar \/ Shelf」/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    await page.waitForFunction(() => Array.isArray(window.testData.searchEngines) && window.testData.searchEngines.includes('baidu') && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#semantic-status')?.textContent || ''));
     const retried = await page.locator('#semantic-status').innerText();
     assert.match(retried, /搜索引擎只管搜索页提醒/);
-    assert.doesNotMatch(retried, /Drawer|不是现在下拉框里的范围/);
+    assert.match(retried, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(retried, /Drawer/);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('ai service profiles keep the folder and language that saved them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('summary[data-i18n="aiPresets"]').click();
+    await page.locator('#profile-name').waitFor({ state: 'visible' });
+    const keyType = await page.locator('#ai-key').evaluate(node => node.type);
+    assert.equal(keyType, 'password');
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('guide-model');
+    await page.locator('#ai-key').fill('fake-key-shelf');
+    await page.locator('#profile-name').fill('Shelf setup');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => /1 profile saved/.test(document.querySelector('#ai-status')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const saved = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(saved, /Saved this profile’s address and model/);
+    assert.match(saved, /The key is not saved/);
+    assert.doesNotMatch(saved, /Drawer|开始时|这句属于|fake-key/);
+    const stored = await page.evaluate(() => window.testData.profiles.map(item => ({ name: item.name, baseUrl: item.baseUrl, model: item.model, keys: Object.keys(item).sort() })));
+    assert.equal(stored.some(item => item.keys.includes('apiKey') || item.keys.includes('key')), false);
+    assert.deepEqual(stored.map(item => item.name), ['Shelf setup']);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const savedZh = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(savedZh, /已保存这个配置的地址和模型/);
+    assert.match(savedZh, /密钥没有保存/);
+    assert.match(savedZh, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(savedZh, /Drawer|Saved this profile/);
+    await page.locator('#profile-name').fill('Shelf renamed');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => /已改这个配置的名称、地址和模型/.test(document.querySelector('#ai-status')?.textContent || '') && /这句属于「Bookmarks bar \/ Drawer」/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const renamed = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(renamed, /现在有 1 个配置/);
+    assert.doesNotMatch(renamed, /Shelf|不是现在下拉框里的范围|fake-key/);
+    await page.locator('#profile-select').selectOption('');
+    await page.locator('#profile-name').fill('Drawer setup');
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1/other');
+    await page.locator('#ai-model').fill('other-model');
+    await page.locator('#ai-key').fill('fake-key-drawer');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (window.testData.profiles || []).length === 2 && /现在有 2 个配置/.test(document.querySelector('#ai-status')?.textContent || ''));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles).includes('fake-key')), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#profile-select').selectOption({ label: 'Shelf renamed' });
+    await page.waitForFunction(() => /This profile’s address and model are filled in/.test(document.querySelector('#ai-status')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const switched = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(switched, /the key is cleared/);
+    assert.doesNotMatch(switched, /Drawer|这句属于|fake-key/);
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'https://pair.example/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'guide-model');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#ai-status')?.textContent || '') && /已换上这个配置/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const switchedZh = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(switchedZh, /密钥已清空/);
+    assert.doesNotMatch(switchedZh, /Drawer|This profile/);
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const download = await downloadPromise;
+    const exported = JSON.parse(await (async () => {
+      const stream = await download.createReadStream();
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+      return Buffer.concat(chunks).toString('utf8');
+    })());
+    assert.equal(JSON.stringify(exported).includes('fake-key'), false);
+    assert.equal(exported.profiles.some(item => item.apiKey || item.key), false);
+    assert.equal(exported.profiles.length, 2);
+    assert.equal(exported.profilesOmittedForKey, 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && [...document.querySelectorAll('#profile-select option')].some(option => option.textContent === 'Drawer setup'));
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#profile-select').selectOption({ label: 'Drawer setup' });
+    await page.waitForFunction(() => /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#ai-status')?.textContent || ''));
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => /deleted from this device/.test(document.querySelector('#ai-status')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const deleted = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(deleted, /The key was never stored/);
+    assert.doesNotMatch(deleted, /Drawer|这句属于|fake-key/);
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).length), 1);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#ai-status')?.textContent || '') && /这个配置已从本机删掉/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const deletedZh = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(deletedZh, /密钥本来就没保存/);
+    assert.doesNotMatch(deletedZh, /Drawer|deleted from/);
+    await page.waitForFunction(() => [...document.querySelectorAll('#profile-select option')].some(option => option.textContent === 'Shelf renamed'));
+    await page.locator('#profile-select').selectOption({ label: 'Shelf renamed' });
+    await page.waitForFunction(() => /已换上这个配置/.test(document.querySelector('#ai-status')?.textContent || '') && /这句属于「Bookmarks bar \/ Drawer」/.test(document.querySelector('#ai-status')?.textContent || ''));
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'profiles')) throw new Error('write failed');
+        window.testData = { ...window.testData, ...items };
+        return items;
+      };
+    });
+    await page.locator('#delete-profile').click();
+    await page.waitForFunction(() => /这条配置这次没有写上/.test(document.querySelector('#toast')?.textContent || '') && /这句属于「Bookmarks bar \/ Drawer」/.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /重试这次写入/);
+    assert.doesNotMatch(failed, /Shelf|fake-key/);
+    assert.equal(await page.evaluate(() => (window.testData.profiles || []).some(item => item.name === 'Shelf renamed')), true);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async items => {
+        window.testData = { ...window.testData, ...items };
+        return items;
+      };
+    });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => (window.testData.profiles || []).length === 0 && /这句属于开始时的「Bookmarks bar \/ Drawer」/.test(document.querySelector('#ai-status')?.textContent || '') && /这个配置已从本机删掉/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const retried = await page.locator('#ai-status').evaluate(node => node.textContent);
+    assert.match(retried, /密钥本来就没保存/);
+    assert.match(retried, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(retried, /Shelf|fake-key/);
+    const titles = await page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(titles, ['Oak page', 'Reed page']);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();

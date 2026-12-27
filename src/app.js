@@ -231,8 +231,9 @@ function markStorageFailure(error, kind, retry, scopeId, scope) {
   const code = `${storageQuotaError(error) ? 'quota' : 'write'}:${kind || ''}`;
   let opened = null;
   try { opened = JSON.parse($('#semantic-status')?.dataset.detail || 'null'); } catch { opened = null; }
-  const startedScopeId = scopeId || opened?.scopeId || $('#scope-select')?.value || 'all';
-  const startedScope = scope || opened?.scope || libraryScopePath() || libraryScopeName();
+  const explicit = scopeId != null || scope != null;
+  const startedScopeId = explicit ? (scopeId || 'all') : (opened?.scopeId || $('#scope-select')?.value || 'all');
+  const startedScope = explicit ? (scope || '') : (opened?.scope || libraryScopePath() || libraryScopeName());
   const node = toast(storageFailureText(error, kind, startedScopeId, startedScope), { storageFailure: code, args: { scopeId: startedScopeId, scope: startedScope }, action: retry ? { labelKey: 'storageRetry', run: () => retryStorageWrite(retry) } : null });
   if (!node) return node;
   if (retry) node.dataset.storageRetry = retry;
@@ -242,6 +243,14 @@ function markStorageFailure(error, kind, retry, scopeId, scope) {
 function retryStorageWrite(kind) {
   const pending = pendingStorageRetry?.kind === kind ? pendingStorageRetry : null;
   pendingStorageRetry = null;
+  if ((kind === 'profile' || kind === 'profile-delete') && (pending?.scopeId || pending?.scope)) {
+    const status = $('#ai-status');
+    if (status) status.dataset.profileRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope || '' });
+  }
+  if ((kind === 'engines' || kind === 'page' || kind === 'view') && pending?.scope) {
+    const status = $('#semantic-status');
+    if (status) status.dataset.settingsRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope });
+  }
   if (kind === 'sort') {
     if (pending) $('#library-sort').value = pending.value;
     return $('#library-sort')?.dispatchEvent(new Event('change'));
@@ -262,6 +271,8 @@ function retryStorageWrite(kind) {
     return box?.dispatchEvent(new Event('change'));
   }
   if (kind === 'language') return $('#language-toggle')?.click();
+  if (kind === 'profile') return $('#save-profile')?.click();
+  if (kind === 'profile-delete') return $('#delete-profile')?.click();
 }
 function storedSearchEnabled(value) {
   return value === true;
@@ -463,17 +474,9 @@ function currentProviderStatus() {
     }
     return singleAnalysisFailure({ code: status.dataset.failCode }, held);
   }
-  if (kind === 'profile') {
-    return language === 'zh'
-      ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
-      : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.';
-  }
+  if (kind === 'profile') return profileSwitchedCopy();
   if (kind === 'profile-saved') return profileSavedCopy(status?.dataset.profileRenamed === '1');
-  if (kind === 'profile-deleted') {
-    return language === 'zh'
-      ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
-      : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.';
-  }
+  if (kind === 'profile-deleted') return profileDeletedCopy();
   if (kind.startsWith('test:')) return currentTestFailure(kind.slice(5));
   return '';
 }
@@ -518,7 +521,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -895,6 +898,7 @@ async function translate() {
   document.querySelectorAll('[data-i18n]').forEach(node => {
     if (!node.dataset.i18n) return;
     if (node.closest('.confirm-dialog')) return;
+    if (node.id === 'ai-status' && node.dataset.providerStatus) return;
     if (node === progress && !node.dataset.i18nAttr) return;
     const text = t(node.dataset.i18n);
     if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
@@ -1881,12 +1885,8 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   else if (profileKind === 'profile-deleted' || profileKind === 'profile') {
     const selectedNow = savedProfileId();
     const gone = profileKind === 'profile-deleted' ? !selectedNow || selectedNow === ($('#ai-status')?.dataset.deletedProfile || '') : !selectedNow;
-    if (gone) providerStatus('profile-deleted', language === 'zh'
-      ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
-      : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
-    else providerStatus('profile', language === 'zh'
-    ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
-      : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
+    if (gone) providerStatus('profile-deleted', profileDeletedCopy());
+    else providerStatus('profile', profileSwitchedCopy());
   }
   if (pendingPeerIndex && !peerBusy) {
     pendingPeerIndex = false;
@@ -9742,18 +9742,48 @@ function profileSavedCount() {
   if (Number.isInteger(saved) && saved >= 0) return saved;
   return Array.isArray(profiles) ? profiles.length : 0;
 }
+function profilePlace(status) {
+  let held = null;
+  try { held = JSON.parse(status?.dataset.profileScope || 'null'); } catch { held = null; }
+  if (!held || typeof held.scope !== 'string') return '';
+  return settingsStartedLine(held.scopeId, held.scope);
+}
 function profileSavedCopy(renamed) {
   const count = profileSavedCount();
   const countLine = language === 'zh'
     ? `现在有 ${count} 个配置。`
     : `${englishCount(count, 'profile')} saved.`;
+  const place = profilePlace($('#ai-status'));
+  const owned = place ? (language === 'zh' ? place : ` ${place}`) : '';
   return language === 'zh'
     ? (renamed
-      ? `已改这个配置的名称、地址和模型。密钥没有保存。${countLine}这次没有发送请求，书签没有改动。`
-      : `已保存这个配置的地址和模型。密钥没有保存。${countLine}这次没有发送请求，书签没有改动。`)
+      ? `已改这个配置的名称、地址和模型。密钥没有保存。${countLine}${owned}这次没有发送请求，书签没有改动。`
+      : `已保存这个配置的地址和模型。密钥没有保存。${countLine}${owned}这次没有发送请求，书签没有改动。`)
     : (renamed
-      ? `Renamed this profile and saved its address and model. The key is not saved. ${countLine} No request was sent and bookmarks were not changed.`
-      : `Saved this profile’s address and model. The key is not saved. ${countLine} No request was sent and bookmarks were not changed.`);
+      ? `Renamed this profile and saved its address and model. The key is not saved. ${countLine}${owned} No request was sent and bookmarks were not changed.`
+      : `Saved this profile’s address and model. The key is not saved. ${countLine}${owned} No request was sent and bookmarks were not changed.`);
+}
+function profileSwitchedCopy() {
+  const place = profilePlace($('#ai-status'));
+  const owned = place ? (language === 'zh' ? place : ` ${place}`) : '';
+  return language === 'zh'
+    ? `已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。${owned}这次没有发送请求。`
+    : `This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model.${owned} No request was sent.`;
+}
+function profileDeletedCopy() {
+  const place = profilePlace($('#ai-status'));
+  const owned = place ? (language === 'zh' ? place : ` ${place}`) : '';
+  return language === 'zh'
+    ? `这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。${owned}这次没有发送请求。`
+    : `This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed.${owned} No request was sent.`;
+}
+function rememberProfileScope(status) {
+  if (!status) return;
+  let retried = null;
+  try { retried = JSON.parse(status.dataset.profileRetryScope || 'null'); } catch { retried = null; }
+  delete status.dataset.profileRetryScope;
+  const current = retried && typeof retried.scope === 'string' ? retried : analysisScopeNow();
+  status.dataset.profileScope = JSON.stringify(current);
 }
 function protectionDraftMessage(peer = false) {
   if (peer) {
@@ -9842,21 +9872,26 @@ $('#save-profile').addEventListener('click',async()=>{
   const renamed = Boolean(selectedId && list.some(item => item.id === selectedId && item.name !== name));
   const profile = {id:selectedId || named?.id || crypto.randomUUID(),name,baseUrl,model,embeddingModel:$('#embedding-model').value.trim()};
   const previous = profiles;
+  const started = analysisScopeNow();
   profiles = [profile,...list.filter(item=>item.id!==profile.id)].slice(0,30);
   try {
-    await chrome.storage.local.set({profiles});
-    renderProfiles();
-    $('#profile-select').value = profile.id;
     const status = $('#ai-status');
     if (status) {
       status.dataset.profileRenamed = renamed ? '1' : '0';
       status.dataset.profileSavedCount = String(Array.isArray(profiles) ? profiles.length : 0);
+      rememberProfileScope(status);
     }
     providerStatus('profile-saved', profileSavedCopy(renamed));
+    await chrome.storage.local.set({profiles});
+    renderProfiles();
+    $('#profile-select').value = profile.id;
   } catch (error) {
     profiles = previous;
     renderProfiles();
-    toast(storageFailureText(error, 'profile'));
+    if (selectedId && $('#profile-select')) $('#profile-select').value = selectedId;
+    pendingStorageRetry = { kind: 'profile', scopeId: started.scopeId, scope: started.scope };
+    const failed = markStorageFailure(error, 'profile', 'profile', started.scopeId, started.scope);
+    if (failed) failed.dataset.toastKey = 'profileWriteFailed';
   }
 });
 $('#profile-select').addEventListener('change',()=>{
@@ -9865,20 +9900,33 @@ $('#profile-select').addEventListener('change',()=>{
   const status = $('#ai-status');
   if (status?.dataset.deletedProfile && status.dataset.deletedProfile !== profile.id) delete status.dataset.deletedProfile;
   if (status?.dataset.providerStatus === 'profile-deleted' && status.dataset.deletedProfile !== profile.id) delete status.dataset.providerStatus;
-  providerStatus('profile', language === 'zh'
-    ? '已换上这个配置的地址和模型，密钥已清空。以前分析留下的目录建议还在对应书签上，不会自动重做。别的模型已经建立的索引还在，不会拿来搜现在这个模型。这次没有发送请求。'
-    : 'This profile’s address and model are filled in, and the key is cleared. Folder suggestions already saved on a bookmark stay there and are not redone. An index built for another model stays, and is not used for this model. No request was sent.');
+  rememberProfileScope(status);
+  providerStatus('profile', profileSwitchedCopy());
   if ($('#semantic-status')) delete $('#semantic-status').dataset.hold;
   rememberSemanticStatus({ modelChanged: true }).catch(()=>{});
 });
 $('#delete-profile').addEventListener('click',async()=>{
   const id = $('#profile-select').value; if (!id) return;
-  profiles = (Array.isArray(profiles) ? profiles : []).filter(item=>item.id!==id); await chrome.storage.local.set({profiles}); renderProfiles();
-  const status = $('#ai-status');
-  if (status) status.dataset.deletedProfile = id;
-  providerStatus('profile-deleted', language === 'zh'
-    ? '这个配置已从本机删掉。地址和模型还留在输入框里，密钥本来就没保存。书签和以前的目录建议没有改动。这次没有发送请求。'
-    : 'This profile is deleted from this device. The address and model stay in the fields. The key was never stored. Bookmarks and earlier folder suggestions were not changed. No request was sent.');
+  const previous = profiles;
+  const started = analysisScopeNow();
+  profiles = (Array.isArray(profiles) ? profiles : []).filter(item=>item.id!==id);
+  try {
+    const status = $('#ai-status');
+    if (status) {
+      status.dataset.deletedProfile = id;
+      rememberProfileScope(status);
+    }
+    providerStatus('profile-deleted', profileDeletedCopy());
+    await chrome.storage.local.set({profiles});
+    renderProfiles();
+  } catch (error) {
+    profiles = previous;
+    renderProfiles();
+    if ($('#profile-select')) $('#profile-select').value = id;
+    pendingStorageRetry = { kind: 'profile-delete', id, scopeId: started.scopeId, scope: started.scope };
+    const failed = markStorageFailure(error, 'profile', 'profile-delete', started.scopeId, started.scope);
+    if (failed) failed.dataset.toastKey = 'profileWriteFailed';
+  }
 });
 $('#local-preset-select').addEventListener('change', () => {
   activeLocalPresetId = $('#local-preset-select').value;
@@ -10003,6 +10051,13 @@ $('#analysis-page-content')?.addEventListener('change', () => {
         startedScope = opened.scope;
       }
     } catch { /* the folder showing now is the one this change started in */ }
+    let retryScope = null;
+    try { retryScope = JSON.parse(status.dataset.settingsRetryScope || 'null'); } catch { retryScope = null; }
+    delete status.dataset.settingsRetryScope;
+    if (retryScope?.scope) {
+      startedScopeId = retryScope.scopeId || startedScopeId;
+      startedScope = retryScope.scope;
+    }
     status.dataset.pageNote = '1';
     status.dataset.live = '1';
     status.dataset.hold = '1';
@@ -10011,8 +10066,8 @@ $('#analysis-page-content')?.addEventListener('change', () => {
   }
   chrome.storage.local.set({ analysisPageContent: checked }).catch(error => {
     $('#analysis-page-content').checked = !checked;
-    pendingStorageRetry = { kind: 'page', value: checked };
-    markStorageFailure(error, 'page', 'page');
+    pendingStorageRetry = { kind: 'page', value: checked, scopeId: startedScopeId, scope: startedScope };
+    markStorageFailure(error, 'page', 'page', startedScopeId, startedScope);
     rewriteClearKeptStatus();
     rewriteExportDuplicateStatus();
   });
@@ -10024,8 +10079,8 @@ $('#new-only').addEventListener('change', () => {
   const checked = $('#new-only').checked;
   chrome.storage.local.set({ newOnly: checked }).catch(error => {
     $('#new-only').checked = !checked;
-    pendingStorageRetry = { kind: 'view', value: checked };
-    markStorageFailure(error, 'view', 'view');
+    pendingStorageRetry = { kind: 'view', value: checked, scopeId: $('#scope-select')?.value || 'all', scope: libraryScopePath() || libraryScopeName() };
+    markStorageFailure(error, 'view', 'view', $('#scope-select')?.value || 'all', libraryScopePath() || libraryScopeName());
     rewriteExportDuplicateStatus();
     renderLibrary();
   });
@@ -10049,6 +10104,13 @@ $('#library-sort').addEventListener('change', () => {
         startedScope = opened.scope;
       }
     } catch { /* the folder showing now is the one this change started in */ }
+    let retryScope = null;
+    try { retryScope = JSON.parse(status.dataset.settingsRetryScope || 'null'); } catch { retryScope = null; }
+    delete status.dataset.settingsRetryScope;
+    if (retryScope?.scope) {
+      startedScopeId = retryScope.scopeId || startedScopeId;
+      startedScope = retryScope.scope;
+    }
     status.dataset.live = '1';
     status.dataset.hold = '1';
     status.dataset.detail = JSON.stringify({ kind: 'sort-note', scopeId: startedScopeId, scope: startedScope, sort: next });
@@ -10077,10 +10139,19 @@ for (const id of ['google','bing','ddg','baidu']) {
       return;
     }
     const searchEngines = selectedSearchEngineIds();
+    let startedScopeId = $('#scope-select')?.value || 'all';
+    let startedScope = libraryScopePath() || libraryScopeName();
+    try {
+      const opened = JSON.parse($('#semantic-status')?.dataset.detail || 'null');
+      if (opened?.scopeId && opened?.scope) {
+        startedScopeId = opened.scopeId;
+        startedScope = opened.scope;
+      }
+    } catch { /* the folder showing now is the one this change started in */ }
     chrome.storage.local.set({ searchEngines }).catch(error => {
       box.checked = !box.checked;
-      pendingStorageRetry = { kind: 'engines', value: searchEngines };
-      markStorageFailure(error, 'engines', 'engines');
+      pendingStorageRetry = { kind: 'engines', value: searchEngines, scopeId: startedScopeId, scope: startedScope };
+      markStorageFailure(error, 'engines', 'engines', startedScopeId, startedScope);
       renderPermissionStatus();
     });
     renderPermissionStatus();
@@ -10100,6 +10171,13 @@ for (const id of ['google','bing','ddg','baidu']) {
           startedScope = opened.scope;
         }
       } catch { /* the folder showing now is the one this change started in */ }
+      let retryScope = null;
+      try { retryScope = JSON.parse(status.dataset.settingsRetryScope || 'null'); } catch { retryScope = null; }
+      delete status.dataset.settingsRetryScope;
+      if (retryScope?.scope) {
+        startedScopeId = retryScope.scopeId || startedScopeId;
+        startedScope = retryScope.scope;
+      }
       status.dataset.detail = JSON.stringify({ kind: 'engine-note', scopeId: startedScopeId, scope: startedScope });
       status.textContent = engineIndexNote(startedScopeId, startedScope);
     }
