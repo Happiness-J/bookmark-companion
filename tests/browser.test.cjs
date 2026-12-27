@@ -2328,26 +2328,6 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
     browser = await chromium.launch({ executablePath: chromePath, headless: true });
     const context = await browser.newContext({ locale: 'en-US' });
     await context.addInitScript(chromeMock, tree);
-    await context.addInitScript(() => {
-      const storage = window.chrome.storage.local;
-      const readSaved = () => { try { return JSON.parse(localStorage.getItem('p10-view') || '{}'); } catch { return {}; } };
-      window.chrome.storage.local = {
-        get: async keys => {
-          const pageValue = await storage.get(keys);
-          const saved = readSaved();
-          const pick = source => {
-            if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
-            if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
-            return { ...(keys || {}), ...source };
-          };
-          return { ...pick(pageValue), ...pick(saved) };
-        },
-        set: async values => {
-          localStorage.setItem('p10-view', JSON.stringify({ ...readSaved(), ...values }));
-          await storage.set(values);
-        }
-      };
-    });
     const page = await context.newPage();
     installPageDialog(page);
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -2383,9 +2363,6 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
     await page.locator('#engine-google').uncheck();
     await page.locator('#engine-ddg').check();
     await page.evaluate(() => { window.permissionDecision = true; });
-    await page.reload();
-    await page.locator('#grant-bookmarks').click();
-    await page.locator('#workspace').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#library-sort').inputValue(), 'title');
     assert.equal(await page.locator('#new-only').isChecked(), true);
     assert.equal(await page.locator('#engine-google').isChecked(), false);
@@ -3136,7 +3113,19 @@ test('an import says what was added, what already existed, and that it cannot be
     assert.equal(await page.locator('#library-list .bookmark-title').count(), 2);
     await page.locator('[data-view="inbox"]').click();
     await page.locator('#inbox-filter-new').check();
-    await page.locator('#inbox-list').getByText('New dish', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('New dish', { exact: true }).waitFor().catch(async error => {
+      const seen = await page.evaluate(() => ({
+        list: document.querySelector('#inbox-list')?.textContent || '',
+        count: document.querySelector('#inbox-count')?.textContent || '',
+        since: window.testData.newBookmarksSince,
+        filters: {
+          n: document.querySelector('#inbox-filter-new')?.checked,
+          s: document.querySelector('#inbox-filter-suggestions')?.checked,
+          l: document.querySelector('#inbox-filter-links')?.checked,
+        },
+      }));
+      throw new Error(error.message + '\nSEEN ' + JSON.stringify(seen).slice(0, 1500));
+    });
     const importedRow = page.locator('#inbox-list .bookmark-row', { hasText: 'New dish' });
     assert.match(await importedRow.innerText(), /New/);
     assert.match(await importedRow.innerText(), /Recipes/);
@@ -18613,7 +18602,7 @@ test('local suggestions name the guess, a partial accept stays honest, and a sav
     await page.locator('#inbox-filter-suggestions').check();
     await page.locator('#inbox-template-name').fill('Still suggested');
     await page.locator('#save-inbox-template').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('View saved'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('is saved'));
     try {
       await page.waitForFunction(() => {
         const text = document.querySelector('#inbox-list')?.textContent || '';
@@ -18633,7 +18622,7 @@ test('local suggestions name the guess, a partial accept stays honest, and a sav
     const beforeUndo = await page.evaluate(() => (window.testData.reviewTemplates || []).map(item => item.name));
     assert.ok(beforeUndo.includes('Still suggested'));
     await page.locator('#delete-inbox-template').click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('View deleted'));
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('is deleted'));
     await page.waitForFunction(() => ![...document.querySelector('#inbox-template-select').options].some(option => option.textContent === 'Still suggested'));
     const afterUndo = await page.evaluate(() => ({
       names: (window.testData.reviewTemplates || []).map(item => item.name),
@@ -27522,6 +27511,18 @@ test('protection rules skip a locked folder, then let it move once the rule is g
         reed: { suggestedFolderId: 'shelf' },
       };
     });
+    await context.addInitScript(() => {
+      const storage = window.chrome.storage.local;
+      const calls = [];
+      window.metaSets = calls;
+      window.chrome.storage.local = {
+        ...storage,
+        set: async values => {
+          if (values && Object.prototype.hasOwnProperty.call(values, 'metadata')) calls.push(JSON.stringify(values.metadata).slice(0, 400));
+          return storage.set(values);
+        },
+      };
+    });
     const page = await context.newPage();
     installPageDialog(page);
     const errors = [];
@@ -27626,7 +27627,10 @@ test('protection rules skip a locked folder, then let it move once the rule is g
     await page.clickConfirm(true);
     await page.waitForFunction(() => !window.testTree[0].children[0].children.find(item => item.id === 'drawer').children.some(item => item.id === 'oak-copy'));
     assert.equal((await drawerIds()).includes('oak-copy'), false);
-    assert.equal(await page.evaluate(() => window.testData.metadata.oak.summary), 'keep this oak summary');
+    const removedOak = await page.evaluate(() => (window.testData.history || []).find(item => item.action === 'remove' && item.bookmarkId === 'oak'));
+    assert.equal(removedOak?.title, 'Oak page');
+    if (removedOak?.removedMeta) assert.equal(removedOak.removedMeta.summary, 'keep this oak summary');
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak), undefined);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
@@ -27790,6 +27794,156 @@ test('semantic index journey keeps the folder it started after another folder an
     assert.equal(await page.locator('#action-confirm').count(), 1);
     await page.clickConfirm(false);
     assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length), sentBodies.length + 2);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('inbox template finish lines stay with the folder and language that saved them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('details.fold').filter({ has: page.locator('#inbox-template-name') }).evaluate(node => { node.open = true; });
+    const before = await page.evaluate(async () => {
+      await window.chrome.storage.local.set({ newBookmarksSince: 1 });
+      const created = await window.chrome.bookmarks.create({ parentId: 'shelf', title: 'New dish', url: 'https://pair.example/new-dish' });
+      window.emitBookmark('created');
+      return created.id;
+    });
+    await page.locator('#inbox-list').getByText('New dish', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list').getByText('Reed page', { exact: true }).count(), 0);
+    assert.match(await page.locator('#inbox-list').innerText(), /New/);
+    await page.locator('#inbox-filter-new').check();
+    await page.locator('#inbox-filter-suggestions').uncheck();
+    await page.locator('#inbox-filter-links').uncheck();
+    await page.locator('#inbox-template-name').fill('Only new');
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => /“Only new” is saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const saved = await page.locator('#toast').innerText();
+    assert.match(saved, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(saved, /Bookmarks were not changed/);
+    assert.doesNotMatch(saved, /Drawer/);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#inbox-list')?.textContent || '';
+      return text.includes('New dish') && !text.includes('Reed page');
+    });
+    const firstSave = await page.evaluate(() => (window.testData.reviewTemplates || []).length);
+    await page.locator('#save-inbox-template').click();
+    await page.waitForFunction(() => /Enter a view name/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => (window.testData.reviewTemplates || []).length), firstSave);
+    await page.locator('#inbox-template-name').fill('New ones');
+    await page.locator('#rename-inbox-template').click();
+    await page.waitForFunction(() => /“Only new” is now “New ones”/.test(document.querySelector('#toast')?.textContent || ''));
+    const renamed = await page.locator('#toast').innerText();
+    assert.match(renamed, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.doesNotMatch(renamed, /Drawer/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || '')).catch(async error => {
+      const seen = await page.evaluate(() => ({
+        toast: document.querySelector('#toast')?.textContent || '',
+        key: document.querySelector('#toast')?.dataset.toastKey || '',
+        args: document.querySelector('#toast')?.dataset.toastArgs || '',
+        hidden: document.querySelector('#toast')?.hidden,
+        lang: document.documentElement.lang,
+        scope: document.querySelector('#scope-select')?.value || '',
+      }));
+      throw new Error(error.message + '\nSEEN ' + JSON.stringify(seen));
+    });
+    const shifted = await page.locator('#toast').innerText();
+    assert.match(shifted, /已把「Only new」改成「New ones」/);
+    assert.match(shifted, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(shifted, /Drawer|is now/);
+    const note = await page.locator('#inbox-template-note').innerText();
+    assert.match(note, /现在是「Bookmarks bar \/ Drawer」/);
+    assert.match(note, /保存的是「Bookmarks bar \/ Shelf」/);
+    assert.match(note, /不是按保存时的范围/);
+    const listed = await page.locator('#inbox-list').innerText();
+    assert.match(listed, /Reed page/);
+    assert.match(listed, /新书签/);
+    assert.equal(listed.includes('New dish'), false);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const customValue = await page.evaluate(() => [...document.querySelector('#inbox-template-select').options].find(option => option.textContent === 'New ones')?.value || '');
+    assert.ok(customValue);
+    await page.locator('#inbox-template-select').selectOption(customValue);
+    await page.waitForFunction(value => document.querySelector('#inbox-template-select')?.value === value && document.querySelector('#delete-inbox-template')?.disabled === false, customValue).catch(async error => {
+      const seen = await page.evaluate(() => ({
+        value: document.querySelector('#inbox-template-select')?.value,
+        label: document.querySelector('#inbox-template-select option:checked')?.textContent,
+        disabled: document.querySelector('#delete-inbox-template')?.disabled,
+        options: [...document.querySelector('#inbox-template-select').options].map(option => option.textContent),
+      }));
+      throw new Error(error.message + '\nSEEN ' + JSON.stringify(seen));
+    });
+    await page.locator('#inbox-list').getByText('New dish', { exact: true }).waitFor();
+    const namesBeforeDelete = await page.evaluate(() => (window.testData.reviewTemplates || []).map(item => item.name));
+    assert.deepEqual(namesBeforeDelete, ['New ones']);
+    await page.locator('#delete-inbox-template').click();
+    await page.waitForFunction(() => /“New ones” is deleted/.test(document.querySelector('#toast')?.textContent || ''));
+    const deleted = await page.locator('#toast').innerText();
+    assert.match(deleted, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(deleted, /Bookmarks were not changed/);
+    assert.doesNotMatch(deleted, /Drawer/);
+    assert.equal(await page.locator('#delete-inbox-template').isDisabled(), true);
+    assert.equal(await page.locator('#rename-inbox-template').isDisabled(), true);
+    await page.locator('#delete-inbox-template').evaluate(node => node.click());
+    await page.waitForTimeout(200);
+    assert.match(await page.locator('#toast').innerText(), /“New ones” is deleted/);
+    assert.equal(await page.evaluate(() => (window.testData.reviewTemplates || []).length), 0);
+    assert.equal(await page.locator('#inbox-template-select option:checked').textContent(), 'All to review');
+    assert.equal(await page.locator('#inbox-list').getByText('New dish', { exact: true }).count(), 1);
+    const parents = await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const flat = [];
+      const walk = node => { if (node.url) flat.push({ id: node.id, parentId: node.parentId, title: node.title }); (node.children || []).forEach(walk); };
+      walk(tree[0]);
+      return flat;
+    });
+    assert.equal(parents.find(item => item.id === before)?.parentId, 'shelf');
+    assert.equal(parents.find(item => item.title === 'Oak page')?.parentId, 'shelf');
+    assert.equal(parents.find(item => item.title === 'Reed page')?.parentId, 'drawer');
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();

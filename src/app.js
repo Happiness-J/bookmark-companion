@@ -512,7 +512,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -729,6 +729,11 @@ function syncBookmarkDenial() {
     placeToastAction(toastNode, { keep: true });
     return;
   }
+  if (toastNode.dataset.toastKey === 'inboxTemplateSaved' || toastNode.dataset.toastKey === 'inboxTemplateRenamed' || toastNode.dataset.toastKey === 'inboxTemplateDeleted') {
+    toastNode.textContent = inboxTemplateDoneCopy(toastNode.dataset.toastKey, args || {});
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
   const rewritten = t(toastNode.dataset.toastKey, args || undefined);
   if (rewritten && rewritten !== toastNode.dataset.toastKey) toastNode.textContent = rewritten;
   placeToastAction(toastNode, { keep: true });
@@ -868,6 +873,8 @@ async function translate() {
   document.querySelectorAll('[data-note-editor] textarea').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '笔记' : 'Note'));
   document.querySelectorAll('#organize-list input[type="checkbox"], #inbox-list input[type="checkbox"]').forEach(box => box.setAttribute('aria-label', language === 'zh' ? '选择此建议' : 'Select suggestion'));
   document.querySelectorAll('[data-tag-editor] input').forEach(field => field.setAttribute('aria-label', language === 'zh' ? '标签' : 'Tags'));
+  const sortControl = $('#library-sort');
+  const keptSort = storedLibrarySort(sortControl?.value || appliedLibrarySort);
   document.querySelectorAll('[data-i18n]').forEach(node => {
     if (!node.dataset.i18n) return;
     if (node.closest('.confirm-dialog')) return;
@@ -876,6 +883,7 @@ async function translate() {
     if (node.dataset.i18nAttr) node.setAttribute(node.dataset.i18nAttr, text);
     else node.textContent = text;
   });
+  if (sortControl) sortControl.value = appliedLibrarySort = keptSort;
   if (progress?.dataset.healthNotStarted && !controller) {
     try {
       const held = JSON.parse(progress.dataset.healthNotStarted);
@@ -907,9 +915,6 @@ async function translate() {
   // Rewriting option labels clears a select that is not on its first option.
   // Read the stored choice first. Reading the control after the rewrite sees the
   // first option, and a later import refresh would save that as the user's sort.
-  const sortControl = $('#library-sort');
-  const keptSort = storedLibrarySort(sortControl?.value || appliedLibrarySort);
-  if (sortControl) sortControl.value = appliedLibrarySort = keptSort;
   updateScopeOptions(); render(); await renderPermissionStatus(); renderProfiles(); renderLocalModelPresets();
   if (view !== 'library' && $('#library-count') && hasBookmarkPermission) renderLibrary();
 
@@ -1399,6 +1404,11 @@ async function updateScope({reset = true} = {}) {
   }
   const grantToast = $('#toast');
   if (grantToast && !grantToast.hidden && (grantToast.dataset.toastKey === 'accessBaseline' || grantToast.dataset.toastKey === 'accessBaselineKept')) grantToast.textContent = accessRestoreCopy(null, grantToast.dataset.toastKey === 'accessBaselineKept');
+  if (grantToast && !grantToast.hidden && (grantToast.dataset.toastKey === 'inboxTemplateSaved' || grantToast.dataset.toastKey === 'inboxTemplateRenamed' || grantToast.dataset.toastKey === 'inboxTemplateDeleted')) {
+    let saved = null;
+    try { saved = JSON.parse(grantToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    if (saved) grantToast.textContent = inboxTemplateDoneCopy(grantToast.dataset.toastKey, saved);
+  }
   render();
   paintRunAiLabel();
 }
@@ -4902,6 +4912,29 @@ function renderDuplicates() {
     button.addEventListener('click', () => { duplicateLimit += 100; renderDuplicates(); });
     container.append(button);
   }
+}
+function inboxTemplateDoneCopy(key, args = {}) {
+  const name = args.name || '';
+  const scope = args.scope || '';
+  const looking = $('#scope-select')?.value || 'all';
+  const moved = args.scopeId && args.scopeId !== looking;
+  const zh = language === 'zh';
+  const place = moved
+    ? (zh ? `这句属于开始时的「${scope}」，不是现在下拉框里的范围。` : `This line belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`)
+    : (zh ? `这句属于「${scope}」。` : `This line belongs to “${scope}”.`);
+  if (key === 'inboxTemplateRenamed') {
+    return zh
+      ? `已把「${args.from || name}」改成「${name}」。${place}书签没有改动。`
+      : `“${args.from || name}” is now “${name}”. ${place} Bookmarks were not changed.`;
+  }
+  if (key === 'inboxTemplateDeleted') {
+    return zh
+      ? `已删掉「${name}」。${place}书签没有改动。`
+      : `“${name}” is deleted. ${place} Bookmarks were not changed.`;
+  }
+  return zh
+    ? `已保存「${name}」。${place}书签没有改动。`
+    : `“${name}” is saved. ${place} Bookmarks were not changed.`;
 }
 function inboxTemplateLabel(template) {
   if (template.id === 'builtin-all') return t('builtinAll');
@@ -10000,7 +10033,8 @@ $('#save-inbox-template').addEventListener('click',async()=>{
     if (select) select.dataset.keepFilters = '1';
     await persistReviewTemplates(stored, saved.id);
     $('#inbox-template-name').value = '';
-    toast(t('inboxTemplateSaved'));
+    const started = libraryScopePath() || libraryScopeName();
+    toast(inboxTemplateDoneCopy('inboxTemplateSaved', { name: saved.name, scope: started, scopeId: scope }), { key: 'inboxTemplateSaved', args: { name: saved.name, scope: started, scopeId: scope } });
   } catch (error) {
     toast(error?.message === 'invalid name' || error?.message === 'invalid template' ? t('inboxTemplateNameInvalid') : storageFailureText(error));
   }
@@ -10009,11 +10043,13 @@ $('#rename-inbox-template').addEventListener('click',async()=>{
   const template = currentInboxTemplate();
   if (template.builtin) return toast(t('inboxTemplateBuiltin'));
   const name = $('#inbox-template-name').value.trim() || template.name;
+  const scopeId = $('#scope-select').value || 'all';
+  const started = libraryScopePath() || libraryScopeName();
   try {
     const stored = renameReviewTemplate(reviewTemplates, template.id, name);
     await persistReviewTemplates(stored, template.id);
     $('#inbox-template-name').value = '';
-    toast(t('inboxTemplateRenamed'));
+    toast(inboxTemplateDoneCopy('inboxTemplateRenamed', { name, from: template.name, scope: started, scopeId }), { key: 'inboxTemplateRenamed', args: { name, from: template.name, scope: started, scopeId } });
   } catch (error) {
     if (error?.message === 'builtin') toast(t('inboxTemplateBuiltin'));
     else if (error?.message === 'invalid name' || error?.message === 'duplicate name' || error?.message === 'missing') toast(t('inboxTemplateNameInvalid'));
@@ -10023,10 +10059,13 @@ $('#rename-inbox-template').addEventListener('click',async()=>{
 $('#delete-inbox-template').addEventListener('click',async()=>{
   const template = currentInboxTemplate();
   if (template.builtin) return toast(t('inboxTemplateBuiltin'));
+  const scopeId = $('#scope-select').value || 'all';
+  const started = libraryScopePath() || libraryScopeName();
   try {
     const stored = deleteReviewTemplate(reviewTemplates, template.id);
-    await persistReviewTemplates(stored, reviewTemplates[0].id);
-    toast(t('inboxTemplateDeleted'));
+    const fallback = reviewTemplates.find(item => item.builtin)?.id || reviewTemplates[0].id;
+    await persistReviewTemplates(stored, fallback);
+    toast(inboxTemplateDoneCopy('inboxTemplateDeleted', { name: template.name, scope: started, scopeId }), { key: 'inboxTemplateDeleted', args: { name: template.name, scope: started, scopeId } });
   } catch (error) {
     toast(error?.message === 'builtin' ? t('inboxTemplateBuiltin') : storageFailureText(error));
   }
@@ -10133,6 +10172,11 @@ function switchLanguage() {
       journeyToast.textContent = suggestionUndoOneCopy(undoArgs.id);
       suggestionJourney = saved;
     }
+  }
+  if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'inboxTemplateSaved' || journeyToast.dataset.toastKey === 'inboxTemplateRenamed' || journeyToast.dataset.toastKey === 'inboxTemplateDeleted')) {
+    let saved = null;
+    try { saved = JSON.parse(journeyToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    if (saved) journeyToast.textContent = inboxTemplateDoneCopy(journeyToast.dataset.toastKey, saved);
   }
   if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'batchSkipShownDone' || journeyToast.dataset.toastKey === 'batchSuggestionTags' || journeyToast.dataset.toastKey === 'batchUndoDone')) {
     const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
