@@ -24241,30 +24241,40 @@ test('import and export name a blocked chooser, an unread file, a huge file, and
       return walk(window.testTree[0]);
     });
     assert.equal(count, 4);
+    const stampName = clock => {
+      const value = new Date(clock);
+      const pad = part => String(part).padStart(2, '0');
+      return `bookmarks-${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}-${pad(value.getHours())}${pad(value.getMinutes())}.html`;
+    };
+    const exportUnconfirmed = async pattern => {
+      const clock = Date.now();
+      const name = stampName(clock);
+      const neighbor = stampName(clock + 60 * 1000);
+      const row = file => ([
+        { filename: `/tmp/${file}`, state: 'interrupted', startTime: '2026-12-26T02:05:00.000Z' },
+        { filename: `/tmp/${file}`, state: 'complete', startTime: '2026-12-26T02:04:00.000Z' },
+      ]);
+      await page.evaluate(files => {
+        window.testDownloads = files.flat();
+      }, [row(name), row(neighbor)]);
+      await page.locator('#export-bookmarks').click();
+      await page.waitForFunction(expected => new RegExp(expected).test(document.querySelector('#toast')?.textContent || ''), pattern);
+      const text = await page.locator('#toast').innerText();
+      const found = text.match(/bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.html/);
+      assert.ok(found, text);
+      assert.ok(found[0] === name || found[0] === neighbor, `${found[0]} not ${name} or ${neighbor}`);
+      assert.match(text, new RegExp(found[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      return text;
+    };
+
     await page.locator('[data-view="settings"]').click();
-    await page.evaluate(name => {
-      window.testDownloads = [
-        { filename: `/tmp/${name}`, state: 'interrupted', startTime: '2026-12-26T02:05:00.000Z' },
-        { filename: `/tmp/${name}`, state: 'complete', startTime: '2026-12-26T02:04:00.000Z' },
-      ];
-    }, htmlName);
-    await page.locator('#export-bookmarks').click();
-    await page.waitForFunction(() => /download list does not show/.test(document.querySelector('#toast')?.textContent || ''));
-    const shadowed = await page.locator('#toast').innerText();
-    assert.match(shadowed, new RegExp(htmlName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const shadowed = await exportUnconfirmed('download list does not show');
     assert.doesNotMatch(shadowed, /This HTML file has/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     await page.locator('[data-view="settings"]').click();
-    await page.evaluate(name => {
-      window.testDownloads = [
-        { filename: `/tmp/${name}`, state: 'interrupted', startTime: '2026-12-26T02:05:00.000Z' },
-        { filename: `/tmp/${name}`, state: 'complete', startTime: '2026-12-26T02:04:00.000Z' },
-      ];
-    }, htmlName);
-    await page.locator('#export-bookmarks').click();
-    await page.waitForFunction(() => /如果下载列表里没有这个名字/.test(document.querySelector('#toast')?.textContent || ''));
-    assert.match(await page.locator('#toast').innerText(), new RegExp(htmlName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    await exportUnconfirmed('如果下载列表里没有这个名字');
+
     assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
     assert.deepEqual(errors, []);
   } finally {
