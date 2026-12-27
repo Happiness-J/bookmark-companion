@@ -112,7 +112,13 @@ function storedMetadataReport(value) {
     else next.tags = entry.tags.filter(tag => typeof tag === 'string' && tag.trim());
     if (entry.tagsEdited !== true) delete next.tagsEdited;
     if (entry.summaryEdited !== true) delete next.summaryEdited;
-    if (typeof entry.suggestedFolderId !== 'string' || !entry.suggestedFolderId) delete next.suggestedFolderId;
+    if (entry.suggestedFolderId != null && typeof entry.suggestedFolderId !== 'string') delete next.suggestedFolderId;
+    if (entry.suggestedFolderId === '') delete next.suggestedFolderId;
+    if (entry.basis !== 'page-text' && entry.basis !== 'page-description' && entry.basis !== 'title-url') delete next.basis;
+    if (typeof entry.evidenceQuote !== 'string') delete next.evidenceQuote;
+    if (typeof entry.evidenceStatus !== 'string') delete next.evidenceStatus;
+    else next.evidenceStatus = entry.evidenceStatus.slice(0, 40);
+    if (!Number.isFinite(Number(entry.evidenceAt))) delete next.evidenceAt;
     const hadBad = (entry.note != null && typeof entry.note !== 'string')
       || (entry.summary != null && typeof entry.summary !== 'string')
       || (entry.tags != null && !Array.isArray(entry.tags))
@@ -273,6 +279,11 @@ function retryStorageWrite(kind) {
   if (kind === 'language') return $('#language-toggle')?.click();
   if (kind === 'profile') return $('#save-profile')?.click();
   if (kind === 'profile-delete') return $('#delete-profile')?.click();
+  if (kind === 'summary' && pending?.id) {
+    const opened = pending.opened ?? '';
+    const retry = metadataWrite.then(() => saveUserSummary({ id: pending.id }, pending.value, { disabled: false, form: { querySelector: () => ({ dataset: { openedSummary: opened } }) } }));
+    return retry;
+  }
 }
 function storedSearchEnabled(value) {
   return value === true;
@@ -299,6 +310,7 @@ let movedNoteId = '';
 let acceptedSuggestionNote = null;
 let suggestionJourney = null, suggestionUndoHeld = null;
 let emptyFolderWrite = Promise.resolve();
+let metadataWrite = Promise.resolve();
 let movedNoteView = '';
 let analysisJobUnreadable = false;
 let lastAnalysisJob = null;
@@ -521,7 +533,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -686,6 +698,11 @@ function syncBookmarkDenial() {
   if (toastNode.dataset.toastKey === 'summarySaved') {
     toastNode.textContent = summarySavedCopy(args || {});
     placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'summaryWriteFailed' || toastNode.dataset.storageFailure?.endsWith(':summary')) {
+    if (!toastNode.dataset.storageRetry) toastNode.dataset.storageRetry = 'summary';
+    rewriteStorageFailureToast();
     return;
   }
   if (toastNode.dataset.toastKey === 'libraryDraftDropped') {
@@ -1434,6 +1451,11 @@ async function updateScope({reset = true} = {}) {
     try { saved = JSON.parse(grantToast.dataset.toastArgs || 'null'); } catch { saved = null; }
     if (saved) grantToast.textContent = inboxTemplateDoneCopy(grantToast.dataset.toastKey, saved);
   }
+  if (grantToast && !grantToast.hidden && grantToast.dataset.toastKey === 'summarySaved') {
+    let saved = null;
+    try { saved = JSON.parse(grantToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    if (saved) grantToast.textContent = summarySavedCopy(saved);
+  }
   render();
   paintRunAiLabel();
 }
@@ -1786,13 +1808,23 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   }
   // semanticIndex is a legacy key (see the declaration above): read only for
   // backward compatibility, never used afterwards.
+  await metadataWrite;
+  await metadataWrite;
   const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, analysisJob: null, semanticProgress: null, importReport: null, language, librarySort: 'recent', newOnly: false, analysisPageContent: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
   if (!importNotice) applyImportReport(data.importReport);
   const notesReport = storedMetadataReport(data.metadata);
   const checkReport = storedCheckReport(data.checks);
   const ruleReport = storedRuleReport(data.protectionRules);
   const profileReport = storedProfiles(data.profiles);
-  metadata = notesReport.metadata;
+  const incoming = notesReport.metadata;
+  if (operationActive) {
+    for (const [id, entry] of Object.entries(metadata)) {
+      const kept = typeof entry?.summary === 'string' ? entry.summary : '';
+      const stored = typeof incoming[id]?.summary === 'string' ? incoming[id].summary : '';
+      if (entry?.summaryEdited === true && kept && !stored && !incoming[id]?.summaryEdited) incoming[id] = { ...(incoming[id] || {}), ...entry };
+    }
+  }
+  metadata = incoming;
   if (!controller) checks = checkReport.checks;
   history = storedHistory(data.history);
   searchEnabled = storedSearchEnabled(data.searchEnabled);
@@ -1864,6 +1896,17 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   lastAnalysisJob = storedAnalysisJob(data.analysisJob);
   if (!analysisController) renderAnalysisProgress(data.analysisJob);
   else if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
+  const doneStatus = $('#ai-status');
+  if (doneStatus?.dataset.singleDone && !doneStatus.dataset.providerStatus && !aiSingleActive) {
+    try { doneStatus.textContent = singleAnalysisDoneCopy({ ...JSON.parse(doneStatus.dataset.singleDone), ...rememberAnalysisScope(doneStatus) }); } catch { /* keep the line already shown */ }
+  }
+  const analysisLine = $('#analysis-progress');
+  if (analysisLine && !analysisLine.textContent.trim() && doneStatus?.dataset.singleDone && !analysisController) {
+    try {
+      const held = rememberAnalysisScope(doneStatus);
+      if (held?.scope) analysisLine.textContent = analysisProgressLine({ bookmarks: [{ id: 'one' }], complete: [0], pending: [], processing: [], failed: [], scopeId: held.scopeId || 'all' });
+    } catch { /* the status line already names the folder */ }
+  }
   await showUpdateNotice();
   const peerDetailNow = peerDetail($('#semantic-status'));
   const peerBusy = $('#semantic-status')?.dataset.peer === '1' && !peerDetailNow.clear && !peerDetailNow.indexGone;
@@ -3085,6 +3128,7 @@ async function saveUserSummary(bookmark, value, button) {
   }
   button.disabled = true;
   operationActive = true;
+  const writing = (async () => {
   const openedSummary = button.form?.querySelector('[data-opened-summary]')?.dataset.openedSummary ?? '';
   let storedSummary = openedSummary;
   try {
@@ -3101,14 +3145,25 @@ async function saveUserSummary(bookmark, value, button) {
     });
     const changedElsewhere = openedSummary !== storedSummary && openedSummary !== value;
     const removedNow = !(typeof metadata[bookmark.id]?.summary === 'string' && metadata[bookmark.id].summary.trim());
-    toast(summarySavedCopy({ removed: removedNow, elsewhere: changedElsewhere }), { key: 'summarySaved', args: { removed: removedNow, elsewhere: changedElsewhere } });
+    const pending = pendingStorageRetry?.kind === 'summary' && pendingStorageRetry.id === bookmark.id ? pendingStorageRetry : null;
+    const retrying = Boolean(pending && pending.value === value);
+    if (pending) pendingStorageRetry = null;
+    const started = retrying && pending.scope ? { scopeId: pending.scopeId, scope: pending.scope } : analysisScopeNow();
+    toast(summarySavedCopy({ removed: removedNow, elsewhere: changedElsewhere, scopeId: started.scopeId, scope: started.scope }), { key: 'summarySaved', args: { removed: removedNow, elsewhere: changedElsewhere, scopeId: started.scopeId, scope: started.scope } });
     render();
   } catch (error) {
     button.disabled = false;
+    const started = analysisScopeNow();
+    if (error?.message !== 'too-long') pendingStorageRetry = { kind: 'summary', id: bookmark.id, value, opened: openedSummary, scopeId: started.scopeId, scope: started.scope };
+    const failed = error?.message !== 'too-long';
     toast(error?.message === 'too-long'
       ? (language === 'zh' ? '摘要超过 2000 字，没有保存。' : 'That summary is over 2,000 characters, so it was not saved.')
-      : storageFailureText(error, 'summary'));
+      : storageFailureText(error, 'summary', started.scopeId, started.scope), failed ? { key: 'summaryWriteFailed', storageFailure: `${storageQuotaError(error) ? 'quota' : 'write'}:summary`, args: { scopeId: started.scopeId, scope: started.scope }, action: { labelKey: 'storageRetry', run: () => retryStorageWrite('summary') } } : undefined);
   } finally { operationActive = false; }
+  })();
+  const settled = writing.catch(() => {});
+  metadataWrite = metadataWrite.then(() => settled, () => settled);
+  return writing;
 }
 function openTagEditor(bookmark) {
   const existing = document.querySelector(`[data-tag-editor="${CSS.escape(bookmark.id)}"]`);
@@ -6638,8 +6693,22 @@ function inboxHealthMarkCopy(facts) {
     ? `待处理里现在 ${facts.failed} 条标成失效，其中 ${facts.marked} 条标了再查。链接检查里${scope}现在 ${facts.scopeFailed} 条失效，其中 ${facts.scopeMarked} 条标了再查。失效标记留在两边，不因为这条还在待处理里就多算一条，切语言时按现在的筛选重数。`
     : `Review inbox marks ${englishCount(facts.failed, 'item')} as a broken link, and ${facts.marked} of them ${facts.marked === 1 ? 'is' : 'are'} marked to look at again. Link check counts ${englishCount(facts.scopeFailed, 'broken mark')} in ${scope}, ${facts.scopeMarked} of them marked to look at again. The mark stays on both sides. Staying in review does not add another one. Switching language recounts the filters checked now.`;
 }
-function inboxNoteTagRecountCopy() {
-  const facts = inboxNoteTagFacts();
+function inboxNoteTagRecountCopy(scopeId) {
+  const looking = scopeId || $('#scope-select')?.value || 'all';
+  const savedBookmarks = scopedBookmarks;
+  const savedFolders = scopedFolders;
+  if (scopeId) {
+    const scoped = scopeFromLoadedTree(scopeId);
+    scopedBookmarks = scoped.bookmarks;
+    scopedFolders = scoped.folders;
+  }
+  let facts;
+  try { facts = inboxNoteTagFacts(); }
+  finally {
+    scopedBookmarks = savedBookmarks;
+    scopedFolders = savedFolders;
+  }
+  facts = { ...facts, scope: analysisScopeTitle(looking) };
   const zh = language === 'zh';
   const scope = zh ? `「${facts.scope}」` : `“${facts.scope}”`;
   return zh
@@ -6650,13 +6719,14 @@ function inboxNoteTagRecountCopy() {
 function summarySavedCopy(args = {}) {
   const removedNow = args.removed === true;
   const changedElsewhere = args.elsewhere === true;
-  const inbox = inboxNoteTagRecountCopy();
+  const inbox = inboxNoteTagRecountCopy(args.scopeId);
+  const place = settingsStartedLine(args.scopeId, args.scope);
   const lead = changedElsewhere
     ? (language === 'zh' ? '摘要已按这一页保存。另一页刚才打开的内容和现在留下的不一样。以后的分析不会盖掉这篇摘要。' : 'The summary was saved from this page. What the other page had open is not what stayed. A later analysis does not replace this summary.')
     : removedNow
     ? (language === 'zh' ? '摘要已去掉。笔记和标签还在。以后的分析不会再写回摘要。' : 'Summary removed. The note and tags are still there. A later analysis will not write a summary back.')
     : (language === 'zh' ? '摘要已保存。笔记和标签没有改动。以后的分析不会盖掉这篇摘要。' : 'Summary saved. The note and tags were not changed. A later analysis does not replace this summary.');
-  return [lead, inbox].filter(Boolean).join(' ');
+  return [lead, place, inbox].filter(Boolean).join(' ');
 }
 function inboxNewDuplicateFacts() {
   const looking = $('#scope-select')?.value || 'all';
@@ -7962,17 +8032,19 @@ async function runBatchAnalysis(mode) {
             classified.code = error?.code === 'missing-folder' ? 'invalid-results' : classifyAnalysisError(error);
             throw classified;
           }
-          return results.map(result=>{const page=evidence.get(result.id); const derived=deriveSummaryEvidence(page); return {...result,basis:derived.basis,evidenceQuote:derived.evidenceQuote,evidenceStatus:page?.status || 'not-requested',evidenceAt:Date.now()};});
+          return results.map(result=>{const page=evidence.get(result.id); const derived=deriveSummaryEvidence(page); const failedFetch = page && page.status !== 'ok'; return {...result,summary:failedFetch ? '' : result.summary,tags:failedFetch ? [] : result.tags,suggestedFolderId:failedFetch ? null : result.suggestedFolderId,basis:derived.basis,evidenceQuote:derived.evidenceQuote,evidenceStatus:page?.status || 'not-requested',evidenceAt:Date.now()};});
         },
         persistResults:async ({results,bookmarks})=>withMetadataLock(async()=>{
           const live = flattenBookmarks(await chrome.bookmarks.getTree()); const current = new Map(live.bookmarks.map(item=>[item.id,item])); const folders = new Map(live.folders.map(item=>[item.id,item]));
           const state = await chrome.storage.local.get({metadata:{},protectionRules:{}}); const next={...state.metadata};
           const keptWritten = results.some(item => next[item.id]?.summaryEdited === true);
           const keptTags = results.some(item => next[item.id]?.tagsEdited === true);
-          for (const item of results) { const before=bookmarks.find(bookmark=>bookmark.id===item.id), now=current.get(item.id); if (!before || !now || now.url!==before.url || now.title!==before.title || now.path!==before.path || effectiveRules(now,folders,state.protectionRules).noCloud) throw new Error('changed'); next[item.id]=mergeAnalysisResult(next[item.id], item); }
+          for (const item of results) { const before=bookmarks.find(bookmark=>bookmark.id===item.id), now=current.get(item.id); if (!before || !now || now.url!==before.url || now.title!==before.title || now.path!==before.path || effectiveRules(now,folders,state.protectionRules).noCloud) throw new Error('changed'); if (item.evidenceStatus && item.evidenceStatus !== 'ok' && item.evidenceStatus !== 'not-requested' && !(typeof item.summary === 'string' && item.summary.trim())) { next[item.id] = { ...(next[item.id] || {}), evidenceStatus: item.evidenceStatus, evidenceAt: item.evidenceAt, basis: 'title-url', evidenceQuote: '' }; continue; } next[item.id]=mergeAnalysisResult(next[item.id], item); }
           if (keptWritten) analysisKeptSummary = true;
           if (keptTags) analysisKeptTags = true;
-          await chrome.storage.local.set({metadata:next}); metadata=next;
+          const writing = chrome.storage.local.set({metadata:next}).then(() => { metadata=next; });
+          metadataWrite = metadataWrite.then(() => writing, () => writing);
+          await writing;
         })
       });
       // Fully successful run: drop the snapshot (it holds full bookmark URLs,
@@ -8200,16 +8272,20 @@ function currentAnalysisOneFacts(baseUrl) {
       ? `可发送的有 ${scopeCount} 条。${orderNote}这次只发送这 ${selected.length} 条。其余 ${scopeCount - selected.length} 条这次不发送，也不会保存结果。${heldNote}${inboxNote ? ` ${inboxNote}` : ''}`
       : `${scopeCount} can be sent. ${orderNote} Only these ${selected.length} are sent. The other ${scopeCount - selected.length} stay unsent and unsaved. ${heldNote}${inboxNote ? ` ${inboxNote}` : ''}`)
     : [orderNote, heldNote, inboxNote].filter(Boolean).join(' ');
+  const pageContent = $('#analysis-page-content')?.checked === true;
+  const pageLine = pageContent
+    ? (language === 'zh' ? '将访问这些书签的网站，并把标题、描述和最多 6000 字正文发给服务。' : 'These bookmark sites will be opened, and the title, description and up to 6000 characters of page text will be sent.')
+    : (language === 'zh' ? '不发送网页正文。' : 'Page content is not sent.');
   const lead = targeted.length === 1
-    ? (language === 'zh' ? '发送当前范围里这 1 条书签和可选目录名称？不发送网页正文。' : 'Send 1 bookmark in this scope, plus the available folder names? Page content is not sent.')
+    ? (language === 'zh' ? `发送当前范围里这 1 条书签和可选目录名称？${pageLine}` : `Send 1 bookmark in this scope, plus the available folder names? ${pageLine}`)
     : (selected.length < 20
-      ? (language === 'zh' ? `发送当前范围里这 ${selected.length} 条书签和可选目录名称？不发送网页正文。` : `Send ${englishCount(selected.length, 'bookmark')} in this scope, plus the available folder names? Page content is not sent.`)
+      ? (language === 'zh' ? `发送当前范围里这 ${selected.length} 条书签和可选目录名称？${pageLine}` : `Send ${englishCount(selected.length, 'bookmark')} in this scope, plus the available folder names? ${pageLine}`)
       : t('aiConfirm'));
   return {
     lead, baseUrl: address,
     sentCount: language === 'zh' ? `${selected.length} ${t('scopeResults')}` : englishCount(selected.length, 'bookmark'),
     limitNote, rows: selected.map(item => `• ${item.title} — ${item.url}`),
-    folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true,
+    folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true, pageContent,
   };
 }
 function semanticScopeNow() {
@@ -8289,7 +8365,17 @@ function currentAnalysisResumeFacts(facts) {
 function liveConfirmFacts(kind, facts) {
   if (kind === 'analysis-send' && facts.resume) return currentAnalysisResumeFacts(facts);
   if (kind === 'analysis-send' && facts.recount && facts.mode === 'start') return currentAnalysisSendFacts(facts.baseUrl);
-  if (kind === 'analysis-one' && facts.recount) return currentAnalysisOneFacts(facts.baseUrl);
+  if (kind === 'analysis-one' && facts.recount) {
+    const fresh = currentAnalysisOneFacts(facts.baseUrl);
+    if (typeof facts.pageContent === 'boolean') {
+      const pageLine = facts.pageContent
+        ? (language === 'zh' ? '将访问这些书签的网站，并把标题、描述和最多 6000 字正文发给服务。' : 'These bookmark sites will be opened, and the title, description and up to 6000 characters of page text will be sent.')
+        : (language === 'zh' ? '不发送网页正文。' : 'Page content is not sent.');
+      const lead = String(fresh.lead || '').replace(/将访问这些书签的网站，并把标题、描述和最多 6000 字正文发给服务。|不发送网页正文。|These bookmark sites will be opened, and the title, description and up to 6000 characters of page text will be sent\.|Page content is not sent\./, pageLine);
+      return { ...fresh, lead, pageContent: facts.pageContent };
+    }
+    return fresh;
+  }
   if (kind === 'semantic-send' && facts.recount) return currentSemanticSendFacts(facts);
   return facts;
 }
@@ -9157,15 +9243,19 @@ async function runAi() {
       ? `可发送的有 ${scopeCount} 条。${orderNote}这次只发送这 ${selected.length} 条。其余 ${scopeCount - selected.length} 条这次不发送，也不会保存结果。${heldNote}${inboxNote ? ` ${inboxNote}` : ''}`
       : `${scopeCount} can be sent. ${orderNote} Only these ${selected.length} are sent. The other ${scopeCount - selected.length} stay unsent and unsaved. ${heldNote}${inboxNote ? ` ${inboxNote}` : ''}`)
     : [aiTargetId ? '' : orderNote, heldNote, inboxNote].filter(Boolean).join(' ');
+  const pageContent = $('#analysis-page-content')?.checked === true;
+  const pageLine = pageContent
+    ? (language === 'zh' ? '将访问这些书签的网站，并把标题、描述和最多 6000 字正文发给服务。' : 'These bookmark sites will be opened, and the title, description and up to 6000 characters of page text will be sent.')
+    : (language === 'zh' ? '不发送网页正文。' : 'Page content is not sent.');
   const confirmLead = aiTargetId
-    ? (language === 'zh' ? '发送当前范围里这 1 条书签和可选目录名称？不发送网页正文。' : 'Send 1 bookmark in this scope, plus the available folder names? Page content is not sent.')
+    ? (language === 'zh' ? `发送当前范围里这 1 条书签和可选目录名称？${pageLine}` : `Send 1 bookmark in this scope, plus the available folder names? ${pageLine}`)
     : (selected.length < 20
       ? (language === 'zh'
-        ? `发送当前范围里这 ${selected.length} 条书签和可选目录名称？不发送网页正文。`
-        : `Send ${englishCount(selected.length, 'bookmark')} in this scope, plus the available folder names? Page content is not sent.`)
+        ? `发送当前范围里这 ${selected.length} 条书签和可选目录名称？${pageLine}`
+        : `Send ${englishCount(selected.length, 'bookmark')} in this scope, plus the available folder names? ${pageLine}`)
       : t('aiConfirm'));
   const sentCount = language === 'zh' ? `${selected.length} ${t('scopeResults')}` : englishCount(selected.length, 'bookmark');
-  if (!(await confirmLive('analysis-one', { lead: confirmLead, baseUrl, sentCount, limitNote, rows: selected.map(item => `• ${item.title} — ${item.url}`), folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true }))) { releaseSingleBusy(); return; }
+  if (!(await confirmLive('analysis-one', { lead: confirmLead, baseUrl, sentCount, limitNote, rows: selected.map(item => `• ${item.title} — ${item.url}`), folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true, pageContent }))) { releaseSingleBusy(); return; }
   const providerUrl = new URL(baseUrl);
   const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
   try {
@@ -9177,10 +9267,25 @@ async function runAi() {
   aiSingleActive = true;
   const button = $('#run-ai'); button.disabled = true; providerStatus('', ''); $('#ai-status').textContent = t('aiWorking');
   try {
-    await verifyLiveBookmarks(selected,{noCheck:false,noCloud:true});
+    if (pageContent) {
+      const hostAlready = await chrome.permissions.contains({ origins: ['http://*/*', 'https://*/*'] });
+      if (!hostAlready && !(await chrome.permissions.request({ origins: ['http://*/*', 'https://*/*'] }))) { releaseSingleBusy(); rememberAnalysisDenied(analysisDeniedFacts('one')); return; }
+    }
+    await verifyLiveBookmarks(selected,{noCheck:pageContent,noCloud:true});
+    const evidence = new Map();
+    const inputs = [];
+    for (const bookmark of selected) {
+      const item = { id: bookmark.id, title: bookmark.title, url: bookmark.url, folder: bookmark.path };
+      if (pageContent) {
+        const fetched = await fetchPageEvidence(bookmark);
+        evidence.set(bookmark.id, fetched);
+        if (fetched.status === 'ok') item.evidence = { title: fetched.title, description: fetched.description, text: fetched.text };
+      }
+      inputs.push(item);
+    }
     const latestRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
     const safeFolders = folderChoices.filter(folder=>{ const current=folderMap.get(folder.id); return current && !effectiveRules(current,folderMap,latestRules).noCloud && !effectiveRules(current,folderMap,latestRules).protect; });
-    const results = await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:selected.map(item => ({id:item.id,title:item.title,url:item.url,folder:item.path})),folders:safeFolders});
+    const results = await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:inputs,folders:safeFolders});
     const usable = results.filter(item => item.summary.trim() || item.tags.length || item.suggestedFolderId);
     let savedCount = 0;
     let keptWrittenSummary = false;
@@ -9191,8 +9296,10 @@ async function runAi() {
     const saved = await chrome.storage.local.get({metadata:{}}); const updated = {...saved.metadata};
     keptWrittenSummary = usable.some(item => updated[item.id]?.summaryEdited === true);
     keptWrittenTags = usable.some(item => updated[item.id]?.tagsEdited === true);
-    for (const item of usable) { const before=selected.find(bookmark=>bookmark.id===item.id), now=currentMap.get(item.id); if (before && now && now.url===before.url && now.title===before.title && now.path===before.path && !effectiveRules(now,currentFolders,currentRules).noCloud) { updated[item.id] = mergeAnalysisResult(updated[item.id], {summary:item.summary,tags:item.tags,suggestedFolderId:item.suggestedFolderId,basis:'title-url',evidenceQuote:'',evidenceStatus:'not-requested',evidenceAt:Date.now(),updatedAt:Date.now()}); savedCount++; } }
-    await chrome.storage.local.set({metadata:updated}); metadata=updated;
+    for (const item of usable) { const before=selected.find(bookmark=>bookmark.id===item.id), now=currentMap.get(item.id); if (before && now && now.url===before.url && now.title===before.title && now.path===before.path && !effectiveRules(now,currentFolders,currentRules).noCloud) { const page = evidence.get(item.id); const derived = page ? deriveSummaryEvidence(page) : { basis: 'title-url', evidenceQuote: '' }; updated[item.id] = mergeAnalysisResult(updated[item.id], {summary:item.summary,tags:item.tags,suggestedFolderId:item.suggestedFolderId,basis:derived.basis,evidenceQuote:derived.evidenceQuote,evidenceStatus:page?.status || 'not-requested',evidenceAt:Date.now(),updatedAt:Date.now()}); savedCount++; } }
+    const writing = chrome.storage.local.set({metadata:updated}).then(() => { metadata = updated; });
+    metadataWrite = metadataWrite.then(() => writing, () => writing);
+    await writing;
     });
     aiTargetId = null; paintRunAiLabel();
     const emptyCount = results.length - usable.length;
@@ -9204,8 +9311,18 @@ async function runAi() {
       status.dataset.singleDone = JSON.stringify({ ...keptFacts, ...held });
       delete status.dataset.providerStatus;
       status.textContent = singleAnalysisDoneCopy({ ...keptFacts, ...held });
+      const line = $('#analysis-progress');
+      if (line) {
+        const total = Math.max(1, results.length);
+        const count = language === 'zh' ? `${total} 条` : englishCount(total, 'bookmark');
+        const name = held.scope || analysisScopeTitle(held.scopeId);
+        line.textContent = language === 'zh'
+          ? `已完成 1 · 还没分析 0 · 没完成 0 · 这次分析的是「${name}」里的 ${count}。书签没有改动。`
+          : `Done 1 · Not started 0 · Not finished 0 · This run is the ${count} from “${name}”. No bookmarks were changed.`;
+      }
     }
     render();
+    aiSingleActive = false;
   } catch (error) {
     const failCode = error?.code === 'missing-folder' ? 'missing-folder' : classifyAnalysisError(error);
     const status = $('#ai-status');
@@ -10375,6 +10492,16 @@ function switchLanguage() {
     $('#toast').dataset.storageFailure = heldFailure;
     rewriteStorageFailureToast();
   }
+  const summaryFailure = $('#toast');
+  if (summaryFailure && !summaryFailure.hidden && summaryFailure.dataset.toastKey === 'summaryWriteFailed') rewriteStorageFailureToast();
+  if (summaryFailure && !summaryFailure.hidden && summaryFailure.dataset.toastKey === 'summarySaved') {
+    let saved = null;
+    try { saved = JSON.parse(summaryFailure.dataset.toastArgs || 'null'); } catch { saved = null; }
+    if (saved) {
+      const current = analysisScopeNow();
+      summaryFailure.textContent = summarySavedCopy({ ...saved, scopeId: current.scopeId, scope: current.scope });
+    }
+  }
   if (view === 'organize') showBatchResult();
   if (view === 'inbox') {
     const inboxSelect = $('#inbox-template-select');
@@ -10407,6 +10534,7 @@ function switchLanguage() {
         : [];
     journeyToast.textContent = [suggestionJourneyCopy(), tags, ...decision].filter(Boolean).join(' ');
   }
+  document.documentElement.dataset.languageSave = '1';
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (heldSettingsLine) {
       const status = $('#semantic-status');
@@ -10454,7 +10582,6 @@ function switchLanguage() {
     else if (statusNode?.dataset.state === 'peer') showProtectionPeerStatus();
     else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved', { folderId: statusNode.dataset.folderId || '' });
   });
-  document.documentElement.dataset.languageSave = '1';
 }
 $('#language-toggle').addEventListener('click', () => { switchLanguage(); });
 $('#toggle-search').addEventListener('click',()=>toggleSearch());

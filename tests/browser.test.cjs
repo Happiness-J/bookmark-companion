@@ -26807,9 +26807,9 @@ test('an analysis result stays with the folder it started after another folder a
     assert.equal(await page.evaluate(() => window.testRequests.length), 0);
     await page.locator('#run-ai').click();
     await page.clickConfirm(true);
-    await page.waitForFunction(() => /Analysis saved/.test(document.querySelector('#ai-status')?.textContent || ''));
-    const saved = await page.locator('#ai-status').innerText();
-    assert.match(saved, /This result belongs to “Bookmarks bar \/ Shelf”/);
+    await page.waitForFunction(() => /Analysis saved/.test(document.querySelector('#ai-status')?.textContent || '') && !document.querySelector('#run-ai')?.disabled);
+    const saved = await page.locator('#analysis-progress').innerText();
+    assert.match(saved, /This run is the .* from “Bookmarks bar \/ Shelf”/);
     assert.match(saved, /No bookmarks were changed|Analysis saved/);
     assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('ai.example')).length), 1);
     assert.equal(await page.evaluate(() => window.testData.metadata.oak.summary), 'Synthetic result');
@@ -28442,6 +28442,183 @@ test('ai service profiles keep the folder and language that saved them', { skip:
     const titles = await page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
     assert.deepEqual(titles, ['Oak page', 'Reed page']);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('page analysis keeps the fetched quote, the edited summary and the folder it started', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    const row = title => page.locator('#library-list .bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: title }) });
+    await row('Oak page').waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#analysis-page-content').check();
+    await page.waitForFunction(() => window.testData.analysisPageContent === true);
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('mock-model');
+    await page.locator('#ai-key').fill('mock-key');
+    await page.evaluate(() => {
+      const storage = window.chrome.storage.local;
+      const rawGet = storage.get.bind(storage);
+      storage.get = async keys => {
+        const value = await rawGet(keys);
+        return value && typeof value === 'object' ? structuredClone(value) : value;
+      };
+      window.fetch = async (url, options) => {
+        window.testRequests.push({ url, body: options?.body });
+        if (url === 'https://ai.example/v1/chat/completions') {
+          const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+          return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: 'Synthetic result', tags: ['test'], suggestedFolderId: null }))) } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (String(url) === 'https://pair.example/oak') {
+          return new Response('<html><head><title>Oak article</title></head><body><p>Oak page opens with a quoted line about ponds.</p></body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+        }
+        if (String(url) === 'https://pair.example/elm') throw new Error('offline');
+        throw new Error('unexpected request');
+      };
+    });
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /6000|Websites will be contacted/);
+    await page.locator('#start-analysis').click({ force: true });
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#start-analysis')?.disabled);
+    assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+    await page.locator('#start-analysis').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Done 1/.test(document.querySelector('#analysis-progress')?.textContent || '') && !document.querySelector('#start-analysis')?.disabled);
+    const saved = await page.locator('#analysis-progress').innerText();
+    assert.match(saved, /This run is the .* from “Bookmarks bar \/ Shelf”/);
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => /Based on page text/.test(document.querySelector('#library-list')?.innerText || ''));
+    const oak = await row('Oak page').innerText();
+    assert.match(oak, /Based on page text/);
+    assert.match(oak, /Source excerpt/);
+    assert.match(oak, /Oak page opens with a quoted line about ponds/);
+    assert.match(oak, /Synthetic result/);
+    const stored = await page.evaluate(() => window.testData.metadata.oak);
+    assert.equal(stored.basis, 'page-text');
+    assert.match(stored.evidenceQuote, /Oak page opens with a quoted line/);
+    assert.equal(stored.evidenceStatus, 'ok');
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('pair.example/oak')).length), 1);
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('pair.example/elm')).length), 1);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这是「Bookmarks bar \/ Shelf」里的/.test(document.querySelector('#analysis-progress')?.textContent || ''));
+    const shifted = await page.locator('#analysis-progress').innerText();
+    assert.match(shifted, /已完成/);
+    assert.doesNotMatch(shifted, /Drawer/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await row('Oak page').getByRole('button', { name: '改摘要' }).click();
+    await page.locator('[data-summary-editor="oak"] textarea').fill('手改后的橡树摘要');
+    await page.locator('[data-summary-editor="oak"]').getByRole('button', { name: '保存摘要' }).click();
+    await page.waitForFunction(() => /摘要已保存/.test(document.querySelector('#toast')?.textContent || '') && /这句属于「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    const hand = await page.locator('#toast').innerText();
+    assert.match(hand, /以后的分析不会盖掉这篇摘要/);
+    assert.doesNotMatch(hand, /Drawer/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#toast')?.textContent || '') && /Summary saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const handEn = await page.locator('#toast').innerText();
+    assert.match(handEn, /not whatever the folder menu shows now/);
+    assert.doesNotMatch(handEn, /Drawer|摘要已保存/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => /Write summary|Edit summary/.test(document.querySelector('#library-list')?.innerText || ''));
+    const edited = await row('Oak page').innerText();
+    assert.match(edited, /Summary you edited/);
+    assert.match(edited, /手改后的橡树摘要/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak.summaryEdited), true);
+    await page.evaluate(() => {
+      const real = window.chrome.storage.local.set.bind(window.chrome.storage.local);
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'metadata')) throw new Error('write failed');
+        return real(items);
+      };
+    });
+    await row('Elm page').getByRole('button', { name: 'Write summary' }).click();
+    await page.locator('[data-summary-editor="elm"] textarea').fill('elm brief');
+    await page.locator('[data-summary-editor="elm"]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => /summary was not saved/.test(document.querySelector('#toast')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Shelf”/.test(document.querySelector('#toast')?.textContent || ''));
+    const failedSave = await page.locator('#toast').innerText();
+    assert.match(failedSave, /Retry this write/);
+    assert.doesNotMatch(failedSave, /Drawer/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.elm?.summary), undefined);
+    await page.evaluate(() => {
+      window.chrome.storage.local.set = async items => {
+        window.testData = { ...window.testData, ...items };
+        return items;
+      };
+    });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /重试这次写入/.test(document.querySelector('#toast')?.textContent || '') && /这句属于「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForTimeout(600);
+    const afterRetry = await page.evaluate(() => ({ summary: window.testData.metadata.elm?.summary || '', toast: document.querySelector('#toast')?.innerText || '' }));
+    if (!afterRetry.summary) throw new Error(JSON.stringify(afterRetry).slice(0, 360));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForTimeout(0);
+    const retryState = await page.evaluate(() => ({ summary: window.testData.metadata.elm?.summary || '', toast: document.querySelector('#toast')?.innerText || '' }));
+    if (retryState.summary !== 'elm brief') throw new Error(JSON.stringify(retryState).slice(0, 400));
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /摘要已保存/.test(document.querySelector('#toast')?.textContent || '') && /这句属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    const retried = await page.locator('#toast').innerText();
+    assert.match(retried, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(retried, /Drawer/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && /elm brief/.test(document.querySelector('#library-list')?.innerText || ''));
+    const elmRow = await row('Elm page').innerText();
+    assert.match(elmRow, /network_error/);
+    assert.match(elmRow, /elm brief/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.elm.evidenceStatus), 'network_error');
+    assert.equal(await page.evaluate(() => window.testData.metadata.elm.summary), 'elm brief');
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('pair.example/elm')).length), 1);
+    const titles = await page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(titles, ['Elm page', 'Oak page', 'Reed page']);
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
