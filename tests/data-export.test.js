@@ -140,9 +140,11 @@ test('clear rejects unavailable store or storage instead of silently succeeding'
   assert.deepEqual(order, []);
 });
 
-test('extension data filename uses the local date and minute', () => {
-  assert.equal(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28)), 'bookmark-companion-data-2026-12-16-1028.json');
-  assert.notEqual(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28)), extensionDataExportFilename(new Date(2026, 11, 16, 10, 29)));
+test('extension data filename uses the local date and second', () => {
+  assert.equal(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28, 7)), 'bookmark-companion-data-2026-12-16-102807.json');
+  assert.equal(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28, 8)), 'bookmark-companion-data-2026-12-16-102808.json');
+  assert.equal(extensionDataExportFilename(new Date(2026, 11, 16, 10, 28, 7)), 'bookmark-companion-data-2026-12-16-102807-1.json');
+  assert.equal(extensionDataExportFilename(new Date(2026, 11, 16, 10, 29, 7)), 'bookmark-companion-data-2026-12-16-102907.json');
 });
 
 test('an empty library still exports every section and the same clock as the filename', () => {
@@ -151,7 +153,7 @@ test('an empty library still exports every section and the same clock as the fil
   assert.equal(payload.exportedAt, when.toISOString());
   assert.deepEqual(payload.metadata, {});
   assert.deepEqual(payload.history, []);
-  assert.equal(extensionDataExportFilename(when).includes('2026-12-16-1028'), true);
+  assert.equal(extensionDataExportFilename(when).includes('2026-12-16-102800'), true);
   const text = serializeExportPayload(payload);
   assert.equal(JSON.parse(text).analysisJob, null);
   assert.equal(text.includes('semanticIndex'), false);
@@ -325,7 +327,7 @@ test('a separate clear counts notes, rules and profiles without mixing them', ()
 });
 
 test('a cancelled download is not saved when an older file has the same name', () => {
-  const name = 'bookmark-companion-data-2026-12-25-2104.json';
+  const name = 'bookmark-companion-data-2026-12-25-210400.json';
   assert.equal(exportDownloadSaved([
     { filename: `/tmp/${name}`, state: 'interrupted' },
     { filename: `/tmp/${name}`, state: 'complete' },

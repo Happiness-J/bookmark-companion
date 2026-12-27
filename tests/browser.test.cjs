@@ -1787,7 +1787,7 @@ test('export journey keeps special characters, duplicate addresses and says impo
       page.waitForEvent('download'),
       page.locator('#export-data').click(),
     ]).then(([file]) => file);
-    assert.match(dataFile.suggestedFilename(), /^bookmark-companion-data-\d{4}-\d{2}-\d{2}-\d{4}\.json$/);
+    assert.match(dataFile.suggestedFilename(), /^bookmark-companion-data-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.json$/);
     await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && (document.querySelector('#toast')?.textContent || '').includes('不能把该文件再读回来'), dataFile.suggestedFilename());
     const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
     assert.equal(payload.metadata.kept.note, 'Keep this note');
@@ -1931,7 +1931,7 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
       page.waitForEvent('download'),
       page.locator('#export-data').click(),
     ]).then(([file]) => file);
-    assert.match(dataDownload.suggestedFilename(), /^bookmark-companion-data-\d{4}-\d{2}-\d{2}-\d{4}\.json$/);
+    assert.match(dataDownload.suggestedFilename(), /^bookmark-companion-data-\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.json$/);
     await page.waitForFunction(name => (document.querySelector('#toast')?.textContent || '').includes(name) && (document.querySelector('#toast')?.textContent || '').includes('may not have been saved'), dataDownload.suggestedFilename());
     assert.match(exportCard, /notes you wrote/);
     assert.match(exportCard, /summaries and tags/);
@@ -1947,13 +1947,14 @@ test('bookmark html export downloads netscape html for the selected scope', { sk
     assert.equal(payload.profiles[0].model, 'mock');
     assert.equal(payload.semanticIndex, undefined);
     assert.equal(Object.hasOwn(payload, 'language'), false);
-    const stamp = dataDownload.suggestedFilename().match(/(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})/);
+    const stamp = dataDownload.suggestedFilename().match(/(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})/);
     const exportedAt = new Date(payload.exportedAt);
     assert.equal(exportedAt.getFullYear(), Number(stamp[1]));
     assert.equal(exportedAt.getMonth() + 1, Number(stamp[2]));
     assert.equal(exportedAt.getDate(), Number(stamp[3]));
     assert.equal(exportedAt.getHours(), Number(stamp[4]));
     assert.equal(exportedAt.getMinutes(), Number(stamp[5]));
+    assert.equal(exportedAt.getSeconds(), Number(stamp[6]));
     await page.locator('#scope-select').selectOption('all');
     await page.evaluate(() => { window.testTree[0].children[0].children = []; });
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.length), 0);
@@ -20707,11 +20708,16 @@ test('notes, tags, a local summary and a shared tag stay with the bookmark', { s
       return drawer.children.some(item => item.id === 'oak') && window.testData.metadata.oak.note === 'violet note about ponds';
     }), true);
     await page.locator('[data-view="settings"]').click();
-    await page.locator('#export-data').click();
-    await page.waitForFunction(() => /bookmark-companion-data-/.test(document.querySelector('#toast')?.textContent || ''));
     await page.evaluate(() => {
-      const named = (document.querySelector('#toast')?.textContent || '').match(/bookmark-companion-data-[^\s]+\.json/);
-      window.testDownloads = [{ filename: named ? named[0] : '', state: 'complete' }];
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
     });
     await page.locator('#export-data').click();
     await page.waitForFunction(() => /1 with a note/.test(document.querySelector('#toast')?.textContent || '') && /1 with a summary/.test(document.querySelector('#toast')?.textContent || '') && /2 with tags/.test(document.querySelector('#toast')?.textContent || ''));

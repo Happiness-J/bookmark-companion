@@ -181,8 +181,9 @@ export function exportDownloadSaved(items) {
   return Boolean(latest && (latest.state === 'complete' || latest.state === 'in_progress'));
 }
 
-// Local clock, same fields as the bookmark HTML filename, so two exports in
-// the same minute do not share a name and the toast can name this file.
+// Local clock. A caller that passes the same second again gets the next
+// suffix, so a later export is not named after an earlier download.
+const extensionDataExportCounts = new Map();
 export function extensionDataExportFilename(date = new Date()) {
   const value = new Date(date);
   const year = value.getFullYear();
@@ -190,7 +191,12 @@ export function extensionDataExportFilename(date = new Date()) {
   const day = String(value.getDate()).padStart(2, '0');
   const hour = String(value.getHours()).padStart(2, '0');
   const minute = String(value.getMinutes()).padStart(2, '0');
-  return `bookmark-companion-data-${year}-${month}-${day}-${hour}${minute}.json`;
+  const second = String(value.getSeconds()).padStart(2, '0');
+  const stamp = `${year}-${month}-${day}-${hour}${minute}${second}`;
+  const seen = extensionDataExportCounts.get(stamp) || 0;
+  extensionDataExportCounts.set(stamp, seen + 1);
+  const suffix = seen ? `-${seen}` : '';
+  return `bookmark-companion-data-${stamp}${suffix}.json`;
 }
 
 // Clears the IndexedDB semantic index first, then resets the stored
