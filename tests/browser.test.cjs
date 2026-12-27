@@ -29457,6 +29457,119 @@ test('a duplicate removal confirm keeps the folder it opened with after another 
 });
 
 
+test('undo after a folder rename puts the bookmark back in the renamed folder', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('Oak');
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Oak page' });
+    await row.waitFor();
+    assert.equal(await row.count(), 1);
+    const move = row.locator('select.move-select');
+    await chooseMove(move, 'drawer');
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Bookmark moved/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.update('shelf', { title: 'Shelf renamed' });
+      window.emitBookmark('changed');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('#scope-select option')].some(option => option.value === 'shelf' && option.textContent.includes('Shelf renamed')));
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    await activity.getByText('Moved “Oak page”').waitFor();
+    const beforeUndo = await activity.innerText();
+    assert.match(beforeUndo, /From Bookmarks bar \/ Shelf to Bookmarks bar \/ Drawer/);
+    assert.match(beforeUndo, /A renamed folder can still take it back/);
+    assert.doesNotMatch(beforeUndo, /Shelf renamed/);
+    await activity.getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => /Undone/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Undone/);
+    assert.doesNotMatch(toast, /cannot be undone|Nothing was moved/);
+    const placed = await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const walk = node => {
+        if (node.id === 'oak') return { parentId: node.parentId, title: node.title, url: node.url };
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const shelf = (function find(node) {
+        if (node.id === 'shelf') return { id: node.id, title: node.title };
+        for (const child of node.children || []) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      })(tree[0]);
+      const oak = walk(tree[0]);
+      const history = (window.testData.history || []).filter(item => item && item.bookmarkId === 'oak');
+      return { oak, shelf, undone: history.map(item => Boolean(item.undone)), count: history.length };
+    });
+    assert.equal(placed.oak.parentId, 'shelf');
+    assert.equal(placed.oak.title, 'Oak page');
+    assert.equal(placed.oak.url, 'https://pair.example/oak');
+    assert.equal(placed.shelf.title, 'Shelf renamed');
+    assert.deepEqual(placed.undone, [true]);
+    assert.equal(placed.count, 1);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Oak');
+    const back = page.locator('#library-list .bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: /^Oak page$/ }) });
+    await back.waitFor();
+    assert.equal(await back.count(), 1);
+    const backPath = await back.locator('.bookmark-path').innerText();
+    assert.match(backPath, /Shelf renamed/);
+    assert.doesNotMatch(backPath, /Drawer/);
+    const scopeName = await page.locator('#scope-select option:checked').innerText();
+    assert.match(scopeName, /Shelf renamed/);
+    assert.equal(requests.some(url => !url.startsWith('http://127.0.0.1:')), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('a refused bookmark grant keeps the view chosen while access was off', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
