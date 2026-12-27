@@ -8893,6 +8893,9 @@ async function checkLinks() {
   if (controller) return toast(t('healthAlreadyRunning'));
   if (wholeLibraryHasNoBookmarks()) return toast(emptyLibraryImportCopy(), { key: 'emptyLibraryGuide' });
   if (!scopedBookmarks.length) return toast(t('noData'));
+  const openedScopeId = $('#scope-select')?.value || 'all';
+  const openedScopeName = libraryScopePath();
+  const openedScopeTotal = scopedBookmarks.length;
   if (!(await confirmHealthCheck())) return;
   try {
     const granted = await chrome.permissions.request({ origins:['http://*/*','https://*/*'] });
@@ -8924,7 +8927,7 @@ async function checkLinks() {
   if (progressNode) delete progressNode.dataset.healthHold;
   const latest = await chrome.storage.local.get({protectionRules:{}}); protectionRules = latest.protectionRules;
   const live = flattenBookmarks(await chrome.bookmarks.getTree()); folderMap = new Map(live.folders.map(item=>[item.id,item]));
-  const selectedIds = new Set(scopedBookmarks.map(item=>item.id));
+  const selectedIds = new Set(scopeFromLoadedTree(openedScopeId).bookmarks.map(item=>item.id));
   const eligible = live.bookmarks.filter(item => selectedIds.has(item.id) && !hasRule(item,'noCheck'));
   const plan = healthRunPlan(eligible.length);
   const items = eligible.slice(0, plan.planned);
@@ -8938,9 +8941,9 @@ async function checkLinks() {
   let inFlight = 0;
   const openIds = new Set();
   let cursor = 0;
-  const runScopeId = $('#scope-select')?.value || 'all';
-  const runScopeName = libraryScopePath();
-  const runScopeTotal = scopedBookmarks.length;
+  const runScopeId = openedScopeId;
+  const runScopeName = openedScopeName;
+  const runScopeTotal = openedScopeTotal;
   const progressDetail = (stopped) => ({
     handled: counts.looked + counts.skipped + counts.failed, planned: items.length,
     looked: counts.looked, skipped: counts.skipped, failed: counts.failed, broken,

@@ -29156,6 +29156,122 @@ test('a batch move confirm keeps the blocked count it opened with after another 
   }
 });
 
+test('a cancelled link check rerun keeps the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'slow', title: 'Slow page', url: 'https://slow.example/wait', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+        { id: 'reed-two', title: 'Reed two', url: 'https://other.example/reed-two', parentId: 'drawer', index: 1 },
+        { id: 'reed-three', title: 'Reed three', url: 'https://other.example/reed-three', parentId: 'drawer', index: 2 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      window.fetch = (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href });
+        if (href.includes('slow.example')) return new Promise(() => {});
+        if (href.includes('pair.example') || href.includes('other.example')) return Promise.resolve({ status: 204, type: 'basic', redirected: false });
+        if (href.startsWith('http://127.0.0.1') || href.startsWith('http://localhost')) return real(url, options);
+        return Promise.resolve({ status: 204, type: 'basic', redirected: false });
+      };
+    });
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Check links in “Shelf”/);
+    assert.match(await dialog.innerText(), /2 bookmarks/);
+    assert.doesNotMatch(await dialog.innerText(), /Drawer|3 bookmarks/);
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => /still waiting/.test(document.querySelector('#check-progress')?.textContent || ''));
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => /Check stopped/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const stopped = await page.locator('#check-progress').innerText();
+    assert.match(stopped, /starts this scope over/);
+    assert.match(stopped, /This check did not delete a bookmark/);
+    assert.doesNotMatch(stopped, /Drawer/);
+    const beforeRerun = await page.evaluate(() => window.testRequests.filter(item => /example/.test(item.url)).length);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
+    const rerunOpened = await dialog.innerText();
+    assert.match(rerunOpened, /Check links in “Drawer”/);
+    assert.match(rerunOpened, /3 bookmarks/);
+    assert.doesNotMatch(rerunOpened, /Check links in “Shelf”|2 bookmarks/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForTimeout(400);
+    const rerunHeld = await dialog.innerText();
+    assert.match(rerunHeld, /Check links in “Drawer”/);
+    assert.match(rerunHeld, /3 bookmarks/);
+    assert.doesNotMatch(rerunHeld, /Check links in “Shelf”/);
+    await dialog.getByRole('button', { name: '中文' }).click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const rerunZh = await dialog.innerText();
+    assert.match(rerunZh, /检查「Drawer」的链接/);
+    assert.match(rerunZh, /3 条/);
+    assert.doesNotMatch(rerunZh, /检查「Shelf」|2 条|Check links in/);
+    await dialog.getByRole('button', { name: '继续检查' }).click();
+    await page.waitForFunction(() => /检查结束|检查已停下|正在检查/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const rerun = await page.locator('#check-progress').innerText();
+    assert.match(rerun, /这句是「Bookmarks bar \/ Drawer」的检查|这次范围一共 3 条/);
+    assert.match(rerun, /3/);
+    assert.doesNotMatch(rerun, /Shelf|这次范围一共 2 条|那次范围一共 2 条/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="en"]').waitFor();
+    const rerunMoved = await page.locator('#check-progress').innerText();
+    assert.match(rerunMoved, /This line is for “Bookmarks bar \/ Drawer”|This scope has 3 bookmarks|That scope has 3 bookmarks/);
+    assert.doesNotMatch(rerunMoved, /Shelf|2 bookmarks/);
+    const opened = await page.evaluate(before => window.testRequests.slice(before).map(item => item.url), beforeRerun);
+    assert.equal(opened.some(url => url.includes('other.example')), true);
+    assert.equal(opened.some(url => url.includes('pair.example') || url.includes('slow.example')), false);
+    if (await page.locator('#stop-check').isEnabled()) await page.locator('#stop-check').click();
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.equal(requests.some(url => /example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('undo after deleting one bookmark keeps the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');

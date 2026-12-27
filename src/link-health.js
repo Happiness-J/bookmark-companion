@@ -367,7 +367,11 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
       ? (zh ? `还有 ${beyondLimit} 条这次没排上，没有发出检查。` : `${englishHealthCount(beyondLimit, 'bookmark')} ${beyondLimit === 1 ? 'was' : 'were'} not queued this time, so ${beyondLimit === 1 ? 'it was' : 'they were'} not opened. `)
       : '';
     const again = zh ? '可以再检查一次。这次检查没有删除书签。' : 'You can check again. This check did not delete a bookmark.';
-    return zh ? `${namedLine}检查结束。${counts}。${rest}${again}` : `${namedLine}Check finished. ${counts}. ${rest}${again}`;
+    const scope = Math.max(0, Number(scopeTotal) || 0);
+    const scopeLine = !scope ? '' : named
+      ? (zh ? `那次范围一共 ${scope} 条。` : `That scope has ${englishHealthCount(scope, 'bookmark')}. `)
+      : (zh ? `这次范围一共 ${scope} 条。` : `This scope has ${englishHealthCount(scope, 'bookmark')}. `);
+    return zh ? `${namedLine}检查结束。${counts}。${scopeLine}${rest}${again}` : `${namedLine}Check finished. ${counts}. ${scopeLine}${rest}${again}`;
   }
   const open = Math.max(0, Number(inFlight) || 0);
   const waiting = zh
