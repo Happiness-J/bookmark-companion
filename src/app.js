@@ -308,7 +308,7 @@ let folderIndex = buildFolderIndex([], []), folderMap = new Map(), newBookmarkSe
 let metadata = {}, checks = {}, history = [], newBookmarkIds = [], searchEnabled = false, searchReminderActive = false, protectionRules = {}, profiles = [], semanticIndex = null, emptyFolderActions = {}, ruleListsStale = false;
 let bookmarkTree = [];
 let batchSelection = new Set(), suggestionSources = new Map(), batchMoveResult = null, inboxSelection = new Set(), duplicateKeep = new Map(), duplicateSelected = new Set(), duplicateLimit = 100, analysisController = null, analysisKeptSummary = false, analysisKeptTags = false, operationActive = false, semanticActive = false, pendingSemanticNotice = false, semanticController = null, aiSingleActive = false, historyLimit = 100, refreshTimer = null, editingOperation = false, protectionDraft = null, localDataClear = false, localIndexClear = false, pendingPeerIndex = false;
-let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, searchStartedScope = null, scopeBeforeChange = 'all', searchTagOpenedScope = '', scopeGeneration = 0, analysisJobLive = null, importNotice = null;
+let view = 'library', displayLimit = 50, folderLimit = 50, organizeLimit = 100, emptyFolderLimit = 50, inboxLimit = 100, controller = null, runningHealth = null, toastTimer, toastShownAt = 0, aiTargetId = null, searchScopeOverride = false, searchStartedScope = null, scopeBeforeChange = 'all', searchTagOpenedScope = '', searchTagOpenedRows = null, scopeGeneration = 0, analysisJobLive = null, importNotice = null;
 let reviewTemplates = listReviewTemplates([]), activeReviewTemplateId = BUILTIN_REVIEW_TEMPLATES[0].id;
 let localModelPresets = listLocalModelPresets([]), activeLocalPresetId = '';
 const selectionState = createSelectionState();
@@ -1699,13 +1699,18 @@ function translateConfirmDialog(dialog) {
     if (node.dataset.confirmBody === 'searchTagBody' && args && Number.isInteger(args.ready)) {
       const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
       if (!args.openedScope) args.openedScope = args.scopeId || $('#scope-select')?.value || 'all';
-      const fresh = searchTagConfirmFacts(args.tag || '');
+      const looking = $('#scope-select')?.value || 'all';
+      const fresh = args.openedScope === looking ? searchTagConfirmFacts(args.tag || '') : null;
+      if (fresh) searchTagOpenedRows = fresh.readyRows;
       const ready = fresh ? fresh.ready : args.ready;
       const already = fresh ? fresh.already : args.already;
       const protectedCount = fresh ? fresh.protected : args.protected;
       const shown = fresh ? fresh.shown : args.shown;
       const hidden = fresh ? fresh.hidden : args.hidden;
       args = { ...args, ready: phrase(ready), already: phrase(already), alreadyVerb: already === 1 ? 'has' : 'have', protected: phrase(protectedCount), shown, hidden };
+      const openedName = node.dataset.confirmScope || (args.scope && args.scope !== 'all' ? args.scope : '');
+      if (openedName) node.dataset.confirmScope = openedName;
+      node.dataset.confirmRest = openedName && args.openedScope !== looking ? 'search-tag-opened' : '';
       try {
         const stored = JSON.parse(node.dataset.confirmArgs || 'null') || {};
         if (!stored.openedScope) {
@@ -1776,11 +1781,24 @@ function translateConfirmDialog(dialog) {
       try { saved = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { saved = null; }
       rest = settingsStartedLine(saved?.scopeId, rest);
     }
+    if (rest === 'search-tag-opened') {
+      const openedName = node.dataset.confirmScope || '';
+      const lookingNow = $('#scope-select')?.value || 'all';
+      let openedId = '';
+      try { openedId = (JSON.parse(node.dataset.confirmArgs || 'null') || {}).openedScope || ''; } catch { openedId = ''; }
+      rest = openedName
+        ? (language === 'zh'
+          ? (openedId && openedId !== lookingNow ? `这句属于开始时的「${openedName}」，不是现在下拉框里的范围。` : `这句属于「${openedName}」。`)
+          : (openedId && openedId !== lookingNow ? `This line belongs to “${openedName}”, the folder when it started, not whatever the folder menu shows now.` : `This line belongs to “${openedName}”.`))
+        : '';
+    }
     node.textContent = [lead, rest].filter(Boolean).join('\n\n');
     if (node.dataset.confirmBody === 'searchTagBody') {
       let saved = null;
       try { saved = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { saved = null; }
-      const fresh = saved?.tag ? searchTagConfirmFacts(saved.tag) : null;
+      const looking = $('#scope-select')?.value || 'all';
+      const sameFolder = !saved?.openedScope || saved.openedScope === looking;
+      const fresh = sameFolder && saved?.tag ? searchTagConfirmFacts(saved.tag) : null;
       const list = node.parentElement?.querySelector('.confirm-details');
       if (fresh && list) {
         list.replaceChildren();
@@ -1789,6 +1807,8 @@ function translateConfirmDialog(dialog) {
           term.dataset.i18n = 'titleLabel';
           list.append(term, el('dd', '', bookmark.title || ''));
         }
+      } else if (list) {
+        list.querySelectorAll('dt[data-i18n="titleLabel"]').forEach(term => { term.textContent = t('titleLabel'); });
       }
     }
   });
@@ -6101,15 +6121,16 @@ async function tagSearchResults(shown, button, rawTag) {
     titleKey: 'searchTagTitle',
     body,
     bodyKey: 'searchTagBody',
-    bodyArgs: { tag, ready: ready.length, already, alreadyVerb, protected: protectedRows.length, shown: previewCount, hidden: Math.max(0, ready.length - previewCount), max: HEALTH_DELETE_LIMIT, scopeId: $('#scope-select')?.value || 'all' },
+    bodyArgs: { tag, ready: ready.length, already, alreadyVerb, protected: protectedRows.length, shown: previewCount, hidden: Math.max(0, ready.length - previewCount), max: HEALTH_DELETE_LIMIT, scopeId: $('#scope-select')?.value || 'all', scope: libraryScopePath() },
     rows: ready.slice(0, previewCount).map(bookmark => ({ label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title })),
   }))) return toast(t('canceled'));
   if (operationActive) return;
   const savedScope = searchTagOpenedScope || '';
   const scopeNow = $('#scope-select')?.value || 'all';
-  const current = savedScope && savedScope !== scopeNow ? searchTagConfirmFacts(tag) : null;
+  const heldRows = searchTagOpenedRows;
   searchTagOpenedScope = '';
-  const currentReady = current?.readyRows || ready;
+  searchTagOpenedRows = null;
+  const currentReady = savedScope && savedScope !== scopeNow ? (heldRows || ready) : ready;
   if (!currentReady.length) return toast(t('searchTagNone', { protected: language === 'zh' ? (current?.protected || 0) : englishCount(current?.protected || 0, 'bookmark') }), { key: 'searchTagNone' });
   if (currentReady.length > HEALTH_DELETE_LIMIT) return toast(t('searchTagTooMany', { count: currentReady.length, max: HEALTH_DELETE_LIMIT }), { key: 'searchTagTooMany', args: { count: currentReady.length, max: HEALTH_DELETE_LIMIT } });
   const againPreview = addSharedTag(currentReady.map(bookmark => metadata[bookmark.id]), tag);
@@ -8669,6 +8690,7 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
     paragraph.id = 'action-confirm-body';
     if (copy.bodyKey) paragraph.dataset.confirmBody = copy.bodyKey;
     if (copy.bodyArgs) paragraph.dataset.confirmArgs = JSON.stringify(copy.bodyArgs);
+    if (copy.bodyKey === 'searchTagBody' && copy.bodyArgs?.scope && copy.bodyArgs.scope !== 'all') paragraph.dataset.confirmScope = copy.bodyArgs.scope;
     if (bodyRest) paragraph.dataset.confirmRest = bodyRest;
     if (protectedFacts) paragraph.dataset.protectedFacts = JSON.stringify(protectedFacts);
     if (clearCounts) {

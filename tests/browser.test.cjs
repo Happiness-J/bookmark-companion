@@ -25306,7 +25306,7 @@ test('a failed import names the folder count, then a csv export stays separate f
   }
 });
 
-test('a shared tag confirm recounts the folder after the scope changes and the language switches', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+test('a shared tag confirm keeps the folder it opened with after the scope changes and the language switches', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
   const server = createServer((req, res) => {
@@ -25331,7 +25331,7 @@ test('a shared tag confirm recounts the folder after the scope changes and the l
         { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
       ] },
       { id: 'drawer', title: 'Drawer', parentId: '1', children: [
-        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0 },
+        { id: 'aside', title: 'Aside harbor', url: 'https://other.example/aside', parentId: 'drawer', index: 0 },
       ] },
     ] }] }];
     const context = await browser.newContext({ locale: 'en-US' });
@@ -25354,36 +25354,37 @@ test('a shared tag confirm recounts the folder after the scope changes and the l
     await reed().locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
     await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note about ponds');
     await page.locator('#search-input').fill('pair.example');
-    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 4);
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
     await page.locator('#search-shared-tag').fill('pond');
     await page.locator('#search-tag-listed').click();
     await page.locator('#action-confirm').waitFor();
     const opened = await page.locator('#action-confirm').innerText();
-    assert.match(opened, /adds “pond” to 3 bookmarks/);
+    assert.match(opened, /adds “pond” to 2 bookmarks/);
     assert.match(opened, /1 bookmark cannot be moved or removed/);
     assert.match(opened, /Reed page/);
-    assert.match(opened, /Aside page/);
+    assert.doesNotMatch(opened, /Aside harbor/);
     await page.locator('#scope-select').selectOption({ label: 'Bookmarks bar / Drawer' });
     await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     const rewritten = await page.locator('#action-confirm').innerText();
-    assert.match(rewritten, /给 1 条加上“pond”/);
-    assert.match(rewritten, /已经有这个标签，保留原来的写法。不能移动或删除的有 0 条/);
-    assert.match(rewritten, /下面列出 1 条/);
-    assert.match(rewritten, /Aside page/);
-    assert.doesNotMatch(rewritten, /Reed page|Kept page|Held page|3 bookmarks|adds “pond”/);
+    assert.match(rewritten, /给 2 条加上“pond”/);
+    assert.match(rewritten, /不能移动或删除的有 1 条/);
+    assert.match(rewritten, /下面列出 2 条/);
+    assert.match(rewritten, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(rewritten, /Reed page/);
+    assert.doesNotMatch(rewritten, /Aside harbor|给 1 条加上|adds “pond”/);
     await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
-    await page.waitForFunction(() => window.testData.metadata?.aside?.tags?.join() === 'pond');
-    assert.equal(await page.evaluate(() => window.testData.metadata?.reed?.tags), undefined);
-    assert.equal(await page.evaluate(() => window.testData.metadata?.kept?.tags), undefined);
+    await page.waitForFunction(() => window.testData.metadata?.reed?.tags?.join() === 'pond' && window.testData.metadata?.kept?.tags?.join() === 'pond');
+    assert.equal(await page.evaluate(() => window.testData.metadata?.aside?.tags), undefined);
     assert.equal(await page.evaluate(() => window.testData.metadata?.held?.tags), undefined);
     assert.equal(await page.evaluate(() => window.testData.metadata.reed.note), 'reed note about ponds');
     const done = await page.locator('#toast').innerText();
-    assert.match(done, /已给 1 条加上“pond”/);
+    assert.match(done, /已给 0 条加上“pond”/);
     assert.match(done, /0 条本来就有/);
     assert.match(done, /不能移动或删除的 0 条没有加/);
+    assert.match(done, /搜索结果现在 0 条/);
     assert.match(done, /范围是当前范围 1 条/);
-    assert.doesNotMatch(done, /Added|3 bookmarks|已给 3 条/);
+    assert.doesNotMatch(done, /Added|已给 2 条|Aside harbor/);
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
   } finally {
@@ -29802,6 +29803,100 @@ test('a refused bookmark grant keeps the view chosen while access was off', { sk
     assert.equal(stored.newBookmarksSince, before);
     assert.deepEqual(await titles(), ['Elm page', 'Oak page', 'Reed page']);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('batch tag journey keeps the listed results it opened with after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak lantern', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm lantern', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held lantern', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed harbor', url: 'https://pair.example/reed', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { elm: { tags: ['Lantern'], note: 'elm note stays' } };
+      window.testData.protectionRules = { held: { protect: true } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('lantern');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
+    await page.locator('#search-shared-tag').fill('field');
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /adds “field” to 2 bookmarks/);
+    assert.match(opened, /0 bookmarks already have it/);
+    assert.match(opened, /1 bookmark cannot be moved or removed/);
+    assert.match(opened, /Oak lantern/);
+    assert.match(opened, /Elm lantern/);
+    assert.doesNotMatch(opened, /Reed harbor|Drawer/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const shifted = await page.locator('#action-confirm').innerText();
+    assert.match(shifted, /给 2 条加上“field”/);
+    assert.match(shifted, /0 条已经有这个标签/);
+    assert.match(shifted, /不能移动或删除的有 1 条/);
+    assert.match(shifted, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(shifted, /Oak lantern/);
+    assert.doesNotMatch(shifted, /Reed harbor|1 条书签|这会给 0 条/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /已给/.test(document.querySelector('#toast')?.textContent || '') && /field/.test(document.querySelector('#toast')?.textContent || '')).catch(async error => {
+      throw new Error((await page.locator('#toast').innerText().catch(() => '')) + ' | ' + error.message);
+    });
+    const done = await page.locator('#toast').innerText();
+    assert.match(done, /field/);
+    assert.doesNotMatch(done, /Reed harbor/);
+    const stored = await page.evaluate(() => ({
+      oak: window.testData.metadata.oak?.tags || null,
+      elm: window.testData.metadata.elm || null,
+      held: window.testData.metadata.held || null,
+      reed: window.testData.metadata.reed || null,
+    }));
+    assert.deepEqual(stored.oak, ['field']);
+    assert.deepEqual(stored.elm.tags, ['Lantern', 'field']);
+    assert.equal(stored.elm.note, 'elm note stays');
+    assert.equal(stored.held, null);
+    assert.equal(stored.reed, null);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {
