@@ -29155,3 +29155,100 @@ test('a batch move confirm keeps the blocked count it opened with after another 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('undo after deleting one bookmark keeps the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+        { id: 'reed-two', title: 'Reed two', url: 'https://other.example/reed-two', parentId: 'drawer', index: 1 },
+        { id: 'reed-three', title: 'Reed three', url: 'https://other.example/reed-three', parentId: 'drawer', index: 2 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.checks = {
+        oak: { status: 'not-found', httpStatus: 404, checkedAt: 1, checked: [{ status: 'not-found', httpStatus: 404, checkedAt: 1 }] },
+        elm: { status: 'online', httpStatus: 200, checkedAt: 1, checked: [{ status: 'online', httpStatus: 200, checkedAt: 1 }] },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.getByRole('button', { name: 'Did not open' }).click();
+    const row = page.locator('#health-list .bookmark-row', { hasText: 'Oak page' });
+    await row.getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('This scope now has 1'));
+    const removed = await page.locator('#check-progress').innerText();
+    assert.match(removed, /This one is removed/);
+    assert.match(removed, /This scope now has 1/);
+    assert.match(removed, /Saved checks: 1/);
+    assert.doesNotMatch(removed, /now has 4|now has 5|Saved checks: 0/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const switched = await page.locator('#check-progress').innerText();
+    assert.match(switched, /这一条已删除/);
+    assert.match(switched, /开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(switched, /现在 1 条/);
+    assert.match(switched, /已保存的检查结果 1 条/);
+    assert.doesNotMatch(switched, /现在 3 条|现在 4 条|现在 5 条|检查结果 0 条|Drawer/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('已恢复这一条'));
+    const restored = await page.locator('#check-progress').innerText();
+    assert.match(restored, /已恢复这一条/);
+    assert.match(restored, /开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(restored, /现在有 2 条/);
+    assert.match(restored, /已保存的检查结果 2 条/);
+    assert.doesNotMatch(restored, /现在有 3 条|现在有 5 条|Drawer/);
+    const place = await page.evaluate(() => {
+      const walk = nodes => {
+        for (const node of nodes || []) {
+          if (node.url && node.url.includes('pair.example/oak')) return node.parentId;
+          const nested = walk(node.children);
+          if (nested) return nested;
+        }
+        return '';
+      };
+      return walk(window.testTree);
+    });
+    assert.equal(place, 'shelf');
+    assert.equal(requests.some(url => !url.startsWith('http://127.0.0.1:')), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

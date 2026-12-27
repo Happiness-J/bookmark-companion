@@ -1168,16 +1168,43 @@ function protectedDeleteBlockCopy(facts = protectedDeleteFacts(), heldBack = tru
     ? `${lead}当前范围现在 ${scope} 条，其中 ${held} 条不能移动或删除，都留着。操作记录里可以撤销的还有 ${undoable} 条。这次没有撤销它们，也没有再打开地址。`
     : `${lead} This folder now has ${scope}. ${held} cannot be moved or removed and stay. Activity still has ${undoable} that can be undone. This did not undo them, and no address was opened.`;
 }
+function removalProgressScope() {
+  const node = $('#check-progress');
+  let detail = null;
+  try { detail = JSON.parse(node?.dataset.removalProgress || 'null'); } catch { detail = null; }
+  if (!detail || !detail.scopeId) return null;
+  const currentId = $('#scope-select')?.value || 'all';
+  if (detail.scopeId === currentId) return null;
+  const source = scopeFromLoadedTree(detail.scopeId);
+  return {
+    ...detail,
+    scopeMoved: true,
+    bookmarks: source.bookmarks.length,
+    bookmarksSource: source.bookmarks,
+  };
+}
+function removalScopePhrase(detail) {
+  const count = language === 'zh' ? `${detail.bookmarks} 条` : String(detail.bookmarks);
+  if (!detail.scopeMoved) return language === 'zh' ? `当前范围现在 ${count}` : `This scope now has ${detail.bookmarks}`;
+  const name = detail.scopePath || detail.scopeName || '';
+  return language === 'zh'
+    ? `开始时的「${name}」现在 ${count}`
+    : `“${name}”, the folder when this started, now has ${detail.bookmarks}`;
+}
 function removedBookmarkProgress(searchQuery) {
-  const left = scopedBookmarks;
+  const pinned = removalProgressScope();
+  const left = pinned ? pinned.bookmarksSource : scopedBookmarks;
   const summary = summarizeHealthResults(left, checks);
   const groups = findDuplicateGroups(left);
   const groupCount = groups.exact.length + groups.possible.length;
-  const suggestionCount = suggestions().length;
+  const suggestionCount = pinned
+    ? suggestions().filter(item => left.some(bookmark => bookmark.id === item.bookmark?.id)).length
+    : suggestions().length;
   const searchLine = searchQuery ? searchRemovalLine(searchQuery) : '';
+  const place = pinned ? removalScopePhrase(pinned) : (language === 'zh' ? `当前范围现在 ${left.length} 条` : `This scope now has ${left.length}`);
   return language === 'zh'
-    ? `这一条已删除。这次检查没有删除它，是你确认后删的。当前范围现在 ${left.length} 条。已保存的检查结果 ${summary.total} 条，其中失效 ${summary.failed} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面，失效标记也不再算它。${searchLine}`
-    : `This one is removed. This check did not remove it. You confirmed the removal. This scope now has ${left.length}. Saved checks: ${summary.total}, including ${englishCount(summary.failed, 'broken mark')}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included, and its broken mark is not counted. ${searchLine}`;
+    ? `这一条已删除。这次检查没有删除它，是你确认后删的。${place}。已保存的检查结果 ${summary.total} 条，其中失效 ${summary.failed} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面，失效标记也不再算它。${searchLine}`
+    : `This one is removed. This check did not remove it. You confirmed the removal. ${place}. Saved checks: ${summary.total}, including ${englishCount(summary.failed, 'broken mark')}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included, and its broken mark is not counted. ${searchLine}`;
 }
 function rewriteHealthHold(text) {
   const zh = language === 'zh';
@@ -1186,7 +1213,21 @@ function rewriteHealthHold(text) {
     return removedBookmarkProgress(searchQuery);
   }
   if (/已恢复这一条|Restored this one/.test(text)) {
-    if ($('#check-progress')?.dataset.healthRestore === '1') return healthDeleteRestoredCopy();
+    const node = $('#check-progress');
+    if (node?.dataset.healthScopePinned === '1') {
+      let started = null;
+      try { started = JSON.parse(node.dataset.removalProgress || 'null'); } catch { started = null; }
+      const source = scopeFromLoadedTree(started?.scopeId);
+      const summary = summarizeHealthResults(source.bookmarks, checks);
+      const name = started?.scopePath || '';
+      const place = zh
+        ? `开始时的「${name}」现在有 ${source.bookmarks.length} 条`
+        : `“${name}”, the folder when this started, now has ${source.bookmarks.length}`;
+      return zh
+        ? `已恢复这一条。${place}。已保存的检查结果 ${summary.total} 条。这次没有再打开地址。`
+        : `Restored this one. ${place}. Saved checks: ${summary.total}. No address was opened again.`;
+    }
+    if (node?.dataset.healthRestore === '1' || node?.dataset.healthDelete) return healthDeleteRestoredCopy();
     const summary = summarizeHealthResults(scopedBookmarks, checks);
     const suggestionCount = suggestions().length;
     const kept = $('#check-progress')?.dataset.healthRestore === 'kept';
@@ -7302,11 +7343,21 @@ async function undoRemoval(entry, button) {
         node.dataset.healthHold = '1';
         const suggestionCount = suggestions().length;
         const backInSuggestions = suggestions().some(item => item.bookmark.id === restoredId);
+        const bulkRestore = Boolean(node.dataset.healthDelete);
         if (node.dataset.healthDelete) {
           delete node.dataset.healthDelete;
+          delete node.dataset.removalProgress;
           node.dataset.healthRestore = '1';
           node.textContent = healthDeleteRestoredCopy();
-        } else {
+        } else if (node.dataset.removalProgress) {
+          let started = null;
+          try { started = JSON.parse(node.dataset.removalProgress); } catch { started = null; }
+          const currentId = $('#scope-select')?.value || 'all';
+          const movedAway = started && started.scopeId && started.scopeId !== currentId;
+          if (movedAway) node.dataset.healthScopePinned = '1';
+          else delete node.dataset.healthScopePinned;
+        }
+        if (!bulkRestore && node.dataset.healthScopePinned !== '1') {
           node.dataset.healthRestore = keptCheck ? 'kept' : 'none';
           const marked = duplicateHealthFacts().marked;
         const markLine = language === 'zh'
@@ -7319,6 +7370,19 @@ async function undoRemoval(entry, button) {
           : (keptCheck
             ? `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}, ${markLine}The earlier link result stays with it. No address was opened again. Folder suggestions: ${suggestionCount}${backInSuggestions ? '. This one is suggested again' : ''}.`
             : `Restored this one. This scope now has ${scopedBookmarks.length}. Saved checks: ${summary.total}, ${markLine}This one has no new check yet. No address was opened again. Folder suggestions: ${suggestionCount}.`);
+        } else if (node.dataset.healthScopePinned === '1') {
+          let started = null;
+          try { started = JSON.parse(node.dataset.removalProgress || 'null'); } catch { started = null; }
+          const startedScope = scopeFromLoadedTree(started?.scopeId);
+          const startedSummary = summarizeHealthResults(startedScope.bookmarks, checks);
+          const name = started?.scopePath || '';
+          const place = language === 'zh'
+            ? `开始时的「${name}」现在有 ${startedScope.bookmarks.length} 条`
+            : `“${name}”, the folder when this started, now has ${startedScope.bookmarks.length}`;
+          node.dataset.healthRestore = keptCheck ? 'kept' : 'none';
+          node.textContent = language === 'zh'
+            ? `已恢复这一条。${place}。已保存的检查结果 ${startedSummary.total} 条。这次没有再打开地址。`
+            : `Restored this one. ${place}. Saved checks: ${startedSummary.total}. No address was opened again.`;
         }
       }
     });
@@ -9207,6 +9271,7 @@ async function removeCheckedBookmarks(button) {
     const node = $('#check-progress');
     if (node && !controller) {
       node.dataset.healthHold = '1';
+      delete node.dataset.removalProgress;
       node.dataset.healthDelete = JSON.stringify({ removed, skipped });
       node.textContent = healthDeleteDoneCopy(removed, skipped);
     }
@@ -9269,7 +9334,13 @@ async function removeCheckedBookmark(bookmark, button) {
         action: { labelKey: 'restore', run: () => { showView('activity'); const button = document.querySelector('#activity-list .bookmark-row button'); button?.focus(); } }
       });
       const node = $('#check-progress');
-      if (node && !controller) node.dataset.healthHold = '1';
+      if (node && !controller && !node.dataset.healthDelete) {
+        node.dataset.healthHold = '1';
+        node.dataset.removalProgress = JSON.stringify({
+          scopeId: $('#scope-select')?.value || 'all',
+          scopePath: libraryScopePath(),
+        });
+      } else if (node && !controller) node.dataset.healthHold = '1';
       await refresh();
       folderIndex = buildFolderIndex(allBookmarks, allFolders);
       if (view === 'organize' || view === 'inbox') render();
