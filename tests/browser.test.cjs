@@ -28738,3 +28738,188 @@ test('local model preset journey keeps the mark, the folder and the language it 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('analysis queue journey keeps pause, resume and reopen with the folder it started', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+        { id: 'ash', title: 'Ash page', url: 'https://pair.example/ash', parentId: 'drawer', index: 1, dateAdded: 10 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.checks = { oak: { status: 'not-found', kind: 'not-found', checkedAt: 1 } };
+      window.testData.language = 'en';
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('queue-model');
+    await page.locator('#ai-key').fill('queue-key');
+    let releaseBatch;
+    await page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (url, options) => {
+        if (String(url).includes('/chat/completions')) {
+          await new Promise(resolve => { window.releaseAnalysisBatch = resolve; });
+        }
+        return real(url, options);
+      };
+    });
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /This analysis belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(opened, /2 bookmarks/);
+    assert.doesNotMatch(opened, /Reed page|https:\/\/pair\.example/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#action-confirm [data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('打开确认时是「Bookmarks bar / Shelf」') && (document.querySelector('#action-confirm')?.textContent || '').includes('2 条书签'));
+    const openedZh = await page.locator('#action-confirm').innerText();
+    assert.match(openedZh, /条数按现在的下拉框重数，不是打开时的范围/);
+    assert.match(openedZh, /2 条书签/);
+    assert.doesNotMatch(openedZh, /Reed page/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('ai.example')).length), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.textContent || '').includes('Batch 1 is running'));
+    const running = await page.locator('#analysis-progress').innerText();
+    assert.match(running, /This run is the .* from “Bookmarks bar \/ Shelf”/);
+    assert.match(running, /These link results belong to “Bookmarks bar \/ Shelf”/);
+    assert.match(running, /The same scope already has 1 link result/);
+    const runningBatch = await page.locator('#analysis-failures').innerText();
+    assert.match(runningBatch, /Pause stops this batch/);
+    assert.match(runningBatch, /Oak page, Elm page/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('这是开始时「Bookmarks bar / Shelf」里的链接结果') && (document.querySelector('#analysis-failures')?.textContent || '').includes('点「暂停」会停在这一批'));
+    const runningZh = await page.locator('#analysis-progress').innerText();
+    assert.match(runningZh, /这是「Bookmarks bar \/ Shelf」里的 2 条，不是现在下拉框里的范围/);
+    assert.match(runningZh, /其中打不开 1 条/);
+    assert.doesNotMatch(runningZh, /Drawer/);
+    const batchZh = await page.locator('#analysis-failures').innerText();
+    assert.match(batchZh, /第1批正在分析/);
+    assert.doesNotMatch(batchZh, /Drawer|Reed page/);
+    await page.locator('#pause-analysis').evaluate(node => node.click());
+    await page.waitForFunction(() => /已暂停/.test(document.querySelector('#analysis-progress')?.textContent || '') && /你停了这一批/.test(document.querySelector('#analysis-failures')?.textContent || ''));
+    const paused = await page.locator('#analysis-progress').innerText();
+    assert.match(paused, /这是「Bookmarks bar \/ Shelf」里的 2 条，不是现在下拉框里的范围/);
+    assert.match(paused, /失败原因：第1批：这次停在这里/);
+    assert.doesNotMatch(paused, /Drawer/);
+    const pausedBatch = await page.locator('#analysis-failures').innerText();
+    assert.match(pausedBatch, /第1批: 你停了这一批/);
+    assert.match(pausedBatch, /可以点「继续任务」/);
+    assert.match(pausedBatch, /Oak page、Elm page/);
+    assert.doesNotMatch(pausedBatch, /Drawer|Reed page/);
+    const storedPause = await page.evaluate(() => window.testData.analysisJob);
+    assert.equal(storedPause.scopeId, 'shelf');
+    assert.deepEqual(storedPause.failed.map(item => item.code), ['cancelled']);
+    assert.equal(await page.evaluate(() => window.testData.metadata?.oak?.summary), undefined);
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('进度仍属于开始时的「Bookmarks bar / Shelf」'));
+    const inbox = await page.locator('#inbox-count').innerText();
+    assert.match(inbox, /分析已暂停/);
+    assert.match(inbox, /进度仍属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(inbox, /不是还没分析的批次数/);
+    assert.match(inbox, /这是开始时「Bookmarks bar \/ Shelf」里的链接结果/);
+    await context.close();
+    const reopened = await browser.newContext({ locale: 'en-US' });
+    await reopened.addInitScript(() => { window.testGrantDefault = true; });
+    await reopened.addInitScript(chromeMock, tree);
+    await reopened.addInitScript(job => {
+      window.testData.checks = { oak: { status: 'not-found', kind: 'not-found', checkedAt: 1 } };
+      window.testData.analysisJob = job;
+      window.testData.language = 'zh';
+    }, storedPause);
+    const again = await reopened.newPage();
+    installPageDialog(again);
+    again.on('pageerror', error => errors.push(String(error)));
+    again.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await again.goto(`http://127.0.0.1:${port}/index.html`);
+    await again.locator('#workspace').waitFor({ state: 'visible' });
+    await again.locator('#scope-select').selectOption('drawer');
+    await again.locator('[data-view="settings"]').click();
+    await again.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await again.waitForFunction(() => /已暂停/.test(document.querySelector('#analysis-progress')?.textContent || '') && /不是现在下拉框里的范围/.test(document.querySelector('#analysis-progress')?.textContent || ''));
+    const restored = await again.locator('#analysis-progress').innerText();
+    assert.match(restored, /这是「Bookmarks bar \/ Shelf」里的 2 条/);
+    assert.match(restored, /这是开始时「Bookmarks bar \/ Shelf」里的链接结果/);
+    assert.doesNotMatch(restored, /Drawer|重新打开不会自动继续/);
+    await again.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await again.locator('#ai-model').fill('queue-model');
+    await again.locator('#ai-key').fill('queue-key');
+    await again.locator('#resume-analysis').click();
+    await again.locator('#action-confirm').waitFor();
+    const resume = await again.locator('#action-confirm').innerText();
+    assert.match(resume, /这次分析属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(resume, /没完成 1 批/);
+    assert.match(resume, /还没分析 0 批/);
+    assert.match(resume, /这是开始时「Bookmarks bar \/ Shelf」里的链接结果/);
+    assert.doesNotMatch(resume, /Reed page/);
+    await again.locator('#action-confirm [data-confirm-language]').click();
+    await again.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('This analysis belongs to “Bookmarks bar / Shelf”'));
+    const resumeEn = await again.locator('#action-confirm').innerText();
+    assert.match(resumeEn, /not whatever the folder menu shows now/);
+    assert.match(resumeEn, /These link results belong to “Bookmarks bar \/ Shelf”/);
+    assert.match(resumeEn, /Not finished 1 batch/);
+    assert.match(resumeEn, /Not started 0 batches/);
+    assert.doesNotMatch(resumeEn, /Reed page/);
+    await again.clickConfirm(false);
+    await again.waitForFunction(() => !document.querySelector('#action-confirm'));
+    const afterCancel = await again.evaluate(() => ({
+      pending: window.testData.analysisJob.pending.length,
+      failed: window.testData.analysisJob.failed.map(item => item.code),
+      summaries: Object.keys(window.testData.metadata || {}),
+    }));
+    assert.equal(afterCancel.pending, 0);
+    assert.deepEqual(afterCancel.failed, ['cancelled']);
+    assert.deepEqual(afterCancel.summaries, []);
+    const titles = await again.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.title)).sort());
+    assert.deepEqual(titles, ['Ash page', 'Elm page', 'Oak page', 'Reed page']);
+    assert.equal(requests.some(url => /pair\.example|ai\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await reopened.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
