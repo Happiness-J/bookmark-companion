@@ -512,7 +512,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -641,7 +641,8 @@ function syncBookmarkDenial() {
     const searchQuery = $('#search-input')?.value.trim() || args.query || '';
     const recount = searchMoveRecountCopy(searchQuery, args);
     const lead = args.undone ? t('undone') : t('searchMoveDone', { moved: args.moved, left: language === 'zh' ? args.stayed : englishCount(args.stayed, 'bookmark') });
-    toastNode.textContent = [lead, recount, args.importLine].filter(Boolean).join(' ');
+    const started = args.scopeId ? folderMoveStartedLine(args.scopeId, args.scope) : '';
+    toastNode.textContent = [lead, recount, started, args.importLine].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -731,6 +732,11 @@ function syncBookmarkDenial() {
   }
   if (toastNode.dataset.toastKey === 'inboxTemplateSaved' || toastNode.dataset.toastKey === 'inboxTemplateRenamed' || toastNode.dataset.toastKey === 'inboxTemplateDeleted') {
     toastNode.textContent = inboxTemplateDoneCopy(toastNode.dataset.toastKey, args || {});
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'folderMoveDone') {
+    toastNode.textContent = [t('moved'), folderMoveStartedLine(args?.scopeId, args?.scope)].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -1558,6 +1564,9 @@ function translateConfirmDialog(dialog) {
     let args = null;
     try { args = JSON.parse(node.dataset.confirmArgs || 'null'); } catch { args = null; }
     if (node.dataset.confirmBody === 'duplicateBatchProtected' && args && Number.isInteger(args.count)) args = { count: language === 'zh' ? args.count : englishCount(args.count, 'bookmark') };
+    if ((node.dataset.confirmBody === 'moveIntoChild' || node.dataset.confirmBody === 'folderMoveStarted') && args) {
+      node.dataset.confirmRest = folderMoveStartedLine(args.scopeId, args.scope);
+    }
     if (node.dataset.confirmBody === 'searchMoveBody' && args && Number.isInteger(args.movable)) {
       const phrase = value => language === 'zh' ? value : englishCount(value, 'bookmark');
       args = { ...args, movable: phrase(args.movable), protected: phrase(args.protected) };
@@ -1611,7 +1620,17 @@ function translateConfirmDialog(dialog) {
         ...batchAcceptArgs({ left: rawLeft, blocked: rawBlocked }),
       };
     }
-    const lead = node.dataset.confirmBody ? t(node.dataset.confirmBody, args || undefined) : '';
+    if (args?.scopeId && (node.dataset.confirmBody === 'moveIntoChild' || node.dataset.confirmBody === 'folderMoveStarted')) {
+      try {
+        const stored = JSON.parse(node.dataset.confirmArgs || 'null') || {};
+        if (!stored.scopeId) {
+          stored.scopeId = args.scopeId;
+          stored.scope = args.scope;
+          node.dataset.confirmArgs = JSON.stringify(stored);
+        }
+      } catch { /* keep the line already shown */ }
+    }
+    const lead = node.dataset.confirmBody && node.dataset.confirmBody !== 'folderMoveStarted' ? t(node.dataset.confirmBody, args || undefined) : '';
     let rest = node.dataset.confirmRest || '';
     if (rest === 'protected-delete-scope' || rest === 'protected-delete-blocked') {
       let openedFacts = null;
@@ -6168,7 +6187,11 @@ async function moveBookmark(bookmark, folderId, button) {
     return toast(t('moveTargetMissing'));
   }
   const intoChild = folder.path === bookmark.path || folder.path.startsWith(`${bookmark.path} / `);
-  if (!moveBookmark.skipConfirm && !(await confirmAction({ title: t('confirmMove').trim(), titleKey: 'confirmMove', body: intoChild ? t('moveIntoChild') : '', bodyKey: intoChild ? 'moveIntoChild' : '', rows: [{ label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title }, { label: t('from'), labelKey: 'from', value: bookmark.path }, { label: t('to'), labelKey: 'to', value: folder.path }] }))) return toast(t('canceled'));
+  const startedScopeId = $('#scope-select')?.value || 'all';
+  const startedScope = libraryScopePath();
+  const startedLine = folderMoveStartedLine(startedScopeId, startedScope);
+  const confirmBody = [intoChild ? t('moveIntoChild') : '', startedLine].filter(Boolean).join('\n\n');
+  if (!moveBookmark.skipConfirm && !(await confirmAction({ title: t('confirmMove').trim(), titleKey: 'confirmMove', body: confirmBody, bodyKey: intoChild ? 'moveIntoChild' : 'folderMoveStarted', bodyArgs: { scopeId: startedScopeId, scope: startedScope }, bodyRest: startedLine, rows: [{ label: t('titleLabel'), labelKey: 'titleLabel', value: bookmark.title }, { label: t('from'), labelKey: 'from', value: bookmark.path }, { label: t('to'), labelKey: 'to', value: folder.path }] }))) return toast(t('canceled'));
   if (operationActive) return;
   button.disabled = true; operationActive = true;
   let moveAttempted = false;
@@ -6226,8 +6249,9 @@ async function moveBookmark(bookmark, folderId, button) {
     const importLine = importActionLine('move', bookmark.id);
     const fromSuggestion = view === 'organize' || view === 'inbox';
     if (!fromSuggestion) suggestionJourney = null;
-    toast([fromSuggestion ? suggestionJourneyCopy() : t('moved'), followLine, importLine, fromSuggestion ? acceptedLine : ''].filter(Boolean).join(' '), {
-      ...(fromSuggestion ? { key: 'batchSuggestionTags' } : {}),
+    const startedLine = fromSuggestion ? '' : folderMoveStartedLine(startedScopeId, startedScope);
+    toast([fromSuggestion ? suggestionJourneyCopy() : t('moved'), followLine, importLine, fromSuggestion ? acceptedLine : '', startedLine].filter(Boolean).join(' '), {
+      ...(fromSuggestion ? { key: 'batchSuggestionTags' } : { key: 'folderMoveDone', args: { scopeId: startedScopeId, scope: startedScope } }),
       action: { labelKey: 'undo', run: () => { showView('activity'); const button = document.querySelector('#activity-list .bookmark-row button'); button?.focus(); } }
     });
     await noteIndexAfterChange('move', 1, '#library-list');
@@ -6245,6 +6269,18 @@ async function moveBookmark(bookmark, folderId, button) {
     await refresh();
   }
   finally { operationActive = false; }
+}
+
+function folderMoveStartedLine(scopeId, scope) {
+  const looking = $('#scope-select')?.value || 'all';
+  const name = scope || libraryScopePath();
+  const zh = language === 'zh';
+  if (scopeId && scopeId !== looking) {
+    return zh
+      ? `这句属于开始时的「${name}」，不是现在下拉框里的范围。`
+      : `This line belongs to “${name}”, the folder when it started, not whatever the folder menu shows now.`;
+  }
+  return zh ? `这句属于「${name}」。` : `This line belongs to “${name}”.`;
 }
 function reattachRules(rules, fromId, toId) {
   const source = storedRules(rules);

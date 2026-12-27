@@ -27955,3 +27955,183 @@ test('inbox template finish lines stay with the folder and language that saved t
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('a folder rename and move keep the scope and language that started them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+        { id: 'bin', title: 'Bin', parentId: 'shelf', children: [] },
+        { id: 'tray', title: 'Tray', parentId: 'shelf', children: [] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#library-list').getByText('Reed page', { exact: true }).count(), 0);
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.update('shelf', { title: 'Shelf renamed' });
+      window.emitBookmark('changed');
+    });
+    await page.waitForFunction(() => {
+      const option = document.querySelector('#scope-select option[value="shelf"]');
+      return option && option.textContent.includes('Shelf renamed') && document.querySelector('#search-scope-hint')?.textContent.includes('Bookmarks bar / Shelf renamed');
+    });
+    const renamedScope = await page.locator('#search-scope-hint').innerText();
+    assert.match(renamedScope, /Showing “Bookmarks bar \/ Shelf renamed”/);
+    assert.doesNotMatch(renamedScope, /Drawer/);
+    await page.locator('#search-input').fill('Oak');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    const move = page.locator('#library-list .bookmark-row', { hasText: 'Oak page' }).locator('select.move-select');
+    await move.focus();
+    await move.selectOption('drawer');
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /Move this bookmark\?/);
+    assert.match(opened, /From[\s\S]*Bookmarks bar \/ Shelf renamed/);
+    assert.match(opened, /To[\s\S]*Bookmarks bar \/ Drawer/);
+    assert.match(opened, /This line belongs to “Bookmarks bar \/ Shelf renamed”/);
+    assert.doesNotMatch(opened, /开始时|这句属于/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#action-confirm button[data-confirm-language]').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这句属于开始时的「Bookmarks bar \/ Shelf renamed」/.test(document.querySelector('#action-confirm')?.textContent || ''));
+    const shiftedConfirm = await page.locator('#action-confirm').innerText();
+    assert.match(shiftedConfirm, /确认移动此书签？/);
+    assert.match(shiftedConfirm, /不是现在下拉框里的范围/);
+    assert.match(shiftedConfirm, /原位置[\s\S]*Bookmarks bar \/ Shelf renamed/);
+    assert.match(shiftedConfirm, /目标位置[\s\S]*Bookmarks bar \/ Drawer/);
+    assert.doesNotMatch(shiftedConfirm, /Move this bookmark|This line belongs/);
+    await page.locator('#action-confirm .button.primary').click();
+    await page.waitForFunction(() => /这句属于开始时的「Bookmarks bar \/ Shelf renamed」/.test(document.querySelector('#toast')?.textContent || '') && /书签已移动/.test(document.querySelector('#toast')?.textContent || ''));
+    const movedToast = await page.locator('#toast').innerText();
+    assert.match(movedToast, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(movedToast, /Bookmark moved|Drawer/);
+    await page.waitForFunction(() => {
+      const list = document.querySelector('#library-list')?.textContent || '';
+      return list.includes('Oak page') && list.includes('Reed page') && list.includes('Bookmarks bar / Drawer');
+    });
+    const drawerList = await page.locator('#library-list').innerText();
+    assert.match(drawerList, /Oak page/);
+    assert.match(drawerList, /Reed page/);
+    const parents = await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const flat = [];
+      const walk = node => { flat.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url || '' }); (node.children || []).forEach(walk); };
+      walk(tree[0]);
+      return flat;
+    });
+    assert.equal(parents.find(item => item.id === 'oak')?.parentId, 'drawer');
+    assert.equal(parents.find(item => item.id === 'shelf')?.title, 'Shelf renamed');
+    assert.equal(parents.find(item => item.id === 'reed')?.parentId, 'drawer');
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByText('Oak page', { exact: false }).waitFor();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /从 Bookmarks bar \/ Shelf renamed 到 Bookmarks bar \/ Drawer/);
+    assert.match(activity, /目录改名后，原来的文件夹还在，也可以撤销/);
+    assert.doesNotMatch(activity, /From |Moved “/);
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.move('bin', { parentId: 'drawer' });
+      window.emitBookmark('moved');
+    });
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Bin');
+    await page.locator('#library-list').getByText('Bookmarks bar / Drawer / Bin', { exact: true }).waitFor();
+    const binPath = await page.locator('#library-list .bookmark-path').filter({ hasText: 'Bin' }).innerText();
+    assert.equal(binPath, 'Bookmarks bar / Drawer / Bin');
+    assert.equal(await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const walk = node => node.id === 'bin' ? node : (node.children || []).map(walk).find(Boolean);
+      return walk(tree[0])?.parentId;
+    }), 'drawer');
+    const refused = await page.evaluate(async () => {
+      const errors = [];
+      for (const parentId of ['tray', 'shelf']) {
+        try {
+          await window.chrome.bookmarks.move('shelf', { parentId });
+          errors.push('accepted ' + parentId);
+        } catch (error) {
+          errors.push(String(error && error.message || error));
+        }
+      }
+      window.emitBookmark('moved');
+      const tree = await window.chrome.bookmarks.getTree();
+      const walk = node => node.id === 'shelf' ? node : (node.children || []).map(walk).find(Boolean);
+      return { errors, parentId: walk(tree[0])?.parentId, title: walk(tree[0])?.title };
+    });
+    assert.deepEqual(refused.errors, ['invalid destination', 'invalid destination']);
+    assert.equal(refused.parentId, '1');
+    assert.equal(refused.title, 'Shelf renamed');
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && /This line belongs to “Bookmarks bar \/ Shelf renamed”/.test(document.querySelector('#toast')?.textContent || ''));
+    const englishToast = await page.locator('#toast').innerText();
+    assert.match(englishToast, /Bookmark moved/);
+    assert.match(englishToast, /This line belongs to “Bookmarks bar \/ Shelf renamed”/);
+    assert.doesNotMatch(englishToast, /书签已移动|这句属于|Drawer|not whatever the folder menu shows now/);
+    const shelfHint = await page.locator('#search-scope-hint').innerText();
+    assert.match(shelfHint, /Showing “Bookmarks bar \/ Shelf renamed”/);
+    assert.doesNotMatch(shelfHint, /Drawer|正在看/);
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#search-input').fill('Oak');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    const again = page.locator('#library-list .bookmark-row', { hasText: 'Oak page' }).locator('select.move-select');
+    await again.focus();
+    await again.selectOption('shelf');
+    await page.locator('#action-confirm').waitFor();
+    const second = page.locator('#action-confirm .button.primary');
+    await second.click();
+    await page.waitForFunction(() => /Bookmark moved/.test(document.querySelector('#toast')?.textContent || '') && /This line belongs to “Bookmarks bar \/ Drawer”/.test(document.querySelector('#toast')?.textContent || ''));
+    await second.click({ force: true }).catch(() => {});
+    await page.waitForTimeout(250);
+    const still = await page.locator('#toast').innerText();
+    assert.match(still, /Bookmark moved/);
+    assert.match(still, /This line belongs to “Bookmarks bar \/ Drawer”/);
+    assert.deepEqual(await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const walk = node => node.id === 'oak' ? node : (node.children || []).map(walk).find(Boolean);
+      const oak = walk(tree[0]);
+      const history = (window.testData.history || []).filter(item => item && item.bookmarkId === 'oak' && !item.undone);
+      return { parentId: oak?.parentId, moves: history.length };
+    }), { parentId: 'shelf', moves: 2 });
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
