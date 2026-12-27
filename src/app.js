@@ -1674,6 +1674,19 @@ function translateConfirmDialog(dialog) {
       const rawCount = Number.isInteger(args.count) ? args.count : Number(String(args.count).split(' ')[0]);
       const rawLeft = Number.isInteger(args.left) ? args.left : Number(String(args.left).split(' ')[0]);
       const rawBlocked = Number.isInteger(args.blocked) ? args.blocked : 0;
+      let openedScopeId = args.scopeId || '';
+      let openedScope = args.scope || '';
+      try {
+        const stored = JSON.parse(node.dataset.confirmArgs || 'null') || {};
+        if (stored.scopeId) {
+          openedScopeId = stored.scopeId;
+          openedScope = stored.scope || openedScope;
+        } else if (args.scopeId) {
+          stored.scopeId = args.scopeId;
+          stored.scope = args.scope || '';
+          node.dataset.confirmArgs = JSON.stringify(stored);
+        }
+      } catch { /* keep the scope already stored */ }
       args = {
         count: language === 'zh' ? rawCount : englishCount(rawCount, 'bookmark'),
         shown: args.shown,
@@ -1681,6 +1694,7 @@ function translateConfirmDialog(dialog) {
         max: args.max,
         ...batchAcceptArgs({ left: rawLeft, blocked: rawBlocked }),
       };
+      node.dataset.confirmRest = folderMoveStartedLine(openedScopeId, openedScope);
     }
     if (args?.scopeId && (node.dataset.confirmBody === 'moveIntoChild' || node.dataset.confirmBody === 'folderMoveStarted')) {
       try {
@@ -7574,7 +7588,8 @@ async function applySelectedSuggestions() {
     titleArgs: { count: moves.length },
     body: t('batchMoveBody', { count: language === 'zh' ? moves.length : englishCount(moves.length, 'bookmark'), shown: previewCount, hidden: moves.length - previewCount, max: maxMoves, ...batchAcceptArgs({ left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) }) }),
     bodyKey: 'batchMoveBody',
-    bodyArgs: { count: moves.length, shown: previewCount, hidden: moves.length - previewCount, max: maxMoves, left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) },
+    bodyArgs: { count: moves.length, shown: previewCount, hidden: moves.length - previewCount, max: maxMoves, left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection), scopeId: $('#scope-select')?.value || 'all', scope: libraryScopePath() },
+
     rows: moves.slice(0, previewCount).map(item => ({ label: item.title, value: `${item.fromPath} → ${item.toPath}` })),
   }))) return toast(t('batchCancelLeft', batchAcceptArgs({ left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) }, 'cancel')), { key: 'batchCancelLeft', args: { left: batchProtectedLeft(), blocked: blockedSuggestionCount(batchSelection) } });
   const batchScopeId = $('#scope-select')?.value || 'all';

@@ -29041,3 +29041,117 @@ test('fuzzy and content search keep the folder and language that started them', 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a batch move confirm keeps the blocked count it opened with after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'home', title: 'Home', parentId: '1', children: [] },
+      { id: 'locked', title: 'Locked', parentId: '1', children: [] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+        { id: 'reed-held', title: 'Reed held', url: 'https://other.example/held', parentId: 'drawer', index: 1 },
+        { id: 'reed-held-two', title: 'Reed held two', url: 'https://other.example/held-two', parentId: 'drawer', index: 2 },
+        { id: 'reed-held-three', title: 'Reed held three', url: 'https://other.example/held-three', parentId: 'drawer', index: 3 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        oak: { suggestedFolderId: 'home' },
+        elm: { suggestedFolderId: 'home' },
+        held: { suggestedFolderId: 'locked' },
+        reed: { suggestedFolderId: 'home' },
+        'reed-held': { suggestedFolderId: 'locked' },
+        'reed-held-two': { suggestedFolderId: 'locked' },
+        'reed-held-three': { suggestedFolderId: 'locked' },
+      };
+      window.testData.protectionRules = {
+        held: { protect: true },
+        'reed-held': { protect: true },
+        'reed-held-two': { protect: true },
+        'reed-held-three': { protect: true },
+        locked: { protect: true },
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list input[type="checkbox"]').length === 2).catch(async error => {
+      const dump = await page.evaluate(() => document.querySelector('#organize-list')?.innerText || '');
+      throw new Error(error.message + '\\n' + dump.slice(0, 900));
+    });
+    await page.locator('#select-shown-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const opened = await confirm.innerText();
+    assert.match(opened, /Move 2 bookmarks/);
+    assert.match(opened, /1 bookmark cannot be moved or removed/);
+    assert.match(opened, /Oak page/);
+    assert.match(opened, /Elm page/);
+    assert.doesNotMatch(opened, /Held page|Reed page|3 bookmarks cannot/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await confirm.locator('[data-confirm-language]').click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    const switched = await confirm.innerText();
+    assert.match(switched, /移动这 2 条|移动 2 条/);
+    assert.match(switched, /另外 1 条不能移动或删除/);
+    assert.match(switched, /这句属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(switched, /Oak page/);
+    assert.match(switched, /Elm page/);
+    assert.doesNotMatch(switched, /另外 3 条|另外 4 条|bookmarks|Reed page|Reed held/);
+    await confirm.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    const parents = await page.evaluate(() => {
+      const walk = (nodes, id) => {
+        for (const node of nodes || []) {
+          if (node.id === id) return node.parentId;
+          const nested = walk(node.children, id);
+          if (nested) return nested;
+        }
+        return '';
+      };
+      const bar = window.testTree[0].children;
+      return { oak: walk(bar, 'oak'), elm: walk(bar, 'elm'), held: walk(bar, 'held') };
+    });
+    assert.equal(parents.oak, 'shelf');
+    assert.equal(parents.elm, 'shelf');
+    assert.equal(parents.held, 'shelf');
+    assert.equal(requests.some(url => !url.startsWith('http://127.0.0.1:')), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
