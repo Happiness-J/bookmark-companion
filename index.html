@@ -116,6 +116,11 @@
               </details>
             </article>
             <article class="setting-card card">
+              <div class="setting-heading"><span class="setting-icon">⌨</span><div><h3 data-i18n="shortcutTitle">Keyboard shortcut</h3><p data-i18n="shortcutSteps">Open chrome://extensions/shortcuts, find Bookmark Companion, and set Open Bookmark Companion. A profile that was installed before this shortcut was suggested does not pick it up on its own. Alt+Shift+B is reserved by Chrome for the bookmarks bar.</p></div></div>
+              <p id="shortcut-status" class="small" data-i18n="shortcutUnknown">The shortcut for this Chrome profile could not be read.</p>
+              <div class="button-row"><button class="button subtle" id="open-shortcuts" type="button" data-i18n="shortcutOpen">Open the shortcuts page</button><button class="button subtle" id="copy-shortcuts" type="button" data-i18n="shortcutCopy">Copy the shortcuts page address</button></div>
+            </article>
+            <article class="setting-card card">
               <div class="setting-heading"><span class="setting-icon">↥</span><div><h3 data-i18n="dataTitle">Your data</h3><p data-i18n="dataText">Notes, check results and move history stay in this extension. Removing the extension deletes them. Your key is never stored.</p></div></div>
               <p id="permission-status" class="small"></p>
               <p id="clear-kept-status" class="small" hidden></p>

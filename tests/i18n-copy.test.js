@@ -86,6 +86,17 @@ test('acceptance keys show real copy, including test connection and save rule', 
   assert.match(shown('zh', 'welcomeNote'), /撤销书签权限/);
   assert.equal(shown('zh', 'dataTitle'), '你的数据');
   assert.equal(shown('en', 'dataTitle'), 'Your data');
+  assert.equal(shown('zh', 'shortcutTitle'), '快捷键');
+  assert.equal(shown('en', 'shortcutTitle'), 'Keyboard shortcut');
+  assert.match(shown('en', 'shortcutAssigned'), /\{shortcut\}/);
+  assert.match(shown('zh', 'shortcutEmpty'), /还没有/);
+  assert.match(shown('en', 'shortcutSteps'), /chrome:\/\/extensions\/shortcuts/);
+  assert.match(shown('zh', 'shortcutSteps'), /以前装过的档案不会自动/);
+  assert.match(app, /chrome\.commands\?\.getAll/);
+  assert.match(app, /command\.name === '_execute_action'/);
+  assert.match(html, /id="shortcut-status"/);
+  assert.match(html, /id="open-shortcuts"/);
+  assert.match(html, /id="copy-shortcuts"/);
   assert.equal(shown('zh', 'revoke'), '撤销书签权限');
   assert.match(app, /function bookmarksAddedSince/);
   assert.equal(app.includes('item.dateAdded >= data.newBookmarksSince'), false);
