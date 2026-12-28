@@ -134,6 +134,58 @@ export function addSharedTag(entries, value) {
 
 // After undo creates a new bookmark, keep the old note and summary on that
 // new id and drop the old id. A note already on the new id is left alone.
+// Combine notes and tags from a duplicate onto the bookmark that stays.
+// The kept spelling wins. A tag that only differs by case is not added again.
+// A note is appended after a blank line. A summary already on the kept one stays.
+export function mergeDuplicateMetadata(kept, removed) {
+  const current = kept && typeof kept === 'object' && !Array.isArray(kept) ? { ...kept } : {};
+  const incoming = Array.isArray(removed) ? removed : [removed];
+  const notes = [];
+  const keptNote = noteText(current).replace(/\s+$/g, '');
+  if (keptNote.trim()) notes.push(keptNote);
+  const tags = [];
+  const seen = new Set();
+  const pushTag = tag => {
+    const text = String(tag ?? '').trim();
+    if (!text) return false;
+    const key = text.toLocaleLowerCase();
+    if (seen.has(key)) return false;
+    if (tags.length >= TAG_MAX_COUNT) return false;
+    seen.add(key);
+    tags.push(text);
+    return true;
+  };
+  for (const tag of Array.isArray(current.tags) ? current.tags : []) pushTag(tag);
+  let addedTags = 0;
+  let addedNotes = 0;
+  let skippedTags = 0;
+  for (const entry of incoming) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const extra = noteText(entry).trim();
+    const paragraphs = notes.flatMap(note => note.split(/\n\n+/).map(part => part.trim()).filter(Boolean));
+    if (extra && !paragraphs.includes(extra)) {
+      const joined = [...notes, extra].join('\n\n');
+      if (joined.length <= NOTE_MAX_LENGTH) {
+        notes.push(extra);
+        addedNotes += 1;
+      }
+    }
+    for (const tag of Array.isArray(entry.tags) ? entry.tags : []) {
+      if (pushTag(tag)) addedTags += 1;
+      else if (String(tag ?? '').trim()) skippedTags += 1;
+    }
+  }
+  if (notes.length) {
+    current.note = notes.join('\n\n');
+    if (addedNotes) current.noteUpdatedAt = Date.now();
+  }
+  if (tags.length) {
+    current.tags = tags;
+    if (addedTags) current.tagsEdited = true;
+  }
+  return { entry: Object.keys(current).length ? current : null, addedNotes, addedTags, skippedTags };
+}
+
 export function reattachMetadata(metadata, fromId, toId) {
   const source = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
   if (!fromId || !toId || fromId === toId || !source[fromId]) return { ...source };
@@ -141,5 +193,13 @@ export function reattachMetadata(metadata, fromId, toId) {
   const carried = next[fromId];
   delete next[fromId];
   if (!next[toId]) next[toId] = carried;
+  else {
+    const kept = next[toId] && typeof next[toId] === 'object' && !Array.isArray(next[toId]) ? { ...next[toId] } : {};
+    const incoming = carried && typeof carried === 'object' && !Array.isArray(carried) ? carried : {};
+    if (!noteText(kept).trim() && noteText(incoming).trim()) kept.note = incoming.note;
+    if (!Array.isArray(kept.tags) && Array.isArray(incoming.tags)) kept.tags = incoming.tags;
+    if (!(typeof kept.summary === 'string' && kept.summary.trim()) && typeof incoming.summary === 'string') kept.summary = incoming.summary;
+    next[toId] = kept;
+  }
   return next;
 }

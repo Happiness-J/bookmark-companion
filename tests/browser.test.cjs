@@ -3797,12 +3797,16 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
     const carried = await page.evaluate(() => window.testData.metadata);
-    assert.equal(carried.kept, undefined);
-    const restored = Object.values(carried).find(item => item.note === 'pond note');
-    assert.equal(restored.summary, 'hand brief about ponds');
-    assert.equal(restored.summaryEdited, true);
-    assert.equal(restored.tagsEdited, true);
-    assert.deepEqual(restored.tags, ['maple', 'cedar']);
+    const withNote = Object.values(carried).filter(item => item.note === 'pond note');
+    assert.equal(withNote.length, 2);
+    const stayed = withNote.find(item => item.summary === 'hand brief about ponds');
+    const restored = withNote.find(item => item !== stayed);
+    assert.ok(stayed);
+    assert.ok(restored);
+    assert.equal(restored.note, 'pond note');
+    assert.equal(stayed.summaryEdited, true);
+    assert.equal(stayed.tagsEdited, true);
+    assert.deepEqual(stayed.tags, ['maple', 'cedar']);
     await page.locator('[data-view="settings"]').click();
     const dataDownload = page.waitForEvent('download');
     await page.locator('#export-data').click();
@@ -3810,8 +3814,8 @@ test('notes tags and a handwritten summary stay through search, analysis, move a
     const chunks = [];
     for await (const chunk of dataFile) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const exported = Object.values(payload.metadata).find(item => item.note === 'pond note');
-    assert.equal(exported.summary, 'hand brief about ponds');
+    const exported = Object.values(payload.metadata).find(item => item.note === 'pond note' && item.summary === 'hand brief about ponds');
+    assert.ok(exported);
     assert.deepEqual(exported.tags, ['maple', 'cedar']);
     assert.equal('semanticIndex' in payload, false);
     const htmlDownload = page.waitForEvent('download');
@@ -5771,7 +5775,7 @@ test('duplicate groups name the keep choice, notes, tags and a protected bookmar
     assert.match(confirm, /不会删掉这篇笔记/);
     await dialog.getByRole('button', { name: '继续' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 1 条'));
-    assert.equal(await page.evaluate(() => window.testData.metadata.keep.note), '手写笔记');
+    assert.equal(await page.evaluate(() => window.testData.metadata.keep.note), '手写笔记\n\n另一篇笔记');
     await page.locator('[data-view="activity"]').click();
     await page.locator('#activity-list').getByRole('button', { name: '恢复' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已恢复'));
@@ -10613,10 +10617,10 @@ test('duplicate removal says where notes and tags go, then undo brings them back
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 2 条'));
     const toast = await page.locator('#toast').innerText();
     assert.match(toast, /留下的那条，笔记和标签还在这条上/);
-    assert.match(toast, /删掉的 1 条，笔记和标签还跟着那一条/);
-    assert.match(toast, /删掉的 1 条，标签还跟着那一条/);
+    assert.match(toast, /删掉的 1 条，笔记和标签也会并到留下的那条上/);
+    assert.match(toast, /删掉的 1 条，标签也会并到留下的那条上/);
     assert.match(toast, /留下的那条，标签还在这条上/);
-    assert.match(toast, /删掉的 1 条，标签还跟着那一条/);
+    assert.match(toast, /删掉的 1 条，标签也会并到留下的那条上/);
     const progress = await page.locator('#check-progress').innerText();
     assert.match(progress, /已删掉 2 条重复/);
     assert.match(progress, /笔记和标签还在这条上/);
@@ -10628,19 +10632,19 @@ test('duplicate removal says where notes and tags go, then undo brings them back
     const englishProgress = await page.locator('#check-progress').innerText();
     assert.match(englishProgress, /Removed 2 duplicates/);
     assert.match(englishProgress, /stay on the one you kept/);
-    assert.match(englishProgress, /On the 1 removed, the note and the tags stay with that bookmark/);
+    assert.match(englishProgress, /On the 1 removed, the note and the tags are also copied onto the one you kept/);
     assert.match(englishProgress, /The tags stay on the one you kept/);
-    assert.match(englishProgress, /On the 1 removed, the tags stay with that bookmark/);
-    assert.equal((englishProgress.match(/On the 1 removed, the tags stay/g) || []).length, 1);
+    assert.match(englishProgress, /On the 1 removed, the tags are also copied onto the one you kept/);
+    assert.equal((englishProgress.match(/On the 1 removed, the tags are also copied/g) || []).length, 1);
     assert.match(englishProgress, /On the 1 removed, the note and the tags/);
-    assert.equal(await page.evaluate(() => window.testData.metadata['keep-a'].note), 'pond note');
-    assert.deepEqual(await page.evaluate(() => window.testData.metadata['keep-a'].tags), ['maple']);
+    assert.equal(await page.evaluate(() => window.testData.metadata['keep-a'].note), 'pond note\n\ngone note');
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata['keep-a'].tags), ['maple', 'cedar']);
     const afterRemove = await page.evaluate(() => ({
       drop: window.testData.metadata['drop-a'] || null,
       notes: Object.entries(window.testData.metadata).map(([id, item]) => [id, item.note || '', ...(item.tags || [])]),
     }));
     assert.equal(afterRemove.drop, null);
-    assert.equal(afterRemove.notes.some(item => item.includes('gone note')), false);
+    assert.equal(afterRemove.notes.some(item => String(item[1]).includes('gone note')), true);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
     await page.locator('[data-view="activity"]').click();
@@ -11872,17 +11876,19 @@ test('undoing a duplicate removal recounts the group and says where notes and ta
     assert.match(removed, /Removed 1/);
     assert.match(removed, /This scope now has 2/);
     assert.match(removed, /stay on the one you kept/);
-    assert.match(removed, /come back only if you restore it/);
+    assert.match(removed, /also copied onto the one you kept/);
+    assert.match(removed, /The one you kept still has the merged note and tags/);
     assert.match(removed, /Undo counts this scope again/);
     assert.match(await page.locator('#duplicates-list').innerText(), /Showing 1 of 1 group/);
-    assert.equal(await page.evaluate(() => window.testData.metadata.keep.note), 'Kept note');
+    assert.equal(await page.evaluate(() => window.testData.metadata.keep.note), 'Kept note\n\nDropped note');
     assert.equal(await page.evaluate(() => window.testData.metadata.drop), undefined);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('重复组重算后是 1 组'));
     const removedZh = await page.locator('[data-duplicate-status]').innerText();
     assert.match(removedZh, /已删除 1 条/);
     assert.match(removedZh, /笔记和标签还在这条上/);
-    assert.match(removedZh, /只有恢复那一条才会回来/);
+    assert.match(removedZh, /也会并到留下的那条上/);
+    assert.match(removedZh, /留下的那条仍留着合并后的笔记和标签/);
     assert.match(removedZh, /再删仍要先确认|撤销后会按这个范围再数一次/);
     await page.locator('#language-toggle').click();
     await page.locator('[data-view="activity"]').click();
@@ -15253,10 +15259,11 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
     assert.match(status, /已删除 1 条/);
     assert.match(status, /重复组重算后是 0 组/);
     assert.match(status, /还剩有标签 2 条，有笔记 1 条/);
-    assert.match(status, /删掉的标签不另算一条，也不会抄到留下的那条上/);
+    assert.match(status, /删掉的 1 条，标签也会并到留下的那条上/);
+    assert.match(status, /留下的那条仍留着合并后的笔记和标签/);
     assert.match(status, /留下的那条，笔记和标签还在这条上/);
-    assert.match(status, /删掉的 1 条，标签还跟着那一条/);
-    assert.deepEqual(await page.evaluate(() => window.testData.metadata.keep.tags), ['maple']);
+    assert.match(status, /删掉的 1 条，标签也会并到留下的那条上/);
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.keep.tags), ['maple', 'cedar']);
     assert.equal(await page.evaluate(() => window.testData.metadata.drop || null), null);
     await page.locator('#scope-select').selectOption('all');
     await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('还剩有标签 3 条'));
@@ -15267,10 +15274,10 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
     assert.match(english, /Removed 1/);
     assert.match(english, /3 bookmarks still have tags/);
     assert.match(english, /2 bookmarks still have a note/);
-    assert.match(english, /A removed tag is not counted again/);
-    assert.match(english, /not copied onto the one you kept/);
+    assert.match(english, /the tags are also copied onto the one you kept/);
+    assert.match(english, /copied onto the one you kept/);
     assert.match(english, /stay on the one you kept/);
-    assert.match(english, /On the 1 removed, the tags stay with that bookmark/);
+    assert.match(english, /On the 1 removed, the tags are also copied onto the one you kept/);
     await page.locator('#scope-select').selectOption('drawer');
     await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('1 bookmark still has tags'));
     const drawer = await page.locator('[data-duplicate-status]').innerText();
@@ -15286,7 +15293,7 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
     assert.match(undone, /已撤销这次删除/);
     assert.match(undone, /标签回到了这一条上/);
     assert.match(undone, /有笔记 1 条/);
-    assert.match(undone, /删掉的标签不另算一条/);
+    assert.match(undone, /留下的那条仍留着合并后的笔记和标签/);
     const back = await page.evaluate(() => {
       const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
       const twin = shelf.children.find(item => item.title === 'Twin page');
@@ -15299,7 +15306,7 @@ test('removing a duplicate says where its tags go and recounts the ones left', {
     assert.match(englishUndo, /Undid this removal/);
     assert.match(englishUndo, /The tags are back on this one/);
     assert.match(englishUndo, /1 bookmark still has a note/);
-    assert.match(englishUndo, /not copied onto the one you kept/);
+    assert.match(englishUndo, /The one you kept still has the merged note and tags/);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
@@ -24760,12 +24767,12 @@ test('a duplicate confirm keeps note and tag counts after the language switches'
     assert.match(progress, /已保存的检查结果 0 条，其中失效 0 条/);
     assert.match(progress, /留下的那条，链接结果还在/);
     assert.match(progress, /笔记、摘要和标签还在这条上/);
-    assert.match(progress, /笔记和标签还跟着那一条/);
+    assert.match(progress, /笔记和标签也会并到留下的那条上/);
     assert.doesNotMatch(progress, /已保存的检查结果 3 条/);
     assert.doesNotMatch(progress, /其中失效 1 条/);
     const left = await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.title));
     assert.deepEqual(left.sort(), ['Kept open', 'Other gone']);
-    assert.equal(await page.evaluate(() => window.testData.metadata['kept-open'].note), 'reed note');
+    assert.equal(await page.evaluate(() => window.testData.metadata['kept-open'].note), 'reed note\n\ngone note');
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
@@ -27282,7 +27289,7 @@ test('duplicate keep and link-check outcomes stay with the folder that started t
     assert.match(removedLine, /This scope now has 4/);
     assert.match(removedLine, /Duplicate groups were counted again: 0/);
     assert.match(removedLine, /the tags stay on the one you kept/i);
-    assert.match(removedLine, /the note stays with that bookmark/i);
+    assert.match(removedLine, /the note is also copied onto the one you kept/i);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.map(item => item.id).join(',')), 'drop,ok,gone,slow');
     await page.locator('[data-view="activity"]').click();
     await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
@@ -31416,6 +31423,139 @@ test('a thousand fake bookmarks stay searchable, scrollable and selectable', { s
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('removing an exact duplicate and a near duplicate keeps both notes and tags on the one left', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const requests = [];
+  server.on('request', req => requests.push(req.url));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'keep', title: 'Kept page', url: 'https://pair.example/same', parentId: 'shelf', index: 0 },
+        { id: 'drop', title: 'Twin page', url: 'https://pair.example/same#later', parentId: 'shelf', index: 1 },
+        { id: 'near', title: 'Tracked page', url: 'https://pair.example/same?utm_source=mail', parentId: 'shelf', index: 2 },
+        { id: 'solo', title: 'Solo page', url: 'https://pair.example/solo', parentId: 'shelf', index: 3 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'side', title: 'Side page', url: 'https://pair.example/side', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local.set({
+        metadata: {
+          keep: { note: 'pond note', tags: ['maple'] },
+          drop: { note: 'cedar note', tags: ['cedar', 'Maple'] },
+          near: { tags: ['oak'] },
+          solo: { tags: ['birch'] },
+          side: { note: 'side note', tags: ['pine'] },
+        },
+      });
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    await page.locator('.duplicate-group').first().waitFor();
+    const exact = page.locator('.duplicate-group').filter({ hasText: '完全重复' });
+    await exact.getByRole('radio', { name: '留下' }).nth(0).check();
+    await exact.getByRole('button', { name: '删掉其余 1 条' }).click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /也会并到留下的那条上/);
+    assert.match(confirm, /cedar/);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('也会并到留下的那条上'));
+    const status = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(status, /已删除 1 条/);
+    assert.match(status, /重复组重算后是 1 组/);
+    assert.match(status, /还剩有标签 3 条，有笔记 1 条/);
+    assert.match(status, /笔记和标签也会并到留下的那条上/);
+    assert.match(status, /留下的那条仍留着合并后的笔记和标签/);
+    const kept = await page.evaluate(() => window.testData.metadata.keep);
+    assert.equal(kept.note, 'pond note\n\ncedar note');
+    assert.deepEqual(kept.tags, ['maple', 'cedar']);
+    assert.equal(await page.evaluate(() => window.testData.metadata.drop || null), null);
+    await page.locator('#scope-select').selectOption('all');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('还剩有标签 4 条，有笔记 2 条'));
+    assert.match(await page.locator('[data-duplicate-status]').innerText(), /有笔记 2 条/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('copied onto the one you kept'));
+    const english = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(english, /Removed 1/);
+    assert.match(english, /4 bookmarks still have tags/);
+    assert.match(english, /2 bookmarks still have a note/);
+    assert.match(english, /the note and the tags are also copied onto the one you kept/);
+    assert.match(english, /The one you kept still has the merged note and tags/);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').evaluate(node => node.click());
+    const near = page.locator('.duplicate-group').filter({ hasText: '可能重复' });
+    await near.getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('已删除 1 条') && (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('重复组重算后是 0 组'));
+    const nearStatus = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(nearStatus, /还剩有标签 2 条，有笔记 1 条/);
+    assert.match(nearStatus, /标签也会并到留下的那条上/);
+    assert.match(nearStatus, /留下的那条仍留着合并后的笔记和标签/);
+    const both = await page.evaluate(() => window.testData.metadata.keep);
+    assert.deepEqual(both.tags, ['maple', 'cedar', 'oak']);
+    assert.equal(both.note, 'pond note\n\ncedar note');
+    assert.equal(await page.evaluate(() => window.testData.metadata.near || null), null);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator('[data-view="activity"]').evaluate(node => node.click());
+    const tracked = page.locator('#activity-list .bookmark-row', { hasText: 'Tracked page' });
+    await tracked.getByRole('button', { name: '恢复' }).click();
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('还剩有标签 3 条'));
+    const undone = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(undone, /已撤销这次删除/);
+    assert.match(undone, /标签回到了这一条上/);
+    assert.match(undone, /留下的那条仍留着合并后的笔记和标签/);
+    const after = await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const twin = shelf.children.find(item => item.title === 'Tracked page');
+      return {
+        keep: window.testData.metadata.keep,
+        back: twin ? window.testData.metadata[twin.id]?.tags || null : null,
+      };
+    });
+    assert.deepEqual(after.keep.tags, ['maple', 'cedar', 'oak']);
+    assert.equal(after.keep.note, 'pond note\n\ncedar note');
+    assert.deepEqual(after.back, ['oak']);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('still has the merged note and tags'));
+    const englishUndo = await page.locator('[data-duplicate-status]').innerText();
+    assert.match(englishUndo, /Undid this removal/);
+    assert.match(englishUndo, /The tags are back on this one/);
+    assert.match(englishUndo, /The one you kept still has the merged note and tags/);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith('/') || url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));

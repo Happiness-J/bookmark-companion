@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addSharedTag, applyUserNote, applyUserSummary, applyUserTags, hasNote, mergeAnalysisResult, noteText, reattachMetadata, NOTE_MAX_LENGTH, SUMMARY_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
+import { addSharedTag, applyUserNote, applyUserSummary, applyUserTags, hasNote, mergeAnalysisResult, mergeDuplicateMetadata, noteText, reattachMetadata, NOTE_MAX_LENGTH, SUMMARY_MAX_LENGTH, TAG_MAX_COUNT } from '../src/bookmark-notes.js';
 import { searchBookmarks } from '../src/core.js';
 import { fuzzySearchBookmarks, matchReasons } from '../src/fuzzy-search.js';
 
@@ -129,4 +129,23 @@ test('a shared tag is added once, keeps an existing spelling, and refuses the ni
   assert.equal(blocked.reason, 'too-many');
   assert.equal(addSharedTag([first.entry], '  ').ok, false);
   assert.equal(addSharedTag([first.entry], 'x'.repeat(41)).reason, 'too-long');
+});
+
+test('merging a duplicate keeps the kept note and adds a new tag once', () => {
+  const merged = mergeDuplicateMetadata(
+    { note: 'pond note', tags: ['maple'], summary: 'kept brief', tagsEdited: true },
+    [{ note: 'cedar note', tags: ['cedar', 'Maple'] }, { tags: ['oak'] }]
+  );
+  assert.equal(merged.addedNotes, 1);
+  assert.equal(merged.addedTags, 2);
+  assert.equal(merged.skippedTags, 1);
+  assert.equal(merged.entry.note, 'pond note\n\ncedar note');
+  assert.deepEqual(merged.entry.tags, ['maple', 'cedar', 'oak']);
+  assert.equal(merged.entry.summary, 'kept brief');
+  assert.equal(merged.entry.tagsEdited, true);
+  const same = mergeDuplicateMetadata(merged.entry, [{ note: 'cedar note', tags: ['OAK'] }]);
+  assert.equal(same.addedNotes, 0);
+  assert.equal(same.addedTags, 0);
+  assert.equal(same.entry.note, 'pond note\n\ncedar note');
+  assert.deepEqual(same.entry.tags, ['maple', 'cedar', 'oak']);
 });
