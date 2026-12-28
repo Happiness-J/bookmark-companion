@@ -30116,3 +30116,61 @@ test('bookmark html import keeps the starting scope after the folder and languag
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('choosing analyze on a row opens the analysis controls', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 2 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#library-list').getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.waitForFunction(() => document.querySelector('#advanced-settings')?.open === true);
+    assert.equal(await page.locator('#run-ai').isVisible(), true);
+    const selected = await page.locator('#ai-status').innerText();
+    assert.match(selected, /Selected: Guide page/);
+    assert.match(selected, /All bookmarks/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.setViewportSize({ width: 390, height: 700 });
+    assert.equal(await page.locator('#advanced-settings').evaluate(node => node.open), true);
+    assert.equal(await page.locator('#run-ai').isVisible(), true);
+    const zh = await page.locator('#ai-status').innerText();
+    assert.match(zh, /已选择: Guide page/);
+    assert.match(zh, /这次选择属于开始时的「All bookmarks」/);
+    assert.equal(await page.locator('#advanced-settings').evaluate(node => node.open), true);
+    assert.equal(await page.evaluate(() => window.testRequests?.length || 0), 0);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

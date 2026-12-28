@@ -3937,6 +3937,8 @@ function renderLibrary() {
         button.addEventListener('click', () => {
         aiTargetId = bookmark.id;
         showView('settings');
+        const advanced = $('#advanced-settings');
+        if (advanced) advanced.open = true;
         const status = $('#ai-status');
         if (status) {
           status.dataset.selectedTitle = bookmark.title;
