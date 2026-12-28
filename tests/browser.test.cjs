@@ -30400,3 +30400,248 @@ test('link check cancel then rerun keeps the stopped scope in both languages and
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('fake bookmark flow dedupes, moves and deletes with undo, then exports and imports, and renames a folder', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'oak-copy', title: 'Oak copy', url: 'https://pair.example/oak', parentId: 'shelf', index: 1, dateAdded: 10 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 2, dateAdded: 30 },
+        { id: 'bin', title: 'Bin', parentId: 'shelf', children: [] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; window.testDownloads = []; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="duplicates"]').click();
+    const duplicates = page.locator('#duplicates-list');
+    await duplicates.getByText('Oak page').waitFor();
+    await duplicates.getByText('Oak copy').waitFor();
+    assert.equal(await duplicates.getByText('Reed page').count(), 0);
+    const keepNewest = duplicates.getByRole('button', { name: 'Keep the newest on this page' });
+    await keepNewest.click();
+    await page.waitForFunction(() => document.querySelector('#duplicates-list input[type="radio"]:checked')?.value === 'oak');
+    await duplicates.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const dedupeDialog = await page.locator('#action-confirm').innerText();
+    assert.match(dedupeDialog, /Oak copy/);
+    assert.doesNotMatch(dedupeDialog, /Reed page/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed 1/.test(document.querySelector('#toast')?.textContent || ''));
+    const deduped = await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).map(item => item.id).sort();
+    });
+    assert.deepEqual(deduped, ['elm', 'oak', 'reed']);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('page');
+    await page.locator('#search-move-listed').waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 3);
+    await page.locator('#search-new-folder').fill('Crate');
+    await page.locator('#search-make-folder').click();
+    await page.locator('#action-confirm').waitFor();
+    const moveDialog = await page.locator('#action-confirm').innerText();
+    assert.match(moveDialog, /3 bookmarks can move/);
+    assert.doesNotMatch(moveDialog, /Oak copy/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Moved 3/.test(document.querySelector('#toast')?.textContent || ''));
+    const crateId = await page.evaluate(() => {
+      const walk = node => {
+        if (node.title === 'Crate' && node.url === undefined) return node.id;
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return '';
+      };
+      return walk(window.testTree[0]);
+    });
+    assert.ok(crateId);
+    const moved = await page.evaluate(id => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).filter(item => ['oak', 'elm', 'reed'].includes(item.id)).map(item => item.parentId);
+    }, crateId);
+    assert.deepEqual([...new Set(moved)], [crateId]);
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    const oakMove = activity.locator('.bookmark-row', { hasText: 'Moved “Oak page”' });
+    await oakMove.waitFor();
+    const toastBeforeUndo = await page.locator('#toast').innerText();
+    await oakMove.getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(previous => (document.querySelector('#toast')?.textContent || '') !== previous, toastBeforeUndo);
+    const undoToast = await page.locator('#toast').innerText();
+    assert.match(undoToast, /Undone|put back|cannot be undone|Nothing was moved/i);
+    const afterUndoMove = await page.evaluate(() => {
+      const walk = node => node.id === 'oak' ? node : (node.children || []).map(walk).find(Boolean);
+      return walk(window.testTree[0])?.parentId || '';
+    });
+    assert.notEqual(afterUndoMove, crateId);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('Elm');
+    await page.locator('#search-delete-listed').waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const deleteDialog = await page.locator('#action-confirm').innerText();
+    assert.match(deleteDialog, /Elm page/);
+    assert.doesNotMatch(deleteDialog, /Oak page|Reed page/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed 1/.test(document.querySelector('#toast')?.textContent || ''));
+    const gone = await page.evaluate(() => {
+      const walk = node => node.url ? [node.id] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]);
+    });
+    assert.equal(gone.includes('elm'), false);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="activity"]').click();
+    await page.waitForFunction(() => (document.querySelector('#activity-list')?.textContent || '').includes('Elm page'));
+    const activityText = await activity.innerText();
+    assert.match(activityText, /Removed “Elm page”/);
+    const elmRemoval = activity.locator('.bookmark-row', { hasText: 'Elm page' }).first();
+    const toastBeforeRestore = await page.locator('#toast').innerText();
+    await elmRemoval.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(previous => (document.querySelector('#toast')?.textContent || '') !== previous, toastBeforeRestore);
+    const restoreToast = await page.locator('#toast').innerText();
+    assert.match(restoreToast, /Restored|put back|cannot be restored|Nothing was put back/i, restoreToast);
+    const elmBack = await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const node = walk(window.testTree[0]).find(item => item.title === 'Elm page' && item.url === 'https://pair.example/elm');
+      return node ? { parentId: node.parentId, title: node.title, url: node.url } : null;
+    });
+    assert.ok(elmBack, restoreToast);
+    assert.equal(elmBack.parentId, crateId);
+    await page.locator('[data-view="settings"]').click();
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#export-bookmarks').click();
+    const download = await downloadPromise;
+    const exportedPath = `/tmp/p364-fake-bookmarks.html`;
+    await download.saveAs(exportedPath);
+    const exported = readFileSync(exportedPath, 'utf8');
+    assert.match(exported, /NETSCAPE-Bookmark-file-1/);
+    assert.match(exported, /Oak page/);
+    assert.match(exported, /https:\/\/pair\.example\/oak/);
+    assert.match(exported, /Elm page/);
+    assert.match(exported, /Reed page/);
+    assert.doesNotMatch(exported, /Oak copy/);
+    assert.equal((exported.match(/pair\.example\/oak/g) || []).length >= 1, true);
+    const roundTrip = exported.replace('</DL><p>', '<DT><A HREF="https://pair.example/added">Added page</A>\n</DL><p>');
+    await page.evaluate(html => { window.__bookmarkImportOffer = { text: html, size: html.length }; }, roundTrip);
+    await page.locator('#import-bookmarks').click();
+    await page.waitForFunction(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).some(item => item.url === 'https://pair.example/added');
+    });
+    const imported = await page.evaluate(() => {
+      const walk = node => node.url ? [{ title: node.title, url: node.url }] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).filter(item => item.url === 'https://pair.example/added').length;
+    });
+    assert.equal(imported, 1);
+    assert.equal(await page.evaluate(() => { const walk = node => node.url ? [node] : (node.children || []).flatMap(walk); return walk(window.testTree[0]).filter(item => item.url === 'https://pair.example/oak').length; }), 2);
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.update('shelf', { title: 'Shelf renamed' });
+      window.emitBookmark('changed');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#scope-select option')].some(option => option.value === 'shelf' && option.textContent.includes('Shelf renamed')));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#search-input').fill('Oak page');
+    const oakRow = page.locator('#library-list .bookmark-row', { hasText: 'Oak page' }).first();
+    await oakRow.waitFor();
+    await chooseMove(oakRow.locator('select.move-select'), 'drawer');
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Bookmark moved/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.update('shelf', { title: 'Shelf again' });
+      window.emitBookmark('changed');
+    });
+    await page.waitForFunction(() => [...document.querySelectorAll('#scope-select option')].some(option => option.value === 'shelf' && option.textContent.includes('Shelf again')));
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="activity"]').click();
+    const renamedActivity = await activity.innerText();
+    assert.match(renamedActivity, /A renamed folder can still take it back/);
+    const toastBeforeRenameUndo = await page.locator('#toast').innerText();
+    await activity.locator('.bookmark-row').first().getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(previous => {
+      const text = document.querySelector('#toast')?.textContent || '';
+      return text !== previous && /Undone/.test(text);
+    }, toastBeforeRenameUndo);
+    const renamedUndo = await page.locator('#toast').innerText();
+    assert.match(renamedUndo, /Undone/);
+    assert.doesNotMatch(renamedUndo, /cannot be undone|Nothing was moved/);
+    const backInShelf = await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const shelf = (function find(node) {
+        if (node.id === 'shelf') return node;
+        for (const child of node.children || []) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      })(window.testTree[0]);
+      const oaks = walk(window.testTree[0]).filter(item => item.title === 'Oak page');
+      return { shelfTitle: shelf?.title || '', inShelf: oaks.filter(item => item.parentId === 'shelf').length };
+    });
+    assert.equal(backInShelf.shelfTitle, 'Shelf again');
+    assert.equal(backInShelf.inShelf >= 1, true);
+    const finalTree = await page.evaluate(() => {
+      const walk = node => ({
+        id: node.id,
+        title: node.title || '',
+        url: node.url || '',
+        children: (node.children || []).map(walk),
+      });
+      return walk(window.testTree[0]);
+    });
+    const flat = [];
+    const flatten = node => {
+      if (node.url) flat.push(node);
+      (node.children || []).forEach(flatten);
+    };
+    flatten(finalTree);
+    assert.equal(flat.filter(item => item.url === 'https://pair.example/oak').length, 2);
+    assert.equal(flat.filter(item => item.title === 'Elm page' && item.url === 'https://pair.example/elm').length, 2);
+    assert.equal(flat.filter(item => item.title === 'Added page' && item.url === 'https://pair.example/added').length >= 1, true);
+    assert.equal(flat.filter(item => item.title === 'Reed page' && item.url === 'https://other.example/reed').length >= 1, true);
+    assert.equal(requests.some(url => /pair\.example|other\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
