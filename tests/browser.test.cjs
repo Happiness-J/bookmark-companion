@@ -30174,3 +30174,95 @@ test('choosing analyze on a row opens the analysis controls', { skip: (!playwrig
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('search then Enter opens the selected fake bookmark on desktop and a phone width', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+        { id: 'notes', title: 'Notes page', url: 'https://sample.test/notes', parentId: 'shelf', index: 1, dateAdded: 3 },
+        { id: 'script', title: 'Script page', url: 'javascript:alert(1)', parentId: 'shelf', index: 2, dateAdded: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other page', url: 'https://sample.test/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    const opened = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    context.on('page', popup => { opened.push(popup.url()); popup.close().catch(() => {}); });
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('page');
+    await page.locator('#library-list .bookmark-title').first().waitFor();
+    const titles = await page.locator('#library-list .bookmark-title').allTextContents();
+    assert.deepEqual(titles.sort(), ['Guide page', 'Notes page', 'Other page', 'Script page']);
+    const scriptTitle = page.locator('#library-list .bookmark-row', { hasText: 'Script page' }).locator('.bookmark-title');
+    assert.equal(await scriptTitle.evaluate(node => node.tagName), 'SPAN');
+    await page.locator('#search-input').press('ArrowDown');
+    while ((await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText()) !== 'Notes page') {
+      await page.locator('#search-input').press('ArrowDown');
+    }
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.evaluate(() => {
+      window.__openedBookmark = '';
+      document.addEventListener('click', event => {
+        const link = event.target.closest?.('a.bookmark-title');
+        if (!link) return;
+        window.__openedBookmark = link.getAttribute('href') || '';
+        event.preventDefault();
+      }, true);
+    });
+    await page.locator('#search-input').press('Enter');
+    await page.waitForFunction(() => window.__openedBookmark === 'https://sample.test/notes');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] a.bookmark-title').getAttribute('target'), '_blank');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] a.bookmark-title').getAttribute('href'), 'https://sample.test/notes');
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.locator('#search-input').press('ArrowDown');
+    while ((await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText()) !== 'Script page') {
+      await page.locator('#search-input').press('ArrowDown');
+    }
+    const pagesBefore = opened.length;
+    await page.locator('#search-input').press('Enter');
+    await page.waitForTimeout(300);
+    assert.equal(opened.length, pagesBefore);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.setViewportSize({ width: 390, height: 700 });
+    const zhLink = page.locator('#library-list a.bookmark-title', { hasText: 'Notes page' });
+    assert.equal(await zhLink.getAttribute('href'), 'https://sample.test/notes');
+    assert.equal(await zhLink.getAttribute('target'), '_blank');
+    assert.equal(await page.locator('#library-list .bookmark-row', { hasText: 'Script page' }).locator('.bookmark-title').evaluate(node => node.tagName), 'SPAN');
+    assert.match(await page.locator('#search-scope-hint').innerText(), /书签搜索/);
+    assert.equal(await page.evaluate(() => window.testRequests?.length || 0), 0);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
