@@ -31421,3 +31421,177 @@ test('a thousand fake bookmarks stay searchable, scrollable and selectable', { s
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('link check retry names a broken page, a redirect and a timeout apart in both languages and widths', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'gone', title: 'Gone page', url: 'https://gone.example/missing?q=secret', parentId: 'shelf', index: 0, dateAdded: 10 },
+        { id: 'moved', title: 'Moved page', url: 'https://moved.example/old', parentId: 'shelf', index: 1, dateAdded: 20 },
+        { id: 'slow', title: 'Slow page', url: 'https://slow.example/wait', parentId: 'shelf', index: 2, dateAdded: 30 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://aside.example/one', parentId: 'drawer', index: 0, dateAdded: 40 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.evaluate(() => {
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const real = window.fetch;
+      const attempts = { gone: 0, moved: 0, slow: 0 };
+      window.linkAttempts = attempts;
+      window.fetch = (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href, method: options && options.method, redirect: options && options.redirect });
+        if (href.includes('gone.example')) {
+          attempts.gone += 1;
+          return Promise.resolve(new Response('', { status: attempts.gone === 1 ? 404 : 410 }));
+        }
+        if (href.includes('moved.example')) {
+          attempts.moved += 1;
+          return Promise.resolve(new Response('', { status: 302, headers: { location: 'https://moved.example/next' } }));
+        }
+        if (href.includes('slow.example')) {
+          attempts.slow += 1;
+          if (attempts.slow === 1) return new Promise(() => {});
+          return Promise.resolve(new Response('', { status: 200 }));
+        }
+        if (href.startsWith('http://127.0.0.1')) return real(url, options);
+        return Promise.resolve(new Response('', { status: 204 }));
+      };
+    });
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Shelf/);
+    assert.match(await dialog.innerText(), /3 bookmarks/);
+    await page.evaluate(() => {
+      window.__healthTimeouts = [];
+      window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ = callback => { window.__healthTimeouts.push(callback); };
+    });
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (window.__healthTimeouts || []).length >= 1, null, { timeout: 8000 });
+    await page.evaluate(() => {
+      const held = window.__healthTimeouts.splice(0);
+      delete window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__;
+      held.forEach(callback => callback());
+    });
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check finished'), null, { timeout: 8000 });
+    const finished = await page.locator('#check-progress').innerText();
+    assert.match(finished, /Looked at 3/);
+    assert.match(finished, /did not delete a bookmark/);
+    const list = await page.locator('#health-list').innerText();
+    assert.match(list, /Gone page/);
+    assert.match(list, /Did not open/);
+    assert.match(list, /HTTP 404/);
+    assert.match(list, /page is missing/);
+    assert.match(list, /Moved page/);
+    assert.match(list, /Redirected/);
+    assert.match(list, /did not follow/);
+    assert.match(list, /Slow page/);
+    assert.match(list, /took too long/);
+    assert.match(list, /missing\?q=secret/);
+    assert.equal(await page.locator('#health-list .bookmark-row').filter({ hasText: 'Moved page' }).getByRole('button', { name: 'Try this one again' }).count(), 0);
+    const rowText = name => page.locator('#health-list .bookmark-row').filter({ hasText: name }).innerText();
+    const filter = name => page.locator('#health-list .health-filters').getByRole('button', { name, exact: true });
+    await filter('Redirected').click();
+    await page.waitForFunction(() => /1 of 1/.test(document.querySelector('#health-count')?.textContent || ''));
+    const redirectedOnly = await page.locator('#health-list').innerText();
+    assert.match(redirectedOnly, /Moved page/);
+    assert.doesNotMatch(redirectedOnly, /Gone page/);
+    assert.doesNotMatch(redirectedOnly, /Slow page/);
+    await filter('Did not open').click();
+    await page.waitForFunction(() => /2 of 2/.test(document.querySelector('#health-count')?.textContent || ''));
+    const brokenOnly = await page.locator('#health-list').innerText();
+    assert.match(brokenOnly, /Gone page/);
+    assert.match(brokenOnly, /Slow page/);
+    assert.doesNotMatch(brokenOnly, /Moved page/);
+    await filter('All results').click();
+    const gone = page.locator('#health-list .bookmark-row').filter({ hasText: 'Gone page' });
+    await gone.getByRole('button', { name: 'Try this one again' }).click();
+    await page.waitForFunction(() => /Checked only this one/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const goneRetry = await page.locator('#check-progress').innerText();
+    assert.match(goneRetry, /Did not open/);
+    assert.match(goneRetry, /page is gone/);
+    assert.match(goneRetry, /other results stay/);
+    assert.match(goneRetry, /did not delete a bookmark/);
+    assert.doesNotMatch(goneRetry, /took too long/);
+    assert.match(await rowText('Gone page'), /HTTP 410/);
+    assert.match(await rowText('Slow page'), /took too long/);
+    assert.match(await rowText('Moved page'), /Redirected/);
+    const slow = page.locator('#health-list .bookmark-row').filter({ hasText: 'Slow page' });
+    await slow.getByRole('button', { name: 'Try this one again' }).click();
+    await page.waitForFunction(() => /Reachable/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const slowRetry = await page.locator('#check-progress').innerText();
+    assert.match(slowRetry, /Checked only this one: Reachable/);
+    assert.match(slowRetry, /other results stay/);
+    assert.doesNotMatch(slowRetry, /took too long|Did not open/);
+    assert.match(await rowText('Slow page'), /Reachable/);
+    assert.match(await rowText('Gone page'), /page is gone/);
+    const attempts = await page.evaluate(() => window.linkAttempts);
+    assert.deepEqual(attempts, { gone: 2, moved: 1, slow: 2 });
+    const sent = await page.evaluate(() => window.testRequests.filter(item => !String(item.url).startsWith('http://127.0.0.1')));
+    assert.equal(sent.length, 5);
+    assert.equal(sent.every(item => item.method === 'HEAD' && item.redirect === 'manual' && !String(item.url).includes('secret')), true);
+    assert.equal(sent.some(item => String(item.url).includes('aside.example')), false);
+    await page.setViewportSize({ width: 390, height: 760 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /只再查了这一条/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const chinese = await page.locator('#check-progress').innerText();
+    assert.match(chinese, /可达/);
+    assert.match(chinese, /其余结果留着/);
+    assert.match(chinese, /没有删除书签/);
+    const chineseList = await page.locator('#health-list').innerText();
+    assert.match(chineseList, /Gone page/);
+    assert.match(chineseList, /已经移除/);
+    assert.match(chineseList, /Moved page/);
+    assert.match(chineseList, /发生了跳转/);
+    assert.match(chineseList, /Slow page/);
+    assert.match(chineseList, /可达/);
+    assert.match(chineseList, /missing\?q=secret/);
+    assert.doesNotMatch(chineseList, /Drawer|Aside page/);
+    const phone = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    assert.equal(phone, true);
+    const ids = await page.evaluate(() => {
+      const walk = node => node.url ? [node.id] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).sort();
+    });
+    assert.deepEqual(ids, ['aside', 'gone', 'moved', 'slow']);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

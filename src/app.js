@@ -1131,7 +1131,9 @@ async function translate() {
       const held = JSON.parse(progress.dataset.healthNotStarted);
       progress.textContent = healthNotStartedCopy(held.count, held.scope);
     } catch { progress.textContent = healthNotStartedCopy(); }
-  } else if (progress?.dataset.healthProgress && !controller) {
+  } else if (progress?.dataset.healthRetry === '1' && !controller) {
+    rewriteHealthRetry(progress);
+  } else if (progress?.dataset.healthProgress && !controller && progress.dataset.healthRetry !== '1') {
     try {
       const detail = JSON.parse(progress.dataset.healthProgress);
       const place = healthLineScope(detail);
@@ -1277,6 +1279,21 @@ function removedBookmarkProgress(searchQuery) {
   return language === 'zh'
     ? `这一条已删除。这次检查没有删除它，是你确认后删的。${place}。已保存的检查结果 ${summary.total} 条，其中失效 ${summary.failed} 条。重复组现在 ${groupCount} 组。目录建议按剩下的书签重算，现在 ${suggestionCount} 条。删掉的这一条不在里面，失效标记也不再算它。${searchLine}`
     : `This one is removed. This check did not remove it. You confirmed the removal. ${place}. Saved checks: ${summary.total}, including ${englishCount(summary.failed, 'broken mark')}. Duplicate groups: ${groupCount}. Folder suggestions refresh from the bookmarks that remain: ${suggestionCount}. This one is no longer included, and its broken mark is not counted. ${searchLine}`;
+}
+
+function healthRetrySentence(check) {
+  const plain = readableHealthCheck(check) ? healthPlain(check) : null;
+  if (!plain) return '';
+  const why = plain.why ? plain.why.replace(/\s+/g, ' ').trim() : '';
+  return language === 'zh'
+    ? `只再查了这一条：${plain.label}。${why}其余结果留着。这次检查没有删除书签。`
+    : `Checked only this one: ${plain.label}. ${why} The other results stay. This check did not delete a bookmark.`;
+}
+function rewriteHealthRetry(node = $('#check-progress')) {
+  if (!node || node.dataset.healthRetry !== '1') return '';
+  const say = healthRetrySentence(checks[node.dataset.healthRetryId]);
+  if (say) node.textContent = say;
+  return say;
 }
 function rewriteHealthHold(text) {
   const zh = language === 'zh';
@@ -1532,7 +1549,7 @@ async function updateScope({reset = true} = {}) {
       const place = healthLineScope({ ...detail, scopeId: progress.dataset.healthScope });
       progress.textContent = healthProgressLine({ ...detail, ...place, language, stopped: detail.stopped === null ? undefined : detail.stopped });
     } else progress.textContent = '';
-  } else if (progress && !healthRetryActive && progress.dataset.healthHold !== '1' && !progress.dataset.healthNotStarted) progress.textContent = '';
+  } else if (progress && !healthRetryActive && progress.dataset.healthHold !== '1' && !progress.dataset.healthNotStarted && progress.dataset.healthRetry !== '1') progress.textContent = '';
   else if (progress?.dataset.healthNotStarted && !controller) {
     try {
       const held = JSON.parse(progress.dataset.healthNotStarted);
@@ -9371,11 +9388,12 @@ async function retryHealthCheck(bookmark, button) {
     const result = await checkLink(bookmark, { history: previous && previous.status !== 'not-checked' ? previous : undefined });
     checks[bookmark.id] = result;
     await chrome.storage.local.set({ checks });
-    const plain = healthPlain(result);
-    const say = language === 'zh'
-      ? `只再查了这一条：${plain.label}。其余结果留着。这次检查没有删除书签。`
-      : `Checked only this one: ${plain.label}. The other results stay. This check did not delete a bookmark.`;
-    $('#check-progress').textContent = say;
+    const node = $('#check-progress');
+    if (node) {
+      node.dataset.healthRetry = '1';
+      node.dataset.healthRetryId = bookmark.id;
+      rewriteHealthRetry(node);
+    }
     renderHealth();
   } catch (error) {
     const gone = ['LIVE_BOOKMARK_CHANGED', 'LIVE_STATE_CHANGED', 'LIVE_DATA_INVALID', 'LIVE_READ_FAILED'].includes(error?.code);
