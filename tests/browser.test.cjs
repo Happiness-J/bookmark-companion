@@ -31146,3 +31146,136 @@ test('revoking bookmark access explains the empty list, and allowing it again br
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('a thousand fake bookmarks stay searchable, scrollable and selectable', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const children = [];
+    for (let index = 0; index < 1200; index += 1) {
+      children.push({
+        id: `pile-${index}`,
+        title: index === 40 ? 'Needle page' : `Pile page ${index}`,
+        url: `https://sample.test/item/${index}`,
+        parentId: 'shelf',
+        index,
+        dateAdded: 1700000000000 + index,
+      });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const searchStarted = Date.now();
+    await page.locator('#search-input').fill('Pile page');
+    await page.waitForFunction(() => /listed 50 of 1199/.test(document.querySelector('#library-count')?.textContent || ''), null, { timeout: 8000 });
+    const searchMs = Date.now() - searchStarted;
+    const first = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#library-list .bookmark-row').length,
+      nodes: document.querySelectorAll('#library-list *').length,
+      windowed: document.querySelector('#library-list')?.dataset.windowed || '',
+      count: document.querySelector('#library-count')?.textContent || '',
+    }));
+    assert.equal(first.rows, 50);
+    assert.equal(first.windowed, '');
+    assert.match(first.count, /Showing 1199 of 1200/);
+    assert.ok(first.nodes < 2500, `first nodes ${first.nodes}`);
+    await page.locator('#search-input').fill('Needle page');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Needle page'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    await page.locator('#search-input').fill('Pile page');
+    await page.waitForFunction(() => /listed 50 of 1199/.test(document.querySelector('#library-count')?.textContent || ''));
+    const moreStarted = Date.now();
+    for (let step = 0; step < 4; step += 1) await page.locator('#library-list .load-more').click();
+    await page.waitForFunction(() => /listed 250 of 1199/.test(document.querySelector('#library-count')?.textContent || ''));
+    const moreMs = Date.now() - moreStarted;
+    const opened = await page.evaluate(() => ({
+      rows: document.querySelectorAll('#library-list .bookmark-row').length,
+      nodes: document.querySelectorAll('#library-list *').length,
+      windowed: document.querySelector('#library-list')?.dataset.windowed || '',
+      first: document.querySelector('#library-list .bookmark-title')?.textContent || '',
+    }));
+    assert.equal(opened.windowed, '');
+    assert.equal(opened.rows, 250);
+    assert.ok(opened.nodes < 6000, `loaded nodes ${opened.nodes}`);
+    assert.match(opened.first, /Pile page/);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const seen = new Set();
+    const started = Date.now();
+    for (let step = 1; step <= 8; step += 1) {
+      await page.evaluate(distance => {
+        const scroller = document.scrollingElement || document.documentElement;
+        scroller.scrollTop = distance;
+        window.dispatchEvent(new Event('scroll'));
+      }, step * 1800);
+      await page.waitForTimeout(60);
+      const titles = await page.locator('#library-list .bookmark-title').allInnerTexts();
+      titles.forEach(title => seen.add(title));
+    }
+    const scrolled = { seen: seen.size, rows: 0, ms: 0 };
+    scrolled.rows = await page.locator('#library-list .bookmark-row').count();
+    scrolled.ms = Date.now() - started;
+    assert.ok(scrolled.seen > 24, `seen ${scrolled.seen}`);
+    assert.ok(scrolled.rows <= 24, `scrolled rows ${scrolled.rows}`);
+    assert.equal(await page.locator('#library-list').getAttribute('data-windowed'), '1');
+    assert.ok(scrolled.ms < 3000, `scroll ${scrolled.ms}`);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => document.querySelector('#library-list [aria-selected="true"]'));
+    const selected = await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText();
+    assert.match(selected, /Pile page|Needle page/);
+    assert.equal(await page.locator('#library-list').getAttribute('aria-activedescendant'), 'library-result-0');
+    const narrow = await page.evaluate(() => {
+      const width = document.documentElement.scrollWidth;
+      return { width, inner: window.innerWidth, overflow: width > window.innerWidth + 1 };
+    });
+    await page.setViewportSize({ width: 390, height: 760 });
+    const phone = await page.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      rows: document.querySelectorAll('#library-list .bookmark-row').length,
+    }));
+    assert.equal(phone.overflow, false);
+    assert.ok(phone.rows > 0 && phone.rows <= 50);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已列出 250/.test(document.querySelector('#library-count')?.textContent || ''));
+    const chinese = await page.locator('#library-count').innerText();
+    assert.match(chinese, /显示 1199 \/ 共 1200/);
+    assert.match(chinese, /还有 \d+ 条没列出|方向键/);
+    const chinesePhone = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    assert.equal(chinesePhone, true);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.length), 1200);
+    assert.ok(searchMs < 8000 && moreMs < 8000, JSON.stringify({ searchMs, moreMs, scrolled }));
+    assert.equal(narrow.overflow, false);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

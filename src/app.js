@@ -3597,6 +3597,164 @@ function noteDroppedLibraryDrafts(drafts) {
   const args = { scope: libraryScopeName(), note: kinds.has('note'), tag: kinds.has('tag'), summary: kinds.has('summary') };
   toast(libraryDraftDroppedCopy(args), { key: 'libraryDraftDropped', args });
 }
+const LIBRARY_WINDOW = 24;
+const LIBRARY_WINDOW_AFTER = 100;
+let libraryWindowStart = 0;
+let libraryWindowList = [];
+let libraryWindowFrame = 0;
+let libraryWindowPainting = false;
+let libraryWindowHoldTop = null;
+let libraryExactResults = [];
+let libraryDuplicateFacts = null;
+function libraryWindowRange(count, anchor = libraryWindowStart, pinSelection = false) {
+  if (count <= LIBRARY_WINDOW) return { start: 0, end: count };
+  let start = Math.max(0, Math.min(anchor, count - LIBRARY_WINDOW));
+  const selected = selectionState.index;
+  if (pinSelection && selected >= 0 && (selected < start || selected >= start + LIBRARY_WINDOW)) {
+    start = Math.max(0, Math.min(selected - Math.floor(LIBRARY_WINDOW / 3), count - LIBRARY_WINDOW));
+  }
+  return { start, end: Math.min(count, start + LIBRARY_WINDOW) };
+}
+function scheduleLibraryWindow() {
+  if (libraryWindowFrame) return;
+  libraryWindowFrame = requestAnimationFrame(() => {
+    libraryWindowFrame = 0;
+    syncLibraryWindow();
+  });
+}
+function syncLibraryWindow() {
+  const container = $('#library-list');
+  const count = libraryWindowList.length;
+  if (!container || count <= LIBRARY_WINDOW_AFTER) return;
+  const scroller = document.scrollingElement || document.documentElement;
+  if (container.dataset.windowHold === '1') {
+    if (libraryWindowHoldTop == null || Math.abs(scroller.scrollTop - libraryWindowHoldTop) < 160) return;
+    delete container.dataset.windowHold;
+    libraryWindowHoldTop = null;
+  }
+  if (scroller.scrollTop < window.innerHeight && container.dataset.windowed !== '1') return;
+  if (container.dataset.windowed !== '1') container.dataset.windowed = '1';
+  const rowHeight = libraryRowHeight(container);
+  const label = container.querySelector('.list-label');
+  const labelHeight = label?.getBoundingClientRect().height || 0;
+  const listTop = container.getBoundingClientRect().top + scroller.scrollTop + labelHeight;
+  const anchor = Math.max(0, Math.floor((scroller.scrollTop + 80 - listTop) / rowHeight));
+  const range = libraryWindowRange(count, anchor, false);
+  if (range.start === libraryWindowStart && container.querySelectorAll('.bookmark-row').length === range.end - range.start) return;
+  const previous = scroller.scrollTop;
+  libraryWindowStart = range.start;
+  paintLibraryWindow(range);
+  if (Math.abs(scroller.scrollTop - previous) > 1) scroller.scrollTop = previous;
+}
+function libraryRowHeight(container) {
+  const saved = Number(container?.dataset.rowHeight);
+  if (saved > 0) return saved;
+  const sample = container?.querySelector('.bookmark-row');
+  const measured = sample?.getBoundingClientRect().height || 0;
+  const height = Math.max(1, Math.round(measured || 96));
+  if (container && measured) container.dataset.rowHeight = String(height);
+  return height;
+}
+function paintLibraryWindow(range) {
+  const container = $('#library-list');
+  libraryWindowPainting = true;
+  try { paintLibraryWindowBody(range); } finally { libraryWindowPainting = false; }
+}
+function paintLibraryWindowBody(range) {
+  const container = $('#library-list');
+  if (!container || container.dataset.windowed !== '1') return;
+  const drafts = editorDrafts();
+  const query = $('#search-input')?.value.trim() || '';
+  const pageRows = libraryWindowList.slice(range.start, range.end);
+  const focusedId = document.activeElement?.closest?.('.bookmark-row')?.dataset.bookmarkId || '';
+  const label = container.querySelector('.list-label');
+  const more = container.querySelector('.load-more');
+  const rowHeight = libraryRowHeight(container);
+  container.replaceChildren();
+  if (label) container.append(label);
+  const top = el('div', 'library-spacer');
+  top.style.height = `${range.start * rowHeight}px`;
+  container.append(top);
+  libraryRows = [];
+  for (const bookmark of pageRows) appendLibraryBookmark(bookmark, container, query);
+  const bottom = el('div', 'library-spacer');
+  bottom.style.height = `${Math.max(0, libraryWindowList.length - range.end) * rowHeight}px`;
+  container.append(bottom);
+  if (more) container.append(more);
+  highlightLibrarySelection();
+  const visible = new Set(pageRows.map(item => item.id));
+  restoreEditorDrafts(drafts.filter(draft => visible.has(draft.id)));
+  if (focusedId && visible.has(focusedId)) container.querySelector(`[data-bookmark-id="${CSS.escape(focusedId)}"] button, [data-bookmark-id="${CSS.escape(focusedId)}"] a`)?.focus({ preventScroll: true });
+}
+function appendLibraryBookmark(bookmark, container, query) {
+  const { row, main } = bookmarkRow(bookmark);
+  row.dataset.bookmarkId = bookmark.id;
+  if (query) {
+    const reasons = matchReasons(query, bookmark, metadata[bookmark.id], language);
+    const libraryOnly = !libraryExactResults.some(item => item.id === bookmark.id);
+    const why = [
+      ...(reasons.length ? [`${t('libraryMatchIn')} ${reasons.join(language === 'zh' ? '、' : ', ')}`] : []),
+      ...(libraryOnly ? [language === 'zh' ? '只在库里。搜索页和地址栏不列出中间缺字的结果。' : 'Library only. Search pages and the address bar leave out a word with letters missing.'] : []),
+      ...(reasons.includes(language === 'zh' ? '笔记' : 'note')
+        ? [language === 'zh' ? '笔记只在这次书签搜索里。按意思找不拿笔记当命中原因，也不会把这篇笔记写进索引。' : 'This note counts only in this bookmark search. Search by meaning does not use the note as the reason, and does not put this note in the index.']
+        : []),
+      ...(reasons.includes(language === 'zh' ? '标签' : 'tag')
+        ? [language === 'zh' ? '标签只在这次书签搜索里。按意思找不拿标签当命中原因。' : 'This tag counts only in this bookmark search. Search by meaning does not use the tag as the reason.']
+        : []),
+    ];
+    const startedRow = searchStartedLine(language === 'zh');
+    if (startedRow) why.push(startedRow.replace(/这句/, '这行').replace(/This line/, 'This row'));
+    if (why.length) main.append(el('div', 'bookmark-why', why.join(language === 'zh' ? ' · ' : ' · ')));
+    const failedCopy = searchFailedRowCopy(bookmark);
+    if (failedCopy) main.append(el('div', 'bookmark-why search-failed-result', failedCopy));
+    const duplicateCopy = searchDuplicateRowCopy(bookmark, libraryDuplicateFacts);
+    if (duplicateCopy) main.append(el('div', 'bookmark-why search-duplicate-result', duplicateCopy));
+  }
+  if (query) libraryRows.push(row);
+  if (!bookmark.managed) {
+    const actions = el('div', 'bookmark-actions');
+    noteEditor(bookmark, actions);
+    if (normalizeUrl(bookmark.url)) {
+      const button = el('button', 'button subtle small-button', language === 'zh' ? 'AI 分析此条' : 'Analyze with AI');
+      button.addEventListener('click', () => {
+        aiTargetId = bookmark.id;
+        showView('settings');
+        const advanced = $('#advanced-settings');
+        if (advanced) advanced.open = true;
+        const status = $('#ai-status');
+        if (status) {
+          status.dataset.selectedTitle = bookmark.title;
+          status.dataset.analysisScope = JSON.stringify(analysisScopeNow());
+        }
+        const held = rememberAnalysisScope(status);
+        const owned = held?.scope
+          ? (language === 'zh'
+            ? `这次选择属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
+            : `This selection belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`)
+          : '';
+        providerStatus('selected', [`${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`, owned].filter(Boolean).join(' '));
+        $('#ai-endpoint').focus();
+      });
+      actions.append(button);
+    }
+    if (query) {
+      if (hasRule(bookmark, 'protect')) {
+        const blocked = el('p', 'small search-protected-remove', language === 'zh'
+          ? '这一条不能移动或删除。搜索结果里仍列出它，这里没有移动或删除。'
+          : 'This one cannot be moved or removed. It stays in the search results, with no move or delete here.');
+        actions.append(blocked);
+      } else {
+        actions.append(libraryMoveControl(bookmark));
+        const remove = el('button', 'button subtle small-button', t('healthRemove'));
+        remove.type = 'button';
+        remove.addEventListener('click', () => removeCheckedBookmark(bookmark, remove));
+        actions.append(remove);
+      }
+    }
+    if (actions.childElementCount) row.append(actions);
+  }
+  container.append(row);
+}
 function highlightLibrarySelection() {
   const list = $('#library-list');
   const searching = Boolean($('#search-input')?.value.trim());
@@ -3620,7 +3778,8 @@ function highlightLibrarySelection() {
     search.setAttribute('aria-controls', 'library-list');
     search.setAttribute('aria-expanded', active ? 'true' : 'false');
   }
-  libraryRows.forEach((row, index) => {
+  libraryRows.forEach((row, offset) => {
+    const index = libraryWindowStart + offset;
     const selected = index === selectionState.index;
     row.id = `library-result-${index}`;
     if (searching) {
@@ -3633,13 +3792,25 @@ function highlightLibrarySelection() {
     row.classList.toggle('selected', selected);
     if (!selected) return;
     const rect = row.getBoundingClientRect();
-    if (rect.bottom > window.innerHeight - 12) window.scrollBy(0, rect.bottom - window.innerHeight + 12);
-    else if (rect.top < 12) window.scrollBy(0, rect.top - 12);
+    const visible = rect.bottom <= window.innerHeight - 12 && rect.top >= 12 && rect.height > 0;
+    if (visible || libraryWindowPainting) return;
+    const rowHeight = Number(list?.dataset.rowHeight) || rect.height || 96;
+    const scroller = document.scrollingElement || document.documentElement;
+    const labelHeight = list?.querySelector('.list-label')?.getBoundingClientRect().height || 0;
+    const listTop = (list?.getBoundingClientRect().top || 0) + scroller.scrollTop + labelHeight;
+    const target = listTop + index * rowHeight - 24;
+    window.scrollTo(0, Math.max(0, target));
   });
 }
 function openSelectedLibraryBookmark() {
-  const row = libraryRows[selectionState.index];
-  row?.querySelector('a.bookmark-title')?.click();
+  const bookmark = libraryWindowList[selectionState.index];
+  const row = libraryRows.find(item => item.dataset.bookmarkId === bookmark?.id) || libraryRows[selectionState.index - libraryWindowStart];
+  if (!row && bookmark) {
+    const opened = libraryWindowRange(libraryWindowList.length, selectionState.index, true);
+    libraryWindowStart = opened.start;
+    paintLibraryWindow(opened);
+  }
+  (row || libraryRows.find(item => item.dataset.bookmarkId === bookmark?.id))?.querySelector('a.bookmark-title')?.click();
 }
 function librarySortValue() {
   const value = $('#library-sort')?.value;
@@ -3768,7 +3939,7 @@ function renderLibrary() {
   }
   libraryRows = [];
   const keptSelection = selectionState.index;
-  selectionState.reset(query ? Math.min(list.length, displayLimit) : 0);
+  selectionState.reset(query ? list.length : 0);
   if (query && keptSelection >= 0 && keptSelection < selectionState.count) {
     for (let step = 0; step <= keptSelection; step += 1) selectionState.move('ArrowDown');
   }
@@ -3982,79 +4153,22 @@ function renderLibrary() {
     tools.append(cap);
     container.append(tools);
   }
-  if (list.length) container.append(el('div', 'list-label', query ? t('libraryGroupBookmarks') : librarySortLabel()));
-  for (const bookmark of pageRows) {
-    const { row, main } = bookmarkRow(bookmark);
-    row.dataset.bookmarkId = bookmark.id;
-    if (query) {
-      const reasons = matchReasons(query, bookmark, metadata[bookmark.id], language);
-      const libraryOnly = !exactResults.some(item => item.id === bookmark.id);
-      const why = [
-        ...(reasons.length ? [`${t('libraryMatchIn')} ${reasons.join(language === 'zh' ? '、' : ', ')}`] : []),
-        ...(libraryOnly ? [language === 'zh' ? '只在库里。搜索页和地址栏不列出中间缺字的结果。' : 'Library only. Search pages and the address bar leave out a word with letters missing.'] : []),
-        ...(reasons.includes(language === 'zh' ? '笔记' : 'note')
-          ? [language === 'zh' ? '笔记只在这次书签搜索里。按意思找不拿笔记当命中原因，也不会把这篇笔记写进索引。' : 'This note counts only in this bookmark search. Search by meaning does not use the note as the reason, and does not put this note in the index.']
-          : []),
-        ...(reasons.includes(language === 'zh' ? '标签' : 'tag')
-          ? [language === 'zh' ? '标签只在这次书签搜索里。按意思找不拿标签当命中原因。' : 'This tag counts only in this bookmark search. Search by meaning does not use the tag as the reason.']
-          : []),
-      ];
-      const startedRow = searchStartedLine(language === 'zh');
-      if (startedRow) why.push(startedRow.replace(/这句/, '这行').replace(/This line/, 'This row'));
-      if (why.length) main.append(el('div', 'bookmark-why', why.join(language === 'zh' ? ' · ' : ' · ')));
-      const failedCopy = searchFailedRowCopy(bookmark);
-      if (failedCopy) main.append(el('div', 'bookmark-why search-failed-result', failedCopy));
-      const duplicateCopy = searchDuplicateRowCopy(bookmark, duplicateInSearch);
-      if (duplicateCopy) main.append(el('div', 'bookmark-why search-duplicate-result', duplicateCopy));
-    }
-    if (query) libraryRows.push(row);
-    if (!bookmark.managed) {
-      const actions = el('div', 'bookmark-actions');
-      noteEditor(bookmark, actions);
-      if (normalizeUrl(bookmark.url)) {
-        const button = el('button', 'button subtle small-button', language === 'zh' ? 'AI 分析此条' : 'Analyze with AI');
-        button.addEventListener('click', () => {
-        aiTargetId = bookmark.id;
-        showView('settings');
-        const advanced = $('#advanced-settings');
-        if (advanced) advanced.open = true;
-        const status = $('#ai-status');
-        if (status) {
-          status.dataset.selectedTitle = bookmark.title;
-          status.dataset.analysisScope = JSON.stringify(analysisScopeNow());
-        }
-        const held = rememberAnalysisScope(status);
-        const owned = held?.scope
-          ? (language === 'zh'
-            ? `这次选择属于开始时的「${held.scope}」，不是现在下拉框里的范围。`
-            : `This selection belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`)
-          : '';
-        providerStatus('selected', [`${language === 'zh' ? '已选择' : 'Selected'}: ${bookmark.title}`, owned].filter(Boolean).join(' '));
-        $('#ai-endpoint').focus();
-      });
-        actions.append(button);
-      }
-      if (query) {
-        if (hasRule(bookmark, 'protect')) {
-          const blocked = el('p', 'small search-protected-remove', language === 'zh'
-            ? '这一条不能移动或删除。搜索结果里仍列出它，这里没有移动或删除。'
-            : 'This one cannot be moved or removed. It stays in the search results, with no move or delete here.');
-          actions.append(blocked);
-        } else {
-          actions.append(libraryMoveControl(bookmark));
-          const remove = el('button', 'button subtle small-button', t('healthRemove'));
-          remove.type = 'button';
-          remove.addEventListener('click', () => removeCheckedBookmark(bookmark, remove));
-          actions.append(remove);
-        }
-      }
-      if (actions.childElementCount) row.append(actions);
-    }
-    container.append(row);
-  }
-  if (list.length > displayLimit) { const remaining = list.length - displayLimit; const button = el('button', 'load-more', `${t('loadMore')} · ${t('libraryRemaining', { remaining })} (${displayLimit} / ${list.length})`); button.addEventListener('click', () => { displayLimit += 50; renderLibrary(); }); container.append(button); }
+  libraryExactResults = exactResults;
+  libraryDuplicateFacts = duplicateInSearch;
+  libraryWindowList = pageRows;
+  libraryWindowStart = 0;
+  libraryWindowHoldTop = null;
+  delete container.dataset.rowHeight;
+  delete container.dataset.windowed;
+  delete container.dataset.windowHold;
+  const scroller = document.scrollingElement || document.documentElement;
+  if (scroller.scrollTop > 0) scroller.scrollTop = 0;
+  if (pageRows.length) container.append(el('div', 'list-label', query ? t('libraryGroupBookmarks') : librarySortLabel()));
+  for (const bookmark of pageRows) appendLibraryBookmark(bookmark, container, query);
+
+  if (list.length > displayLimit) { const remaining = list.length - displayLimit; const button = el('button', 'load-more', `${t('loadMore')} · ${t('libraryRemaining', { remaining })} (${displayLimit} / ${list.length})`); button.addEventListener('click', () => { const listNode = $('#library-list'); if (listNode) listNode.dataset.windowHold = '1'; displayLimit += 50; renderLibrary(); libraryWindowHoldTop = (document.scrollingElement || document.documentElement).scrollTop; }); container.append(button); }
   highlightLibrarySelection();
-  const visible = new Set(list.slice(0, displayLimit).map(item => item.id));
+  const visible = new Set((container.dataset.windowed === '1' ? pageRows.slice(libraryWindowStart, libraryWindowStart + LIBRARY_WINDOW) : pageRows).map(item => item.id));
   const poolIds = new Set(list.map(item => item.id));
   const detached = drafts.filter(draft => draft.connected !== true);
   const rebuilt = drafts.filter(draft => draft.connected !== false && visible.has(draft.id));
@@ -10593,6 +10707,9 @@ $('#copy-shortcuts').addEventListener('click',()=>copyShortcutsPage());
 $('#scope-select').addEventListener('focus', () => { scopeBeforeChange = $('#scope-select').value || 'all'; });
 $('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;renderLibrary();rewriteExportDuplicateStatus();});
+const onLibraryScroll = () => { const list = $('#library-list'); if (!list) return; if (list.dataset.windowed === '1' || libraryWindowList.length > LIBRARY_WINDOW_AFTER) scheduleLibraryWindow(); };
+window.addEventListener('scroll', onLibraryScroll, { passive: true });
+document.addEventListener('scroll', onLibraryScroll, { passive: true, capture: true });
 $('#search-input').addEventListener('keydown',event=>{
   if (event.key === 'Escape' && $('#search-input').value) {
     event.preventDefault();
@@ -10618,7 +10735,11 @@ $('#search-input').addEventListener('keydown',event=>{
   if (isSelectionKey(event.key)) {
     event.preventDefault();
     selectionState.move(event.key);
-    highlightLibrarySelection();
+    const range = libraryWindowRange(libraryWindowList.length, libraryWindowStart, true);
+    if ($('#library-list')?.dataset.windowed === '1' && (selectionState.index < libraryWindowStart || selectionState.index >= libraryWindowStart + LIBRARY_WINDOW)) {
+      libraryWindowStart = range.start;
+      paintLibraryWindow(range);
+    } else highlightLibrarySelection();
   } else if (selectionState.shouldOpen(event.key)) {
     event.preventDefault();
     openSelectedLibraryBookmark();
