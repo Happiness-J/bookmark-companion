@@ -30974,3 +30974,103 @@ test('theme, language and advanced toggles stay after reload on desktop and a ph
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('sort and the added-since filter stay with the folder after reload and a folder switch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const old = Date.now() - 86400000 * 40;
+    const fresh = Date.now() + 60000;
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+        { id: 'old-shelf', title: 'Older page', url: 'https://sample.test/older', parentId: 'shelf', index: 0, dateAdded: old },
+        { id: 'new-shelf', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 1, dateAdded: fresh },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+        { id: 'drawer-page', title: 'Aside page', url: 'https://sample.test/aside', parentId: 'drawer', index: 0, dateAdded: fresh },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testData = { newBookmarksSince: Date.now() - 86400000 }; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('#library-sort').selectOption('folder');
+    await page.locator('#new-only').check();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => {
+      const count = document.querySelector('#library-count')?.textContent || '';
+      const list = document.querySelector('#library-list')?.innerText || '';
+      return count.includes('1 of 3') && document.querySelector('#scope-select')?.value === 'shelf' && list.includes('Guide page') && !list.includes('Older page');
+    });
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.match(await page.locator('#library-list').innerText(), /Guide page/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Older page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Aside page'), false);
+    const openAgain = async () => {
+      const next = await context.newPage();
+      next.on('pageerror', error => errors.push(String(error)));
+      next.on('request', request => requests.push(request.url()));
+      await next.goto(`http://127.0.0.1:${port}/index.html`);
+      await next.locator('#workspace').waitFor({ state: 'visible' });
+      return next;
+    };
+    let again = await openAgain();
+    await again.waitForFunction(() => document.querySelector('#scope-select')?.value === 'shelf' && document.querySelector('#library-sort')?.value === 'folder' && document.querySelector('#new-only')?.checked === true);
+    assert.match(await again.locator('#library-list').innerText(), /Guide page/);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Older page'), false);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Aside page'), false);
+    await again.locator('#scope-select').selectOption('drawer');
+    await again.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Aside page') && !(document.querySelector('#library-list')?.innerText || '').includes('Guide page'));
+    assert.equal(await again.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await again.locator('#new-only').isChecked(), true);
+    await again.locator('#scope-select').selectOption('shelf');
+    await again.waitForFunction(() => document.querySelector('#scope-select')?.value === 'shelf' && (document.querySelector('#library-list')?.innerText || '').includes('Guide page'));
+    await again.locator('#language-toggle').click();
+    await again.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1');
+    assert.equal(await again.locator('#scope-select').inputValue(), 'shelf');
+    assert.equal(await again.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await again.locator('#new-only').isChecked(), true);
+    assert.match(await again.locator('#library-list').innerText(), /Guide page/);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Older page'), false);
+    await again.setViewportSize({ width: 390, height: 700 });
+    assert.equal(await again.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    await again.close();
+    again = await openAgain();
+    await again.setViewportSize({ width: 390, height: 700 });
+    await again.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#scope-select')?.value === 'shelf');
+    assert.equal(await again.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await again.locator('#new-only').isChecked(), true);
+    assert.match(await again.locator('#library-list').innerText(), /Guide page/);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Older page'), false);
+    assert.equal(await again.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    assert.equal(await again.evaluate(() => JSON.stringify(window.testTree)), before);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

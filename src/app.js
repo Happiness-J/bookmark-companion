@@ -53,6 +53,16 @@ function storedLanguage(value, fallback) {
 function storedLibrarySort(value) {
   return value === 'title' || value === 'folder' ? value : 'recent';
 }
+function storedLibraryScope(value) {
+  return typeof value === 'string' && value && value !== 'all' && value.length <= 80 ? value : 'all';
+}
+function applyStoredLibraryScope(value) {
+  const select = $('#scope-select');
+  if (!select) return;
+  const next = storedLibraryScope(value);
+  select.dataset.pendingScope = next;
+  if ([...select.options].some(option => option.value === next)) select.value = next;
+}
 function storedTheme(value) {
   return value === 'light' || value === 'dark' ? value : 'system';
 }
@@ -1417,10 +1427,13 @@ function paintRunAiLabel() {
     : (eligible > 20 ? `Analyze the first 20 in scope${heldNote}` : `Analyze these ${send} in scope${heldNote}`);
 }
 function updateScopeOptions() {
-  const select = $('#scope-select'); const selected = select.value || 'all';
+  const select = $('#scope-select'); const selected = storedLibraryScope(select.dataset.pendingScope || select.value || 'all');
   select.replaceChildren(); const all = el('option', '', t('all')); all.value = 'all'; select.append(all);
   for (const folder of allFolders) { const option = el('option', '', folder.path); option.value = folder.id; select.append(option); }
-  select.value = [...select.options].some(option => option.value === selected) ? selected : 'all';
+  const chosen = [...select.options].some(option => option.value === selected) ? selected : 'all';
+  select.value = chosen;
+  if (chosen === 'all') delete select.dataset.pendingScope;
+  else select.dataset.pendingScope = chosen;
   const checkButton = $('#check-links');
   if (checkButton) checkButton.textContent = t('checkLinks', { scope: libraryScopeName() });
   const exportButton = $('#export-bookmarks');
@@ -1943,7 +1956,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   await renderPermissionStatus();
   if (!allowed) {
     const keptActivityPage = historyLimit;
-    const kept = await chrome.storage.local.get({ history: [], checks: {}, emptyFolderActions: {}, language, librarySort: 'recent', newOnly: false, theme: 'system', searchEngines: ['google','bing'], analysisPageContent: false, importReport: null, protectionRules: {}, [REVIEW_TEMPLATE_KEY]: [] });
+    const kept = await chrome.storage.local.get({ history: [], checks: {}, emptyFolderActions: {}, language, librarySort: 'recent', newOnly: false, libraryScope: 'all', theme: 'system', searchEngines: ['google','bing'], analysisPageContent: false, importReport: null, protectionRules: {}, [REVIEW_TEMPLATE_KEY]: [] });
     history = storedHistory(kept.history);
     checks = storedObject(kept.checks);
     emptyFolderActions = storedObject(kept.emptyFolderActions);
@@ -1965,6 +1978,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
     if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(kept.librarySort);
     const newOnlyControl = $('#new-only');
     if (newOnlyControl) newOnlyControl.checked = kept.newOnly === true;
+    applyStoredLibraryScope(kept.libraryScope);
     applyTheme(kept.theme);
     const pageContentControl = $('#analysis-page-content');
     if (pageContentControl) pageContentControl.checked = kept.analysisPageContent === true;
@@ -2016,7 +2030,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   // backward compatibility, never used afterwards.
   await metadataWrite;
   await metadataWrite;
-  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, analysisJob: null, semanticProgress: null, importReport: null, language, librarySort: 'recent', newOnly: false, theme: 'system', analysisPageContent: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
+  const data = await chrome.storage.local.get({ metadata: {}, checks: {}, history: [], newBookmarksSince: 0, searchEnabled: false, searchEngines: ['google','bing'], protectionRules: {}, profiles: [], semanticIndex: null, emptyFolderActions: {}, analysisJob: null, semanticProgress: null, importReport: null, language, librarySort: 'recent', newOnly: false, libraryScope: 'all', theme: 'system', analysisPageContent: false, [REVIEW_TEMPLATE_KEY]: [], [LOCAL_PRESET_KEY]: [] });
   if (!importNotice) applyImportReport(data.importReport);
   const notesReport = storedMetadataReport(data.metadata);
   const checkReport = storedCheckReport(data.checks);
@@ -2074,6 +2088,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(data.librarySort);
   const newOnlyControl = $('#new-only');
   if (newOnlyControl) newOnlyControl.checked = data.newOnly === true;
+  applyStoredLibraryScope(data.libraryScope);
   applyTheme(data.theme);
   if (language !== previousLanguage) await translate();
   else await renderPermissionStatus();
@@ -3898,7 +3913,7 @@ function renderLibrary() {
       organizeButton.addEventListener('click', () => { showView('organize'); queueMicrotask(() => document.querySelector('#empty-folder-list button, #empty-folder-list .empty')?.focus?.() || document.querySelector('[data-view="organize"]')?.focus()); });
       const backButton = el('button', 'button subtle small-button', language === 'zh' ? '回到全部书签' : 'Back to all bookmarks');
       backButton.type = 'button';
-      backButton.addEventListener('click', async () => { $('#scope-select').value = 'all'; await updateScope(); });
+      backButton.addEventListener('click', async () => { $('#scope-select').value = 'all'; delete $('#scope-select').dataset.pendingScope; chrome.storage.local.set({ libraryScope: 'all' }).catch(() => {}); await updateScope(); });
       actions.append(organizeButton, backButton);
     }
     if (recentOnly) {
@@ -3928,7 +3943,7 @@ function renderLibrary() {
       main.append(el('div', 'bookmark-why', folderWhy.join(language === 'zh' ? ' · ' : ' · ')));
       row.append(main);
       const button = el('button', 'button subtle small-button', language === 'zh' ? '打开目录' : 'Open folder');
-      button.addEventListener('click', async () => { searchScopeOverride = false; $('#search-input').value = ''; $('#scope-select').value = folder.id; await updateScope(); }); row.append(button); container.append(row);
+      button.addEventListener('click', async () => { searchScopeOverride = false; $('#search-input').value = ''; $('#scope-select').value = folder.id; $('#scope-select').dataset.pendingScope = storedLibraryScope(folder.id); chrome.storage.local.set({ libraryScope: storedLibraryScope(folder.id) }).catch(() => {}); await updateScope(); }); row.append(button); container.append(row);
     }
     if (matchedFolders.length > folderLimit) { const button = el('button', 'load-more', `${language === 'zh' ? '显示更多目录' : 'Show more folders'} (${folderLimit} / ${matchedFolders.length})`); button.addEventListener('click', () => { folderLimit += 50; renderLibrary(); }); container.append(button); }
   }
@@ -10576,7 +10591,7 @@ $('#open-shortcuts').addEventListener('click',()=>openShortcutsPage());
 $('#copy-shortcuts').addEventListener('click',()=>copyShortcutsPage());
 
 $('#scope-select').addEventListener('focus', () => { scopeBeforeChange = $('#scope-select').value || 'all'; });
-$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } scopeBeforeChange = $('#scope-select').value || 'all'; searchScopeOverride = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
+$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;renderLibrary();rewriteExportDuplicateStatus();});
 $('#search-input').addEventListener('keydown',event=>{
   if (event.key === 'Escape' && $('#search-input').value) {
@@ -10756,7 +10771,7 @@ for (const id of ['google','bing','ddg','baidu']) {
     }
   });
 }
-const DEFAULT_VIEW = { language: 'zh', librarySort: 'recent', newOnly: false, searchEngines: ['google', 'bing'], analysisPageContent: false, theme: 'system' };
+const DEFAULT_VIEW = { language: 'zh', librarySort: 'recent', newOnly: false, libraryScope: 'all', searchEngines: ['google', 'bing'], analysisPageContent: false, theme: 'system' };
 function applyViewDefaults() {
   language = DEFAULT_VIEW.language;
   applyTheme(DEFAULT_VIEW.theme);
@@ -11084,6 +11099,12 @@ $('#revoke-bookmarks').addEventListener('click',async()=>{
     await chrome.storage.local.set({searchEnabled:false});
     paintSearchToggle();
     await chrome.permissions.remove({permissions:['bookmarks']});
+    const scopeSelect = $('#scope-select');
+    if (scopeSelect) {
+      scopeSelect.value = 'all';
+      delete scopeSelect.dataset.pendingScope;
+    }
+    await chrome.storage.local.set({ libraryScope: 'all' });
     toast(t('revoked', { page: guidePageName('library') }), { key: 'revoked' });
     await refresh();
     showView('library');
@@ -11629,7 +11650,7 @@ function notePeerProtection(changes) {
 function onStoredViewChanged(changes, area) {
   if (area !== 'local') return;
   const keys = Object.keys(changes);
-  const watched = ['language', 'librarySort', 'newOnly', 'searchEngines', 'analysisPageContent', 'emptyFolderActions', 'metadata', 'history', 'checks', 'semanticRevision', 'protectionRules', 'profiles', 'analysisJob', 'semanticProgress', 'importReport', REVIEW_TEMPLATE_KEY, LOCAL_PRESET_KEY];
+  const watched = ['language', 'librarySort', 'newOnly', 'libraryScope', 'searchEngines', 'analysisPageContent', 'emptyFolderActions', 'metadata', 'history', 'checks', 'semanticRevision', 'protectionRules', 'profiles', 'analysisJob', 'semanticProgress', 'importReport', REVIEW_TEMPLATE_KEY, LOCAL_PRESET_KEY];
   if (!keys.some(key => watched.includes(key))) return;
   const runningOnly = keys.every(key => key === 'semanticProgress' || key === 'analysisJob');
   const analysisSettled = 'analysisJob' in changes && analysisStillRunning(changes.analysisJob.oldValue) && !analysisStillRunning(changes.analysisJob.newValue);
@@ -11652,6 +11673,7 @@ function onStoredViewChanged(changes, area) {
     followStoredView().then(() => refresh({ keepTarget: true })).catch(() => {});
     return;
   }
+  if (keys.length === 1 && keys[0] === 'libraryScope') return;
   scheduleBookmarkRefresh(false);
 }
 function subscribeViewChanges() {
@@ -11729,7 +11751,7 @@ function rewriteOpenImportCopy() {
   }
 }
 async function followStoredView() {
-  const kept = await chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, theme: 'system', searchEngines: ['google', 'bing'], analysisPageContent: false });
+  const kept = await chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, libraryScope: 'all', theme: 'system', searchEngines: ['google', 'bing'], analysisPageContent: false });
   const previous = language;
   const storedViewLanguage = storedLanguage(kept.language, language);
   if (languageChoice) language = languageChoice;
@@ -11739,6 +11761,7 @@ async function followStoredView() {
   if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(kept.librarySort);
   const newOnlyControl = $('#new-only');
   if (newOnlyControl) newOnlyControl.checked = kept.newOnly === true;
+  applyStoredLibraryScope(kept.libraryScope);
   applyTheme(kept.theme);
   const engines = storedSearchEngines(kept.searchEngines);
   for (const id of SEARCH_ENGINE_IDS) {
@@ -11784,7 +11807,7 @@ function applyCarriedLibraryQuery() {
   searchScopeOverride = false;
   searchStartedScope = null;
 }
-chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, theme: 'system' }).then(result => {
+chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, libraryScope: 'all', theme: 'system' }).then(result => {
   applyCarriedLibraryQuery();
   applyTheme(result.theme);
   if (!languageChoice) language = storedLanguage(result.language, language);
@@ -11792,6 +11815,7 @@ chrome.storage.local.get({ language, librarySort: 'recent', newOnly: false, them
   if (sortControl) sortControl.value = appliedLibrarySort = storedLibrarySort(result.librarySort);
   const newOnlyControl = $('#new-only');
   if (newOnlyControl) newOnlyControl.checked = result.newOnly === true;
+  applyStoredLibraryScope(result.libraryScope);
   translate();
   return refresh();
 }).then(async () => {
