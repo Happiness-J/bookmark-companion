@@ -30237,7 +30237,7 @@ test('search then Enter opens the selected fake bookmark on desktop and a phone 
       }, true);
     });
     await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__openedBookmark === 'https://sample.test/notes');
+    await page.waitForFunction(href => window.__openedBookmark === href, await page.locator('#library-list [aria-selected="true"] a.bookmark-title').getAttribute('href'));
     assert.equal(await page.locator('#library-list [aria-selected="true"] a.bookmark-title').getAttribute('target'), '_blank');
     assert.equal(await page.locator('#library-list [aria-selected="true"] a.bookmark-title').getAttribute('href'), 'https://sample.test/notes');
     assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
@@ -30638,6 +30638,112 @@ test('fake bookmark flow dedupes, moves and deletes with undo, then exports and 
     assert.equal(flat.filter(item => item.title === 'Added page' && item.url === 'https://pair.example/added').length >= 1, true);
     assert.equal(flat.filter(item => item.title === 'Reed page' && item.url === 'https://other.example/reed').length >= 1, true);
     assert.equal(requests.some(url => /pair\.example|other\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('keyboard opens the arrow-selected bookmark, and Escape returns focus after the list redraws', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+        { id: 'notes', title: 'Notes page', url: 'https://sample.test/notes', parentId: 'shelf', index: 1, dateAdded: 3 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'other', title: 'Other page', url: 'https://sample.test/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.__openedBookmark = '';
+      document.addEventListener('click', event => {
+        const link = event.target.closest?.('a.bookmark-title');
+        if (!link) return;
+        window.__openedBookmark = link.getAttribute('href') || '';
+        event.preventDefault();
+      }, true);
+    });
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('page');
+    await page.locator('#library-list .bookmark-title').first().waitFor();
+    const order = await page.locator('#library-list .bookmark-title').allTextContents();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    const picked = order[1];
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), picked);
+    assert.notEqual(picked, order[0]);
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__openedBookmark === 'https://sample.test/notes');
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    assert.equal(await page.evaluate(() => document.activeElement?.id || document.activeElement?.className || ''), 'search-input');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+    await page.keyboard.press('ArrowDown');
+    const again = await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText();
+    assert.equal(again, order[0]);
+    const remove = page.locator('#library-list .bookmark-row', { hasText: again }).getByRole('button', { name: 'Remove bookmark' });
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.locator('[data-confirm-language]').evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await page.waitForFunction(title => {
+      const named = [...document.querySelectorAll('#library-list button')].find(node => node.textContent.trim() === 'Remove bookmark' && node.closest('.bookmark-row')?.querySelector('.bookmark-title')?.textContent === title);
+      return Boolean(named) && document.activeElement === named && document.querySelector('#action-confirm') == null;
+    }, again);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.locator('#language-toggle').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.setViewportSize({ width: 390, height: 700 });
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('ArrowUp');
+    const selected = await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText();
+    assert.equal(selected, 'Other page');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__openedBookmark === 'https://sample.test/other');
+    const narrow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
+    assert.equal(narrow, true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

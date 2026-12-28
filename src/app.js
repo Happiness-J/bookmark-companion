@@ -896,9 +896,27 @@ function confirmReturnTarget() {
     index: buttons.indexOf(opener)
   };
 }
+function focusConfirmReturn(target) {
+  if (!target) return false;
+  let opener = null;
+  if (target.bookmarkId && target.index >= 0) {
+    const panel = document.querySelector(`[data-panel="${view}"]`) || document;
+    const row = panel.querySelector(`[data-bookmark-id="${CSS.escape(target.bookmarkId)}"]`)
+      || document.querySelector(`[data-bookmark-id="${CSS.escape(target.bookmarkId)}"]`);
+    opener = row ? [...row.querySelectorAll('button')].filter(button => button.type !== 'checkbox')[target.index] || null : null;
+  }
+  if (!opener && target.id) opener = document.getElementById(target.id);
+  if (!opener || !opener.isConnected) return false;
+  opener.focus();
+  return document.activeElement === opener;
+}
 function restoreConfirmReturn(target) {
   const dialog = document.querySelector('.confirm-dialog');
-  if (!dialog || !target) return;
+  if (!target) return;
+  if (!dialog) {
+    focusConfirmReturn(target);
+    return;
+  }
   let opener = null;
   if (target.bookmarkId && target.index >= 0) {
     const panel = document.querySelector(`[data-panel="${view}"]`) || document;
@@ -1068,6 +1086,7 @@ async function translate() {
   restoreSearchBatchDraft(searchDraft);
   restoreConfirmReturn(confirmTarget);
   restoreConfirmFocus(confirmFocus);
+  if (!confirmTarget && pendingConfirmReturn && focusConfirmReturn(pendingConfirmReturn)) pendingConfirmReturn = null;
   if (selectionFocus) document.getElementById(selectionFocus)?.focus();
   const selectionNode = $('#suggestion-selection');
   if (selectionNode && view === 'organize' && hasBookmarkPermission) {
@@ -2057,6 +2076,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   renderProfiles(); renderLocalModelPresets();
   const keepView = view;
   await updateScope({reset:false});
+  if (pendingConfirmReturn && focusConfirmReturn(pendingConfirmReturn)) pendingConfirmReturn = null;
   if (controller && runningHealth) rewriteRunningHealth();
   if (view !== keepView) showView(keepView);
   const reminderWasOn = searchEnabled;
@@ -8513,6 +8533,7 @@ function holdConfirmFocus(dialog) {
   };
 }
 let confirmInFlight = false;
+let pendingConfirmReturn = null;
 let confirmRewriteSerial = 0;
 const liveConfirmCopy = new Map();
 function currentAnalysisSendFacts(baseUrl) {
@@ -8822,10 +8843,12 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
       settled = true;
       confirmInFlight = false;
       releaseConfirmFocus();
+      pendingConfirmReturn = confirmReturnTarget() || pendingConfirmReturn;
       dialog.remove();
       resolve(accepted);
       const back = dialog.returnFocus || returnFocus;
       if (back && back.isConnected && back !== document.body) back.focus();
+      else if (pendingConfirmReturn) focusConfirmReturn(pendingConfirmReturn);
     };
     const wakeRefresh = () => scheduleBookmarkRefresh(false);
     languageButton.addEventListener('click', () => { switchLanguage(); });
@@ -8987,10 +9010,12 @@ function confirmHealthCheck() {
       if (settled) return;
       settled = true;
       releaseConfirmFocus();
+      pendingConfirmReturn = confirmReturnTarget() || pendingConfirmReturn;
       dialog.remove();
       resolve(accepted);
       const back = dialog.returnFocus || returnFocus;
       if (back && back.isConnected && back !== document.body) back.focus();
+      else if (pendingConfirmReturn) focusConfirmReturn(pendingConfirmReturn);
     };
     languageButton.addEventListener('click', () => { switchLanguage(); queueMicrotask(() => rewriteHealthConfirm(dialog)); });
     cancel.addEventListener('click', () => finish(false));
