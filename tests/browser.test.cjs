@@ -978,6 +978,11 @@ function chromeMock(tree) {
   let granted = Boolean(window.testGrantDefault);
   window.testGrant = value => { granted = value; };
   const data = {};
+  try {
+    const saved = JSON.parse(localStorage.getItem('bookmark-companion-test-store') || '{}');
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) Object.assign(data, saved);
+  } catch { /* a bad test store starts empty */ }
+  const remember = () => { try { localStorage.setItem('bookmark-companion-test-store', JSON.stringify(data)); } catch { /* the page store still works for this document */ } };
   function locate(id, node = window.testTree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
   const bookmarkListeners = new Map();
   window.testTree = tree; window.testData = Object.assign(data, window.testData || {}); window.testRequests = [];
@@ -999,7 +1004,7 @@ function chromeMock(tree) {
   window.chrome = {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item)); if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[]).filter(item => item !== 'bookmarks')], origins:[...(window.testOrigins||[])] }),request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if ((request?.permissions||[]).includes('bookmarks')) granted=true; window.testPermissions = [...new Set([...(window.testPermissions||[]), ...(request?.permissions||[])])]; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; return true; },remove:async request=>{ if (request?.permissions?.includes('bookmarks')) granted=false; return true; }},
-    storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];const before=structuredClone(data);for (const key of names) delete data[key];const changes={};for (const key of names) changes[key]={oldValue:before[key],newValue:undefined};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
+    storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));remember();const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];const before=structuredClone(data);for (const key of names) delete data[key];remember();const changes={};for (const key of names) changes[key]={oldValue:before[key],newValue:undefined};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
     bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
@@ -19736,7 +19741,7 @@ test('keyboard journey tabs through nav, search, settings and a narrow bar', { s
       assert.equal(box.overflow, false, id);
       assert.notEqual(box.outline, 'none');
     }
-    assert.deepEqual(order, ['library', 'organize', 'inbox', 'duplicates', 'health', 'activity', 'settings', 'language-toggle']);
+    assert.deepEqual(order, ['library', 'organize', 'inbox', 'duplicates', 'health', 'activity', 'settings', 'theme-choice']);
     await page.locator('#refresh-button').focus();
     await page.keyboard.press('Space');
     await page.waitForFunction(() => document.querySelector('#library-count')?.textContent.includes('bookmark'));
@@ -30743,6 +30748,99 @@ test('keyboard opens the arrow-selected bookmark, and Escape returns focus after
     await page.waitForFunction(() => window.__openedBookmark === 'https://sample.test/other');
     const narrow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
     assert.equal(narrow, true);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('theme, language and advanced toggles stay after reload on desktop and a phone width', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: '1', index: 0, dateAdded: 4 },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => window.testData.theme === 'dark' && document.documentElement.dataset.theme === 'dark');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1' && window.testData.language === 'zh');
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#analysis-page-content').check();
+    await page.locator('#engine-google').uncheck();
+    await page.locator('#engine-ddg').check();
+    const openAgain = async () => {
+      const next = await context.newPage();
+      next.on('pageerror', error => errors.push(String(error)));
+      next.on('request', request => requests.push(request.url()));
+      await next.goto(`http://127.0.0.1:${port}/index.html`);
+      await next.locator('#workspace').waitFor({ state: 'visible' });
+      return next;
+    };
+    let again = await openAgain();
+    await again.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.theme === 'dark');
+    assert.equal(await again.locator('#theme-choice').inputValue(), 'dark');
+    assert.equal(await again.locator('#theme-choice option:checked').innerText(), '深色');
+    assert.equal(await again.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await again.locator('#new-only').isChecked(), true);
+    await again.locator('[data-view="settings"]').click();
+    await again.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await again.locator('#analysis-page-content').isChecked(), true);
+    assert.equal(await again.locator('#engine-google').isChecked(), false);
+    assert.equal(await again.locator('#engine-ddg').isChecked(), true);
+    assert.equal(await again.locator('#engine-bing').isChecked(), true);
+    assert.equal(await again.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+    await again.locator('#language-toggle').click();
+    await again.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.languageSave !== '1');
+    assert.equal(await again.locator('#theme-choice').inputValue(), 'dark');
+    await again.setViewportSize({ width: 390, height: 700 });
+    assert.equal(await again.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    assert.equal(await again.locator('#theme-choice').isVisible(), true);
+    await again.close();
+    again = await openAgain();
+    await again.setViewportSize({ width: 390, height: 700 });
+    await again.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dataset.theme === 'dark');
+    assert.equal(await again.locator('#theme-choice').inputValue(), 'dark');
+    assert.equal(await again.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await again.locator('#new-only').isChecked(), true);
+    await again.locator('[data-view="settings"]').click();
+    await again.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await again.locator('#analysis-page-content').isChecked(), true);
+    assert.equal(await again.locator('#engine-ddg').isChecked(), true);
+    assert.equal(await again.locator('#engine-google').isChecked(), false);
+    assert.equal(await again.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    assert.equal(await again.evaluate(() => JSON.stringify(window.testTree)), before);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
     await context.close();
