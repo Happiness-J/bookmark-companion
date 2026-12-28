@@ -9488,7 +9488,8 @@ test('an imported empty folder is listed, deleted, and restored at the same dept
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已删除 2 个空目录'));
     const deleted = await page.locator('#toast').innerText();
     assert.match(deleted, /里面 1 个一起删了/);
-    assert.match(deleted, /整理建议里还列出 2 个/);
+    assert.match(deleted, /开始时的范围还列出 2 个空目录/);
+    assert.match(deleted, /这句属于「全部书签」/);
     assert.equal(await list.locator('.bookmark-row').count(), 2);
     await page.locator('[data-view="activity"]').click();
     const row = page.locator('#activity-list .bookmark-row').filter({ hasText: 'Bookmarks bar / Drawer' }).first();
@@ -9496,7 +9497,8 @@ test('an imported empty folder is listed, deleted, and restored at the same dept
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('放回 2 层'));
     const restored = await page.locator('#toast').innerText();
     assert.match(restored, /和删掉时的层级一样/);
-    assert.match(restored, /整理建议里现在列出 4 个/);
+    assert.match(restored, /开始时的范围现在列出 4 个空目录/);
+    assert.match(restored, /这句属于「全部书签」/);
     const shape = await page.evaluate(() => window.testTree[0].children[0].children.map(item => item.title + ':' + (item.children || []).map(child => child.title || child.url).join(',')));
     assert.equal(shape.filter(item => item.startsWith('Drawer:Drawer')).length, 1);
     assert.equal(shape.filter(item => item === 'Drawer:').length, 2);
@@ -29977,6 +29979,95 @@ test('local preset switch journey fills the second preset and keeps the first in
     assert.equal(after.key, '');
     assert.equal(after.endpoint, 'http://localhost:1234/v1');
     assert.equal(requests.some(url => /pair\.example|localhost:11434|localhost:1234/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('an empty-folder delete keeps the count from the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'blank', title: 'Blank', parentId: 'shelf', children: [] },
+        { id: 'spare', title: 'Spare', parentId: 'shelf', children: [] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer', index: 0 },
+        { id: 'void', title: 'Void', parentId: 'drawer', children: [] },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    const list = page.locator('#empty-folder-list');
+    await list.getByText('Blank', { exact: true }).waitFor();
+    const before = await list.innerText();
+    assert.match(before, /Blank/);
+    assert.match(before, /Spare/);
+    assert.doesNotMatch(before, /Void|Reed page|Oak page/);
+    await list.locator('.bookmark-row', { hasText: 'Blank' }).getByRole('button', { name: 'Delete empty folder' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const confirmText = await page.locator('#action-confirm').innerText();
+    assert.match(confirmText, /Blank/);
+    assert.match(confirmText, /Bookmarks bar \/ Shelf \/ Blank/);
+    assert.doesNotMatch(confirmText, /Void|Drawer/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'emptyFolderDeleted' && /still lists 1 empty folder/.test(document.querySelector('#toast')?.textContent || ''));
+    const done = await page.locator('#toast').innerText();
+    assert.match(done, /Deleted 1 empty folder/);
+    assert.match(done, /still lists 1 empty folder/);
+    assert.match(done, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.doesNotMatch(done, /Drawer|Void/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#scope-select')?.value || '') === 'drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /开始时的范围还列出 1 个空目录/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 8000 });
+    const shifted = await page.locator('#toast').innerText();
+    assert.match(shifted, /已删除 1 个空目录/);
+    assert.match(shifted, /开始时的范围还列出 1 个空目录/);
+    assert.match(shifted, /这句属于开始时的「Bookmarks bar \/ Shelf」，不是现在下拉框里的范围/);
+    assert.doesNotMatch(shifted, /Deleted|Drawer|Void|still lists/);
+    const left = await page.evaluate(async () => {
+      const tree = await window.chrome.bookmarks.getTree();
+      const walk = node => [node.id].concat((node.children || []).flatMap(walk));
+      return walk(tree[0]);
+    });
+    assert.equal(left.includes('blank'), false);
+    assert.equal(left.includes('spare'), true);
+    assert.equal(left.includes('void'), true);
+    assert.equal(left.includes('oak'), true);
+    assert.equal(requests.some(url => /pair\.example|other\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

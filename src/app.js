@@ -544,7 +544,7 @@ function toast(message, options = {}) {
   node.dataset.toastStamp = String(stamp);
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove';
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || options.key === 'exportSaved' || options.key === 'exportUnconfirmed' || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored';
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -652,6 +652,11 @@ function syncBookmarkDenial() {
   }
   if (toastNode.dataset.toastKey === 'emptyFolderDeleted' && args) {
     toastNode.textContent = emptyFolderDeletedCopy(args);
+    placeToastAction(toastNode, { keep: true });
+    return;
+  }
+  if (toastNode.dataset.toastKey === 'emptyFolderRestored' && args) {
+    toastNode.textContent = emptyFolderRestoredCopy(args);
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -1149,14 +1154,29 @@ function searchRemovalLine(query) {
     : `The search text stays. Search results now show ${englishCount(searchRecount.shown, 'result')}, with ${englishCount(searchRecount.failed, 'broken mark')}, ${searchRecount.marked} marked to look at again, with ${englishCount(searchRecount.groups, 'duplicate group')}. The broken filter recounts the current folder: ${englishCount(searchRecount.scopeFailed, 'broken mark')}, ${searchRecount.scopeMarked} marked to look at again. The duplicate page recounts the current folder: ${englishCount(searchRecount.scopeGroups, 'group')}, not this search.`;
 }
 
+function emptyFolderRestoredCopy(facts = {}) {
+  const restoredCount = Number(facts.restored) || 0;
+  const listed = Number(facts.listed) || 0;
+  const followed = Number(facts.followed) || 0;
+  const started = folderMoveStartedLine(facts.scopeId, facts.scope);
+  const ruleBack = followed
+    ? (language === 'zh'
+      ? `跟着放回的目录规则有 ${followed} 条，还挂在新目录上。`
+      : `${englishCount(followed, 'folder rule')} ${followed === 1 ? 'follows' : 'follow'} the folder that came back.`)
+    : (language === 'zh' ? '放回的目录没有自己的规则。' : 'The folder that came back has no rule of its own.');
+  return language === 'zh'
+    ? `空目录已放回。放回 ${restoredCount} 层，和删掉时的层级一样。${ruleBack}开始时的范围现在列出 ${listed} 个空目录。${started}`
+    : `Empty folder restored. ${englishCount(restoredCount, 'level')} ${restoredCount === 1 ? 'is' : 'are'} back, the same depth as before. ${ruleBack} The folder when this started now lists ${englishCount(listed, 'empty folder')}. ${started}`;
+}
 function emptyFolderDeletedCopy(facts = {}) {
   const removedCount = Number(facts.removed) || 0;
   const nested = Number(facts.nested) || 0;
   const listed = Number(facts.listed) || 0;
   const markedLeft = Number(facts.marked) || 0;
+  const started = folderMoveStartedLine(facts.scopeId, facts.scope);
   return language === 'zh'
-    ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}整理建议里还列出 ${listed} 个。${markedLeft ? `这 ${markedLeft} 条目录规则还留在删掉的目录上。放回去才会跟着新目录。` : '删掉的这些目录没有自己的规则。'}上面的目录还在的话，可以按原来的层级放回去。`
-    : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} Organize still lists ${englishCount(listed, 'empty folder')}. ${markedLeft ? `${englishCount(markedLeft, 'folder rule')} ${markedLeft === 1 ? 'stays' : 'stay'} on the deleted folder until you put it back.` : 'None of these folders had a rule of its own.'} You can put the same depth back if the folder above is still there.`;
+    ? `已删除 ${removedCount} 个空目录。${nested ? `里面 ${nested} 个一起删了。` : ''}开始时的范围还列出 ${listed} 个空目录。${markedLeft ? `这 ${markedLeft} 条目录规则还留在删掉的目录上。放回去才会跟着新目录。` : '删掉的这些目录没有自己的规则。'}上面的目录还在的话，可以按原来的层级放回去。${started}`
+    : `Deleted ${englishCount(removedCount, 'empty folder')}.${nested ? ` ${englishCount(nested, 'empty folder')} inside went with it.` : ''} The folder when this started still lists ${englishCount(listed, 'empty folder')}. ${markedLeft ? `${englishCount(markedLeft, 'folder rule')} ${markedLeft === 1 ? 'stays' : 'stay'} on the deleted folder until you put it back.` : 'None of these folders had a rule of its own.'} You can put the same depth back if the folder above is still there. ${started}`;
 }
 function protectedDeleteFacts() {
   const scope = scopedBookmarks.length;
@@ -3980,14 +4000,17 @@ function clearRecountLine() {
     ? `保护规则还在。按当前范围重数后，重复组是 ${facts.groups} 组，目录建议是 ${facts.suggestions} 条，待处理是 ${facts.inbox} 条，其中新书签 ${facts.fresh} 条，分析任务是 ${facts.analysis} 个。${heldZh}`
     : `Protection rules stay. Recounted for this scope: ${facts.groups === 1 ? '1 duplicate group' : facts.groups + ' duplicate groups'}, ${facts.suggestions === 1 ? '1 folder suggestion' : facts.suggestions + ' folder suggestions'}, ${facts.inbox === 1 ? '1 review item' : facts.inbox + ' review items'} including ${facts.fresh === 1 ? '1 new bookmark' : facts.fresh + ' new bookmarks'}, and ${facts.analysis === 1 ? '1 analysis job' : facts.analysis + ' analysis jobs'}. ${heldEn}`;
 }
-function emptyFolderSuggestions() {
-  const scopeId = $('#scope-select').value;
-  const scope = !scopeId || scopeId === 'all' ? null : folderMap.get(scopeId);
+function emptyFoldersInScope(scopeId) {
+  const looking = scopeId || 'all';
+  const scope = !looking || looking === 'all' ? null : folderMap.get(looking);
   return findEmptyFolders(bookmarkTree).filter(folder => {
     if (emptyFolderActions[folder.id]) return false;
     if (!scope) return true;
     return folder.id === scope.id || folder.path === scope.path || folder.path.startsWith(scope.path + ' / ');
   });
+}
+function emptyFolderSuggestions() {
+  return emptyFoldersInScope($('#scope-select').value);
 }
 async function recordEmptyFolderActions(ids, action, returnFocus) {
   const unique = [...new Set(ids)].filter(Boolean);
@@ -6318,12 +6341,14 @@ async function deleteEmptyFolder(folder, button) {
       }
       recentActivityId = entry.id;
       const removedCount = chain.length;
+      const startedScopeId = $('#scope-select')?.value || 'all';
+      const startedScope = libraryScopePath();
       await refresh();
-      const listed = emptyFolderSuggestions().length;
+      const listed = emptyFoldersInScope(startedScopeId).length;
       const nested = Math.max(0, removedCount - 1);
       const markedIds = chain.map(item => item.id).filter(id => protectionRules[id]);
       const markedLeft = markedIds.filter(id => protectionRules[id]).length;
-      const deletedArgs = { removed: removedCount, nested, listed, marked: markedLeft };
+      const deletedArgs = { removed: removedCount, nested, listed, marked: markedLeft, scopeId: startedScopeId, scope: startedScope };
       toast(emptyFolderDeletedCopy(deletedArgs), { key: 'emptyFolderDeleted', args: deletedArgs });
     });
   } catch (error) {
@@ -6386,16 +6411,17 @@ async function undoEmptyFolder(entry, button) {
       }
       const restoredCount = created.size;
       const followed = [...created.keys()].filter(id => storedRules(storedRulesNow.protectionRules)[id] && carriedRules[created.get(id)]).length;
+      const startedScopeId = $('#scope-select')?.value || 'all';
+      const startedScope = libraryScopePath();
       await refresh();
-      const listed = emptyFolderSuggestions().length;
+      const listed = emptyFoldersInScope(startedScopeId).length;
       const ruleBack = followed
         ? (language === 'zh'
           ? `跟着放回的目录规则有 ${followed} 条，还挂在新目录上。`
           : `${englishCount(followed, 'folder rule')} ${followed === 1 ? 'follows' : 'follow'} the folder that came back.`)
         : (language === 'zh' ? '放回的目录没有自己的规则。' : 'The folder that came back has no rule of its own.');
-      toast(language === 'zh'
-        ? `空目录已放回。放回 ${restoredCount} 层，和删掉时的层级一样。${ruleBack}整理建议里现在列出 ${listed} 个。`
-        : `Empty folder restored. ${englishCount(restoredCount, 'level')} ${restoredCount === 1 ? 'is' : 'are'} back, the same depth as before. ${ruleBack} Organize now lists ${englishCount(listed, 'empty folder')}.`);
+      const restoredArgs = { restored: restoredCount, listed, followed, scopeId: startedScopeId, scope: startedScope };
+      toast(emptyFolderRestoredCopy(restoredArgs), { key: 'emptyFolderRestored', args: restoredArgs });
     });
   } catch (error) {
     button.disabled = false;
