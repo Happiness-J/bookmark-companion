@@ -165,7 +165,11 @@ test('denied bookmark access, link scope, duplicates and just-now copy stay alig
   assert.equal(strings.zh.permissionBlockedActivity.includes('没有改动'), true);
   assert.equal(strings.zh.permissionBlockedActivity.includes('还留在这台电脑上'), true);
   assert.equal(strings.en.permissionBlockedLibrary.includes('cannot read titles'), true);
+  assert.equal(strings.en.permissionBlockedLibrary.includes('stay in Chrome'), true);
+  assert.equal(strings.en.permissionBlockedLibrary.includes('same button brings this list back'), true);
   assert.equal(strings.zh.permissionBlockedLibrary.includes('读不到标题'), true);
+  assert.equal(strings.zh.permissionBlockedLibrary.includes('仍留在 Chrome'), true);
+  assert.equal(strings.zh.permissionBlockedLibrary.includes('同一个按钮会把这份列表带回来'), true);
   assert.equal(strings.en.revoked.includes('Nothing was moved or deleted'), true);
   assert.equal(strings.zh.revoked.includes('没有移动或删除'), true);
   assert.equal(strings.en.searchDisabled.includes('Bookmarks were not changed'), true);

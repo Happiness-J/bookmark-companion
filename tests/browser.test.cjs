@@ -31074,3 +31074,75 @@ test('sort and the added-since filter stay with the folder after reload and a fo
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('revoking bookmark access explains the empty list, and allowing it again brings the same bookmarks back', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: '1', index: 0, dateAdded: Date.now() },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.getByText('Guide page', { exact: true }).first().waitFor();
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#revoke-bookmarks').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('cannot read titles'));
+    const denied = await page.locator('#library-list').innerText();
+    assert.match(denied, /stay in Chrome/);
+    assert.match(denied, /same button brings this list back/);
+    assert.equal(denied.includes('Guide page'), false);
+    assert.equal(await page.locator('#onboarding').isVisible(), true);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.locator('#grant-bookmarks').click();
+    await page.getByText('Guide page', { exact: true }).first().waitFor();
+    assert.equal(await page.locator('#onboarding').isHidden(), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#revoke-bookmarks').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('读不到标题'));
+    const deniedZh = await page.locator('#library-list').innerText();
+    assert.match(deniedZh, /仍留在 Chrome/);
+    assert.match(deniedZh, /同一个按钮会把这份列表带回来/);
+    assert.equal(deniedZh.includes('Guide page'), false);
+    await page.setViewportSize({ width: 390, height: 700 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    await page.locator('#grant-bookmarks').click();
+    await page.getByText('Guide page', { exact: true }).first().waitFor();
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
