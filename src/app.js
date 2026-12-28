@@ -11398,6 +11398,11 @@ async function appendNetscapeBookmarks(text) {
   const bar = (root?.children || []).find(item => item.id === '1') || (root?.children || [])[0];
   if (!bar?.id) return;
   const doc = new DOMParser().parseFromString(String(text), 'text/html');
+  for (const description of [...doc.querySelectorAll('dd')]) {
+    const folder = description.previousElementSibling;
+    const list = description.nextElementSibling;
+    if (folder?.tagName === 'DT' && folder.querySelector('h3') && list?.tagName === 'DL' && !folder.querySelector('dl')) folder.append(list);
+  }
   const rootList = [...doc.querySelectorAll('dl')].find(list => !list.parentElement?.closest('dl')) || doc.querySelector('dl');
   if (!rootList) return;
   const walk = async (list, parentId) => {

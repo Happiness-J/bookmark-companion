@@ -207,3 +207,26 @@ test('csv counts bookmarks and writes one row for each, including a repeated add
   assert.equal((written.match(/<A /g) || []).length, 3);
   assert.equal(bookmarkCsvFilename(new Date('2026-12-23T10:05:00')).endsWith('.csv'), true);
 });
+
+test('a description between a folder heading and its list is not a bookmark file', () => {
+  const html = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks</TITLE>',
+    '<H1>Bookmarks</H1>',
+    '<DL><p>',
+    '    <DT><H3>Shelf</H3>',
+    '    <DD>A folder note</DD>',
+    '    <DL><p>',
+    '        <DT><A HREF="https://pair.example/kept">Kept page</A>',
+    '        <DT><H3>Inner</H3>',
+    '        <DL><p>',
+    '            <DT><A HREF="https://pair.example/inner">Inner page</A>',
+    '        </DL><p>',
+    '    </DL><p>',
+    '</DL><p>',
+    '',
+  ].join('\n');
+  assert.equal(classifyBookmarkImportText(html), 'netscape');
+  assert.equal(classifyBookmarkImportText(html.replace('<DD>A folder note</DD>', '')), 'netscape');
+});

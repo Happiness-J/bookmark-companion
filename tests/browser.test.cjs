@@ -1227,6 +1227,148 @@ test('duplicates explain why they match and activity says if undo is possible', 
   }
 });
 
+test('import then export keeps nested folders when a description sits before the list, and notes and tags stay on the new copies', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const source = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks</TITLE>',
+    '<H1>Bookmarks</H1>',
+    '<DL><p>',
+    '    <DT><H3>Shelf</H3>',
+    '    <DD>A folder note</DD>',
+    '    <DL><p>',
+    '        <DT><A HREF="https://pair.example/kept">Kept page</A>',
+    '        <DT><H3>Inner</H3>',
+    '        <DD>Inside</DD>',
+    '        <DL><p>',
+    '            <DT><A HREF="https://pair.example/inner">Inner page</A>',
+    '        </DL><p>',
+    '        <DT><H3>Hollow</H3>',
+    '        <DL><p>',
+    '        </DL><p>',
+    '    </DL><p>',
+    '    <DT><A HREF="https://pair.example/loose">Loose page</A>',
+    '</DL><p>',
+    '',
+  ].join('\\n');
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    for (const width of [1280, 390]) {
+      const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: width === 390 ? 760 : 900 }, acceptDownloads: true });
+      await context.addInitScript(() => { window.testGrantDefault = true; });
+      await context.addInitScript(chromeMock, [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [] }] }]);
+      await context.addInitScript(language => { window.testData.language = language; }, width === 390 ? 'zh' : 'en');
+      const page = await context.newPage();
+      installPageDialog(page);
+      const errors = [];
+      const requests = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.evaluate(html => { window.__bookmarkImportOffer = { text: html }; }, source);
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#import-bookmarks').click();
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#import-notice').waitFor();
+      const notice = await page.locator('#import-notice').innerText();
+      if (width === 390) assert.match(notice, /新增 3 条/);
+      else assert.match(notice, /3 added/);
+      const placed = await page.evaluate(() => {
+        const walk = node => node.url
+          ? [{ title: node.title, url: node.url, parent: node.parentId }]
+          : (node.children || []).flatMap(walk);
+        const folders = [];
+        const visit = node => {
+          if (node.url === undefined && node.id !== '0' && node.id !== '1') folders.push({ id: node.id, title: node.title, parent: node.parentId, children: (node.children || []).length });
+          (node.children || []).forEach(visit);
+        };
+        visit(window.testTree[0]);
+        return { bookmarks: walk(window.testTree[0]), folders };
+      });
+      assert.equal(placed.bookmarks.length, 3, `width ${width} imported ${placed.bookmarks.length}`);
+      const shelf = placed.folders.find(folder => folder.title === 'Shelf');
+      const inner = placed.folders.find(folder => folder.title === 'Inner');
+      assert.equal(Boolean(shelf && inner && inner.parent === shelf.id), true);
+      assert.equal(placed.bookmarks.find(item => item.url === 'https://pair.example/inner')?.parent, inner.id);
+      assert.equal(placed.bookmarks.find(item => item.url === 'https://pair.example/kept')?.parent, shelf.id);
+      assert.equal(placed.folders.some(folder => folder.title === 'Hollow' && folder.parent === shelf.id), true);
+      const idFor = url => page.evaluate(target => {
+        const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+        return walk(window.testTree[0]).find(item => item.url === target).id;
+      }, url);
+      await page.evaluate(({ keptId, looseId }) => {
+        window.testData.metadata = {
+          [keptId]: { note: 'Still here', tags: ['kept', '指南'] },
+          [looseId]: { note: '散页', tags: ['loose'] },
+        };
+      }, { keptId: await idFor('https://pair.example/kept'), looseId: await idFor('https://pair.example/loose') });
+      await page.evaluate(() => window.emitBookmark('changed'));
+      await page.locator('#search-input').fill('Still');
+      await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Kept page'));
+      assert.match(await page.locator('#library-list').innerText(), /Still here/);
+      assert.match(await page.locator('#library-list').innerText(), /指南/);
+      await page.locator('#search-input').fill('');
+      await page.locator('[data-view="settings"]').click();
+      await page.evaluate(() => {
+        window.testDownloads = [];
+        if (!HTMLAnchorElement.prototype.__exportNameHook) {
+          const anchorClick = HTMLAnchorElement.prototype.click;
+          HTMLAnchorElement.prototype.click = function () {
+            if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+            return anchorClick.call(this);
+          };
+          HTMLAnchorElement.prototype.__exportNameHook = true;
+        }
+      });
+      const htmlDownload = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('#export-bookmarks').click(),
+      ]).then(([file]) => file);
+      const html = readFileSync(await htmlDownload.path(), 'utf8');
+      assert.equal((html.match(/<H3/g) || []).length, 3);
+      assert.equal((html.match(/<A /g) || []).length, 3);
+      const shelfAt = html.indexOf('>Shelf</H3>');
+      const innerAt = html.indexOf('>Inner</H3>');
+      const innerLink = html.indexOf('https://pair.example/inner');
+      const keptLink = html.indexOf('https://pair.example/kept');
+      assert.ok(shelfAt >= 0 && innerAt > shelfAt && innerLink > innerAt && keptLink > shelfAt && keptLink < innerAt);
+      assert.equal(html.includes('Still here'), false);
+      assert.equal(html.includes('散页'), false);
+      assert.equal(html.includes('指南'), false);
+      const wide = width !== 390;
+      await page.waitForFunction(isWide => {
+        const text = document.querySelector('#toast')?.textContent || '';
+        return isWide ? /3 bookmarks and 3 folders/.test(text) : /3 条书签、3 个目录/.test(text);
+      }, wide);
+      const toast = await page.locator('#toast').innerText();
+      if (width === 390) assert.match(toast, /不含笔记/);
+      else assert.match(toast, /does not contain notes/);
+      assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 // Phase 1 item 7: scope behavior regression (需真实浏览器).
 // (a) Default scope is global (all bookmarks).
 // (b) Switching to a folder only affects the current operation.
