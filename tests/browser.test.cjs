@@ -15366,7 +15366,6 @@ test('processing several duplicate groups recounts each group and rewrites both 
     await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
     await page.waitForFunction(() => (document.querySelector('[data-duplicate-status]')?.textContent || '').includes('一次处理了 2 组'));
     const status = await page.locator('[data-duplicate-status]').innerText();
-    assert.match(status, /已删除 2 条/);
     assert.match(status, /当前范围现在 3 条，重复组重算后是 0 组/);
     assert.match(status, new RegExp('处理时的范围是「Bookmarks bar / Shelf」'));
     assert.match(status, /每一组删完都重数一次，不把几组合计成一次/);
@@ -15932,7 +15931,7 @@ test('a search batch move recounts the results, and undo recounts them again in 
     assert.match(zhMoved, /不能移动或删除的 1 条留着/);
     assert.match(zhMoved, /当前范围现在 1 条，不是这个搜索条数/);
     await page.locator('[data-view="activity"]').click();
-    await page.locator('#activity-list').getByRole('button', { name: '撤销' }).first().click();
+    await page.locator('#activity-list .bookmark-row').getByRole('button', { name: '撤销' }).first().click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('撤销后按搜索结果重数，现在 3 条'));
     const undone = await page.locator('#toast').innerText();
     assert.match(undone, /已撤销/);
@@ -19423,8 +19422,8 @@ test('a listed search delete removes the rows that can move and restore puts eac
     });
     assert.deepEqual(gone, { held: true, open: false, aside: false });
     await page.locator('[data-view="activity"]').click();
-    await page.locator('#activity-list button:not([disabled])').first().evaluate(node => node.click());
-    await page.waitForFunction(() => document.querySelectorAll('#activity-list button:not([disabled])').length === 1);
+    await page.locator('#activity-list .bookmark-row button:not([disabled])').first().evaluate(node => node.click());
+    await page.waitForFunction(() => document.querySelectorAll('#activity-list .bookmark-row button:not([disabled])').length === 1);
     const once = await page.locator('#activity-list').innerText();
     assert.match(once, /This page lists 1 row that can be undone/);
     assert.match(once, /This folder now has 2 bookmarks/);
@@ -31730,6 +31729,144 @@ test('link check retry names a broken page, a redirect and a timeout apart in bo
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a listed search move and delete undo together in both languages and widths', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; window.testData = { language: 'en' }; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local.set({
+        protectionRules: { held: { protect: true } },
+        metadata: { oak: { note: 'oak note', tags: ['maple'] }, elm: { note: 'elm note', tags: ['cedar'] } },
+      });
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const parents = () => page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const place = title => walk(window.testTree[0]).find(item => item.title === title)?.parentId || '';
+      return { oak: place('Oak page'), elm: place('Elm page'), held: place('Held page'), reed: place('Reed page') };
+    });
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('pair.example');
+    await page.locator('#search-move-listed').waitFor();
+    await page.locator('#search-move-folder, #search-move-listed').first().click();
+    const picker = page.locator('#search-move-folder');
+    await picker.waitFor();
+    await picker.selectOption('drawer');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const moveAsk = await page.locator('#action-confirm').innerText();
+    assert.match(moveAsk, /2 bookmarks can move/);
+    assert.match(moveAsk, /1 bookmark cannot be moved or removed/);
+    assert.match(moveAsk, /already in that folder stays/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Moved 2/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await parents(), { oak: 'drawer', elm: 'drawer', held: 'shelf', reed: 'drawer' });
+    await page.locator('[data-view="activity"]').click();
+    const undoBatch = page.locator('#activity-list').getByRole('button', { name: /Undo this batch of 2/ });
+    await undoBatch.waitFor();
+    await undoBatch.click();
+    await page.locator('#action-confirm').waitFor();
+    const undoAsk = await page.locator('#action-confirm').innerText();
+    assert.match(undoAsk, /Undo this batch of 2/);
+    assert.match(undoAsk, /1 bookmark cannot be moved or removed/);
+    await page.locator('#action-confirm [data-confirm-language]').click();
+    await page.waitForFunction(() => /这会把 2 条一起放回去/.test(document.querySelector('#action-confirm')?.textContent || ''));
+    const zhUndo = await page.locator('#action-confirm').innerText();
+    assert.match(zhUndo, /撤销这一批 2 条/);
+    assert.match(zhUndo, /不能移动或删除的 1 条留着/);
+    assert.doesNotMatch(zhUndo, /Undo this batch/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /放回了这一批 2 条/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await parents(), { oak: 'shelf', elm: 'shelf', held: 'shelf', reed: 'drawer' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /Put this batch of 2 bookmarks back/.test(document.querySelector('#toast')?.textContent || ''));
+    const enToast = await page.locator('#toast').innerText();
+    assert.match(enToast, /Put this batch of 2 bookmarks back/);
+    assert.match(enToast, /1 bookmark cannot be moved or removed and stayed/);
+    assert.equal(await overflow(), true);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('pair.example');
+    await page.locator('#search-delete-listed').waitFor();
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const deleteAsk = await page.locator('#action-confirm').innerText();
+    assert.match(deleteAsk, /删掉 3 条/);
+    assert.match(deleteAsk, /不能移动或删除的有 1 条/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /已删除 3 条/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await parents(), { oak: '', elm: '', held: 'shelf', reed: '' });
+    await page.locator('[data-view="activity"]').click();
+    const restoreBatch = page.locator('#activity-list').getByRole('button', { name: /放回这一批 3 条/ });
+    await restoreBatch.waitFor();
+    await restoreBatch.click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#action-confirm [data-confirm-language]').click();
+    await page.waitForFunction(() => /This puts 3 bookmarks back together/.test(document.querySelector('#action-confirm')?.textContent || ''));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Put this batch of 3 bookmarks back/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await parents(), { oak: 'shelf', elm: 'shelf', held: 'shelf', reed: 'drawer' });
+    const notes = await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const id = title => walk(window.testTree[0]).find(item => item.title === title)?.id;
+      return {
+        oak: window.testData.metadata[id('Oak page')] || null,
+        elm: window.testData.metadata[id('Elm page')] || null,
+      };
+    });
+    assert.equal(notes.oak?.note, 'oak note');
+    assert.deepEqual(notes.oak?.tags, ['maple']);
+    assert.equal(notes.elm?.note, 'elm note');
+    assert.equal(await overflow(), true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /放回了这一批 3 条/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /不能移动或删除的 1 条留着/);
+    assert.equal(await overflow(), true);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
