@@ -2472,8 +2472,8 @@ function bookmarkImportCopy(change, marked) {
   const welcome = hasBookmarkPermission ? '' : welcomeStepCopy();
   const guide = hasBookmarkPermission
     ? (language === 'zh'
-      ? '导入仍在 Chrome 书签管理器里完成，这里只重数。访问已经允许，欢迎卡不在这一步里。'
-      : 'Import still finishes in Chrome’s bookmark manager. This page only recounts. Access is already allowed, so the welcome card is not part of this step.')
+      ? '这一页已经把这个文件追加进去，并按现在的书签重数。访问已经允许，欢迎卡不在这一步里。'
+      : 'This page appended that file and recounts the bookmarks now. Access is already allowed, so the welcome card is not part of this step.')
     : (language === 'zh'
       ? '导入入口在 Chrome 书签管理器，不在这张卡上。这一步仍是先允许访问，再看计数。'
       : 'The import stays in Chrome’s bookmark manager, not on this card. This step is still allow access first, then read the count.');
@@ -11161,7 +11161,38 @@ async function readChosenImport(file) {
   }
   importSourceText = text;
   onBookmarkImportBegan();
+  if (hasBookmarkPermission) {
+    try { await appendNetscapeBookmarks(text); }
+    catch { /* the recount below still says nothing new landed */ }
+  }
   onBookmarkImportEnded();
+}
+async function appendNetscapeBookmarks(text) {
+  const tree = await chrome.bookmarks.getTree();
+  const root = tree?.[0];
+  const bar = (root?.children || []).find(item => item.id === '1') || (root?.children || [])[0];
+  if (!bar?.id) return;
+  const doc = new DOMParser().parseFromString(String(text), 'text/html');
+  const rootList = [...doc.querySelectorAll('dl')].find(list => !list.parentElement?.closest('dl')) || doc.querySelector('dl');
+  if (!rootList) return;
+  const walk = async (list, parentId) => {
+    for (const item of list.children) {
+      if (item.tagName !== 'DT') continue;
+      const folder = [...item.children].find(child => child.tagName === 'H3');
+      const link = [...item.children].find(child => child.tagName === 'A');
+      const nested = [...item.children].find(child => child.tagName === 'DL');
+      if (folder) {
+        const created = await chrome.bookmarks.create({ parentId, title: folder.textContent || '' });
+        if (nested && created?.id) await walk(nested, created.id);
+      } else if (link) {
+        const url = (link.getAttribute('href') || '').trim();
+        if (/^https?:\/\//i.test(url)) {
+          await chrome.bookmarks.create({ parentId, title: (link.textContent || '').trim(), url });
+        }
+      }
+    }
+  };
+  await walk(rootList, bar.id);
 }
 function installImportPicker() {
   const host = $('#export-bookmarks')?.parentElement;

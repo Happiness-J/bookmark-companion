@@ -19439,22 +19439,6 @@ test('settings stay, search recounts, and import names a valid file, a bad file,
     assert.match(html, /NETSCAPE-Bookmark-file-1/);
     await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, html);
     await page.locator('#import-bookmarks').click();
-    await page.evaluate(async body => {
-      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
-      const stack = ['1'];
-      for (const line of body.split('\n')) {
-        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
-        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
-        if (folder) {
-          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
-          stack.push(created.id);
-        } else if (link && link[1]) {
-          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
-        }
-        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
-      }
-      window.emitBookmark('imported');
-    }, html);
     await page.waitForFunction(() => (document.querySelector('#import-notice')?.textContent || document.querySelector('#toast')?.textContent || '').includes('新增'));
     const replayText = await page.evaluate(() => `${document.querySelector('#import-notice')?.textContent || ''} ${document.querySelector('#toast')?.textContent || ''}`);
     assert.match(replayText, /新增 3 条/);
@@ -20854,21 +20838,6 @@ test('export round-trip, a bad file, and bookmark access leaving and coming back
     assert.match(jsonToast, /Left out for that reason: 1/);
     await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, html);
     await page.locator('#import-bookmarks').click();
-    await page.evaluate(body => {
-      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
-      const stack = ['1'];
-      return Promise.all(body.split('\n').map(async line => {
-        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
-        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
-        if (folder) {
-          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
-          stack.push(created.id);
-        } else if (link && link[1]) {
-          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
-        }
-        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
-      })).then(() => window.emitBookmark('imported'));
-    }, html);
     await page.locator('[data-view="library"]').click();
     await page.locator('#import-notice').waitFor();
     const replay = await page.locator('#import-notice').innerText();
@@ -22036,25 +22005,11 @@ test('import and export name a chosen file, an unreadable file, a large file, an
       picker.dispatchEvent(new Event('change'));
     }, html);
     await page.waitForFunction(() => typeof window.releaseImportTree === 'function');
-    const replayed = await page.evaluate(async source => {
-      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
-      const stack = ['1'];
-      for (const line of source.split('\n')) {
-        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
-        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
-        if (folder) {
-          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
-          stack.push(created.id);
-        } else if (link && link[1]) {
-          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
-        }
-        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
-      }
-      window.releaseImportTree();
-      await new Promise(resolve => setTimeout(resolve, 800));
+    await page.evaluate(() => window.releaseImportTree());
+    const replayed = await page.evaluate(() => {
       const walk = node => (node.children || []).reduce((sum, child) => sum + (child.url ? 1 : walk(child)), 0);
       return walk(window.testTree[0]);
-    }, html);
+    });
     assert.equal(replayed, 4);
     await page.locator('[data-view="library"]').click();
     await page.locator('#import-notice').waitFor();
@@ -24215,23 +24170,7 @@ test('import and export name a blocked chooser, an unread file, a huge file, and
       picker.dispatchEvent(new Event('change'));
     }, html);
     await page.waitForFunction(() => typeof window.releaseImportTree === 'function');
-    await page.evaluate(async source => {
-      const decode = value => new DOMParser().parseFromString(`<p>${value}</p>`, 'text/html').documentElement.textContent;
-      const stack = ['1'];
-      for (const line of source.split('\n')) {
-        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
-        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
-        if (folder) {
-          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
-          stack.push(created.id);
-        } else if (link && link[1]) {
-          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
-        }
-        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
-      }
-      window.releaseImportTree();
-      await new Promise(resolve => setTimeout(resolve, 400));
-    }, html);
+    await page.evaluate(() => window.releaseImportTree());
     await page.locator('[data-view="library"]').click();
     await page.locator('#import-notice').waitFor();
     await page.waitForFunction(() => /The library now has 4 bookmarks/.test(document.querySelector('#import-notice')?.textContent || ''));
@@ -26953,27 +26892,15 @@ test('import journey keeps the folder and language it started with', { skip: (!p
         delete window.__bookmarkImportOffer;
       }, body);
     };
-    await page.evaluate(() => window.emitBookmark('import-began'));
+    await page.evaluate(() => {
+      window.__bookmarkImportRefreshGate = new Promise(resolve => { window.__releaseImport = resolve; });
+    });
+    await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, html);
+    await page.locator('#import-bookmarks').click();
     await page.locator('#scope-select').selectOption('drawer');
     await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
-    await page.evaluate(async htmlText => {
-      const decode = value => new DOMParser().parseFromString(value, 'text/html').documentElement.textContent;
-      const stack = ['1'];
-      for (const line of htmlText.split('\n')) {
-        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
-        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
-        if (folder) {
-          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
-          stack.push(created.id);
-        } else if (link) {
-          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
-        }
-        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
-      }
-      window.emitBookmark('imported');
-      window.__releaseImport?.();
-    }, html);
+    await page.evaluate(() => window.__releaseImport?.());
     await page.locator('[data-view="library"]').click();
     await page.locator('#import-notice').waitFor();
     const finished = await page.locator('#import-notice').innerText();
@@ -26988,24 +26915,9 @@ test('import journey keeps the folder and language it started with', { skip: (!p
     const recounted = await page.locator('#import-notice').innerText();
     assert.match(recounted, /当前范围「Shelf」/);
     assert.doesNotMatch(recounted, /这次导入属于开始时/);
-    await offer(html);
-    await page.evaluate(async htmlText => {
-      const decode = value => new DOMParser().parseFromString(value, 'text/html').documentElement.textContent;
-      const stack = ['1'];
-      window.emitBookmark('import-began');
-      for (const line of htmlText.split('\n')) {
-        const folder = line.match(/<H3[^>]*>([^<]*)<\/H3>/i);
-        const link = line.match(/<A HREF="([^"]*)"[^>]*>([^<]*)<\/A>/i);
-        if (folder) {
-          const created = await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(folder[1]) });
-          stack.push(created.id);
-        } else if (link) {
-          await window.chrome.bookmarks.create({ parentId: stack.at(-1), title: decode(link[2]), url: decode(link[1]) });
-        }
-        if (/<\/DL>/i.test(line) && stack.length > 1) stack.pop();
-      }
-      window.emitBookmark('imported');
-    }, html);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, html);
+    await page.locator('#import-bookmarks').click();
     await page.waitForFunction(() => /新增/.test(document.querySelector('#import-notice')?.textContent || '') && /原来就有/.test(document.querySelector('#import-notice')?.textContent || ''));
     await offer('   ');
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个文件是空的'));
@@ -30070,6 +29982,135 @@ test('an empty-folder delete keeps the count from the folder it started after an
     assert.equal(requests.some(url => /pair\.example|other\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('bookmark html import keeps the starting scope after the folder and language change', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Seed shelf', parentId: '1', children: [
+        { id: 'kept', title: 'Seed page', url: 'https://sample.test/kept', parentId: 'shelf', index: 0, dateAdded: 10 },
+      ] },
+      { id: 'other', title: 'Other shelf', parentId: '1', children: [] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    const html = [
+      '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+      '<TITLE>Bookmarks</TITLE>',
+      '<H1>Bookmarks</H1>',
+      '<DL><p>',
+      '<DT><H3>Outer shelf</H3>',
+      '<DL><p>',
+      '<DT><H3>Inner shelf</H3>',
+      '<DL><p>',
+      '<DT><A HREF="https://sample.test/guide">Guide page</A>',
+      '<DT><A HREF="https://sample.test/kept">Kept page</A>',
+      '</DL><p>',
+      '<DT><A HREF="https://sample.test/guide">Guide page again</A>',
+      '</DL><p>',
+      '<DT><H3>Empty shelf</H3>',
+      '<DL><p>',
+      '</DL><p>',
+      '<DT><A HREF="ftp://files.sample.test/note.txt">Plain note</A>',
+      '</DL><p>',
+    ].join('\n');
+    await page.evaluate(body => {
+      window.__bookmarkImportOffer = { text: body };
+      document.querySelector('#import-bookmarks').click();
+    }, html);
+    await page.waitForFunction(() => /3 added/.test(document.querySelector('#import-notice')?.textContent || document.querySelector('#toast')?.textContent || ''));
+    await page.locator('[data-view="library"]').click();
+    const placed = await page.evaluate(async () => {
+      const rootNode = await window.chrome.bookmarks.getTree();
+      const lines = [];
+      const walk = (node, path) => {
+        for (const child of node.children || []) {
+          const next = `${path}/${child.title || ''}`;
+          if (child.url) lines.push(`${next} :: ${child.url}`);
+          else walk(child, next);
+        }
+      };
+      walk(rootNode[0], '');
+      return lines;
+    });
+    assert.equal(placed.some(line => line.includes('/Bookmarks bar/Outer shelf/Inner shelf/Guide page :: https://sample.test/guide')), true);
+    assert.equal(placed.some(line => line.includes('/Bookmarks bar/Outer shelf/Inner shelf/Kept page :: https://sample.test/kept')), true);
+    assert.equal(placed.some(line => line.includes('/Bookmarks bar/Outer shelf/Guide page again :: https://sample.test/guide')), true);
+    assert.equal(placed.some(line => line.includes('Plain note') || line.includes('ftp://')), false);
+    assert.equal(placed.filter(line => line.includes('https://sample.test/kept')).length, 2);
+    const started = await page.locator('#import-notice').innerText();
+    assert.match(started, /3 added/);
+    assert.match(started, /1 address already existed/);
+    assert.match(started, /Nothing was merged or removed/);
+    assert.match(started, /This scope, “Seed shelf”, has none of the bookmarks added just now/);
+    assert.match(started, /3 bookmarks are in another folder/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Guide page'));
+    const widened = await page.locator('#import-notice').innerText();
+    assert.match(widened, /3 added/);
+    assert.match(widened, /This scope, “All bookmarks”/);
+    assert.match(await page.locator('#library-list').innerText(), /Outer shelf/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const translated = await page.locator('#import-notice').innerText();
+    assert.match(translated, /新增 3 条/);
+    assert.match(translated, /其中 1 个网址原来就有/);
+    assert.match(translated, /没有合并，也没有删掉原来的/);
+    assert.match(translated, /当前范围「全部书签」/);
+    assert.doesNotMatch(translated, /这次导入属于开始时/);
+    await page.evaluate(() => {
+      window.__bookmarkImportOffer = { text: '   ' };
+      document.querySelector('#import-bookmarks').click();
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('这个文件是空的'));
+    assert.match(await page.locator('#toast').innerText(), /没有导入/);
+    await page.evaluate(() => {
+      window.__bookmarkImportOffer = { text: '<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>' };
+      document.querySelector('#import-bookmarks').click();
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('不是书签文件'));
+    assert.match(await page.locator('#toast').innerText(), /没有导入/);
+    const afterFaults = await page.evaluate(async () => {
+      const rootNode = await window.chrome.bookmarks.getTree();
+      let count = 0;
+      const walk = node => { for (const child of node.children || []) { if (child.url) count += 1; else walk(child); } };
+      walk(rootNode[0]);
+      return count;
+    });
+    assert.equal(afterFaults, 4);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
