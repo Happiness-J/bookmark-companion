@@ -29904,3 +29904,83 @@ test('batch tag journey keeps the listed results it opened with after another fo
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('local preset switch journey fills the second preset and keeps the first index', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; window.testRequests = []; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('kept-model');
+    await page.locator('#ai-key').fill('sample-key');
+    await page.locator('#local-preset-select').selectOption('builtin-ollama-qwen');
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://localhost:11434/v1' && document.querySelector('#ai-model').value === 'qwen2.5' && document.querySelector('#ai-key').value === '');
+    const first = await page.locator('#toast').innerText();
+    assert.match(first, /previous address or model stays/);
+    assert.match(first, /not used for the fields now/);
+    assert.doesNotMatch(first, /sample-key|pair\.example/);
+    assert.equal(await page.locator('#local-preset-mark').getAttribute('data-matched'), '1');
+    await page.locator('#local-preset-select').selectOption('builtin-lmstudio-mistral');
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://localhost:1234/v1' && document.querySelector('#ai-model').value === 'mistral' && document.querySelector('#ai-key').value === '');
+    const second = await page.locator('#toast').innerText();
+    assert.match(second, /previous address or model stays/);
+    assert.match(second, /not used for the fields now/);
+    assert.doesNotMatch(second, /qwen2\.5|sample-key/);
+    assert.equal(await page.locator('#local-preset-select').inputValue(), 'builtin-lmstudio-mistral');
+    assert.match(await page.locator('#local-preset-mark').innerText(), /LM Studio · mistral/);
+    assert.equal(await page.locator('#local-preset-mark').getAttribute('data-matched'), '1');
+    const after = await page.evaluate(() => ({
+      tree: JSON.stringify(window.testTree),
+      sent: (window.testRequests || []).length,
+      presets: (window.testData.localModelPresets || []).length,
+      endpoint: document.querySelector('#ai-endpoint').value,
+      key: document.querySelector('#ai-key').value,
+    }));
+    assert.equal(after.tree, before);
+    assert.equal(after.sent, 0);
+    assert.equal(after.presets, 0);
+    assert.equal(after.key, '');
+    assert.equal(after.endpoint, 'http://localhost:1234/v1');
+    assert.equal(requests.some(url => /pair\.example|localhost:11434|localhost:1234/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
