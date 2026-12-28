@@ -3882,6 +3882,32 @@ function renderLibrary() {
       : t('libraryEmptyFolder');
     const node = empty(container, message);
     if (wholeLibraryEmpty) appendEmptyLibraryGuide(container);
+    const actions = el('div', 'button-row');
+    if (wholeLibraryEmpty) {
+      const refreshButton = el('button', 'button subtle small-button', language === 'zh' ? '刷新' : 'Refresh');
+      refreshButton.type = 'button';
+      refreshButton.addEventListener('click', () => { refresh().catch(() => toast(t('permissionMissing'))); });
+      const importButton = el('button', 'button subtle small-button', language === 'zh' ? '导入书签' : 'Import bookmarks');
+      importButton.type = 'button';
+      importButton.addEventListener('click', () => { showView('settings'); queueMicrotask(() => $('#import-bookmarks')?.focus()); });
+      actions.append(refreshButton, importButton);
+    }
+    if (trulyEmpty || onlyEmptyFolders) {
+      const organizeButton = el('button', 'button subtle small-button', language === 'zh' ? '看空目录' : 'Show empty folders');
+      organizeButton.type = 'button';
+      organizeButton.addEventListener('click', () => { showView('organize'); queueMicrotask(() => document.querySelector('#empty-folder-list button, #empty-folder-list .empty')?.focus?.() || document.querySelector('[data-view="organize"]')?.focus()); });
+      const backButton = el('button', 'button subtle small-button', language === 'zh' ? '回到全部书签' : 'Back to all bookmarks');
+      backButton.type = 'button';
+      backButton.addEventListener('click', async () => { $('#scope-select').value = 'all'; await updateScope(); });
+      actions.append(organizeButton, backButton);
+    }
+    if (recentOnly) {
+      const clearRecent = el('button', 'button subtle small-button', language === 'zh' ? '取消授权后新添加' : 'Clear added since access');
+      clearRecent.type = 'button';
+      clearRecent.addEventListener('click', () => { $('#new-only').checked = false; chrome.storage.local.set({ newOnly: false }); displayLimit = 50; renderLibrary(); });
+      actions.append(clearRecent);
+    }
+    if (actions.childElementCount) container.append(actions);
     const staying = new Set((searchAll ? allBookmarks : scopedBookmarks).map(item => item.id));
     holdLibraryDrafts(drafts.filter(draft => staying.has(draft.id)));
     noteDroppedLibraryDrafts(drafts.filter(draft => !staying.has(draft.id)));

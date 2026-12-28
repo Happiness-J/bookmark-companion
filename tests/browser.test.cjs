@@ -30757,6 +30757,131 @@ test('keyboard opens the arrow-selected bookmark, and Escape returns focus after
   }
 });
 
+test('empty library, empty search and an empty folder offer working actions in both languages and widths', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const emptyTree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [] }] }];
+    const folderTree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'kept', title: 'Guide page', url: 'https://sample.test/guide', parentId: '1', index: 0, dateAdded: 4 },
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 1, children: [] },
+    ] }] }];
+    const port = server.address().port;
+    const open = async (tree, width) => {
+      const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: width < 500 ? 700 : 800 }, colorScheme: 'light' });
+      await context.addInitScript(() => { window.testGrantDefault = true; });
+      await context.addInitScript(chromeMock, tree);
+      const page = await context.newPage();
+      installPageDialog(page);
+      const errors = [];
+      const requests = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('request', request => requests.push(request.url()));
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      return { context, page, errors, requests };
+    };
+    const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2);
+    const library = await open(emptyTree, 1280);
+    try {
+      const before = await library.page.evaluate(() => JSON.stringify(window.testTree));
+      await library.page.waitForFunction(() => (document.querySelector('#summary .stat-number')?.textContent || '') === '0');
+      const emptyActions = library.page.locator('#library-list .button-row');
+      await emptyActions.getByRole('button', { name: 'Refresh' }).waitFor();
+      await emptyActions.getByRole('button', { name: 'Import bookmarks' }).waitFor();
+      assert.match(await library.page.locator('#library-list').innerText(), /Nothing saved yet/);
+      assert.match(await library.page.locator('#library-list').innerText(), /0 bookmarks/);
+      await library.page.locator('#search-input').fill('zzzz-none');
+      await library.page.locator('#library-list').getByRole('button', { name: 'Clear search' }).waitFor();
+      assert.match(await library.page.locator('#library-list').innerText(), /No bookmarks match that search/);
+      await library.page.locator('#library-list').getByRole('button', { name: 'Clear search' }).click();
+      await library.page.waitForFunction(() => document.querySelector('#search-input').value === '' && (document.querySelector('#library-list')?.innerText || '').includes('Nothing saved yet'));
+      await emptyActions.getByRole('button', { name: 'Import bookmarks' }).click();
+      await library.page.locator('[data-panel="settings"]').waitFor({ state: 'visible' });
+      assert.equal(await library.page.locator('#import-bookmarks').isVisible(), true);
+      await library.page.locator('[data-view="library"]').click();
+      await emptyActions.getByRole('button', { name: 'Refresh' }).click();
+      await library.page.waitForFunction(() => (document.querySelector('#summary .stat-number')?.textContent || '') === '0');
+      await library.page.setViewportSize({ width: 390, height: 700 });
+      assert.equal(await fits(library.page), true);
+      await library.page.locator('#language-toggle').click();
+      await library.page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+      const zhActions = library.page.locator('#library-list .button-row');
+      await zhActions.getByRole('button', { name: '刷新' }).waitFor();
+      await zhActions.getByRole('button', { name: '导入书签' }).waitFor();
+      assert.match(await library.page.locator('#library-list').innerText(), /还没有书签/);
+      assert.match(await library.page.locator('#library-list').innerText(), /0 条/);
+      await library.page.locator('#search-input').fill('没有结果');
+      await library.page.locator('#library-list').getByRole('button', { name: '清空搜索' }).click();
+      await library.page.waitForFunction(() => document.querySelector('#search-input').value === '' && (document.querySelector('#library-list')?.innerText || '').includes('还没有书签'));
+      assert.equal(await fits(library.page), true);
+      assert.equal(await library.page.evaluate(() => JSON.stringify(window.testTree)), before);
+      assert.equal(library.requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+      assert.deepEqual(library.errors, []);
+    } finally {
+      await library.context.close();
+    }
+    const folder = await open(folderTree, 1280);
+    try {
+      const before = await folder.page.evaluate(() => JSON.stringify(window.testTree));
+      await folder.page.locator('#scope-select').selectOption('shelf');
+      await folder.page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('no bookmarks or folders'));
+      const folderActions = folder.page.locator('#library-list .button-row');
+      await folderActions.getByRole('button', { name: 'Show empty folders' }).waitFor();
+      await folderActions.getByRole('button', { name: 'Back to all bookmarks' }).waitFor();
+      await folderActions.getByRole('button', { name: 'Show empty folders' }).click();
+      await folder.page.locator('#empty-folder-list').getByText('Shelf', { exact: true }).waitFor();
+      await folder.page.locator('[data-view="library"]').click();
+      await folderActions.getByRole('button', { name: 'Back to all bookmarks' }).click();
+      await folder.page.waitForFunction(() => document.querySelector('#scope-select').value === 'all' && (document.querySelector('#library-list')?.innerText || '').includes('Guide page'));
+      await folder.page.locator('#scope-select').selectOption('shelf');
+      await folder.page.locator('#search-input').fill('missing');
+      await folder.page.locator('#library-list').getByRole('button', { name: 'Clear search' }).click();
+      await folder.page.waitForFunction(() => document.querySelector('#search-input').value === '' && document.querySelector('#scope-select').value === 'shelf');
+      await folder.page.setViewportSize({ width: 390, height: 700 });
+      await folder.page.locator('#language-toggle').click();
+      await folder.page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#library-list .empty')?.textContent || '').includes('也没有文件夹'));
+      const zhFolder = folder.page.locator('#library-list .button-row');
+      await zhFolder.getByRole('button', { name: '看空目录' }).waitFor();
+      await zhFolder.getByRole('button', { name: '回到全部书签' }).waitFor();
+      assert.equal(await fits(folder.page), true);
+      await zhFolder.getByRole('button', { name: '看空目录' }).click();
+      const row = folder.page.locator('#empty-folder-list .bookmark-row').filter({ hasText: 'Shelf' });
+      folder.page.once('dialog', dialog => dialog.accept());
+      await row.getByRole('button', { name: '删除空目录' }).click();
+      await folder.page.locator('#toast').waitFor({ state: 'visible' });
+      assert.match(await folder.page.locator('#toast').innerText(), /已删除/);
+      await folder.page.waitForFunction(() => {
+        const walk = node => (node.children || []).some(child => child.id === 'shelf' || walk(child));
+        return !walk(window.testTree[0]);
+      });
+      const removed = await folder.page.evaluate(() => JSON.stringify(window.testTree));
+      assert.notEqual(removed, before);
+      assert.equal(folder.requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+      assert.deepEqual(folder.errors, []);
+    } finally {
+      await folder.context.close();
+    }
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+
 test('theme, language and advanced toggles stay after reload on desktop and a phone width', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
