@@ -33195,3 +33195,106 @@ test('library search treats regex characters and unicode titles as literal text'
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('search new-folder names refuse blanks and a taken sibling, and trim a unique name', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const path = resolve(root, `.${new URL(req.url, 'http://127.0.0.1').pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try { const type={'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(path)]||'text/plain'; res.writeHead(200,{ 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path)); }
+    catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const port = server.address().port;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [{ id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf' }] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [{ id: 'reed', title: 'Reed page', url: 'https://other.example/reed', parentId: 'drawer' }] },
+  ] }] }];
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  const names = () => page.evaluate(() => {
+    const walk = node => [{ title: node.title || '', parentId: node.parentId || '', url: node.url }].concat((node.children || []).flatMap(walk));
+    return walk(window.testTree[0]).filter(item => item.url === undefined).map(item => `${item.parentId}:${item.title}`);
+  });
+  try {
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'zh'; });
+    var page = await context.newPage();
+    const errors = []; const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    installPageDialog(page);
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('page');
+    const field = page.locator('#search-new-folder');
+    await field.waitFor();
+    const before = await names();
+    await field.fill('   ');
+    await page.locator('#search-make-folder').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('先写下目录名'));
+    assert.equal(await field.inputValue(), '   ');
+    await field.fill('  Drawer  ');
+    await page.locator('#search-make-folder').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有进行任何修改'));
+    assert.equal(await field.inputValue(), '  Drawer  ');
+    assert.deepEqual(await names(), before);
+    await page.locator('#search-make-folder').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已移动'));
+    assert.equal((await names()).includes('shelf:Drawer'), true);
+    await field.fill('Drawer');
+    await page.locator('#search-make-folder').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已经有这个名字'));
+    assert.equal((await names()).filter(item => item === 'shelf:Drawer').length, 1);
+    const longName = '长'.repeat(90);
+    await field.fill(longName);
+    await page.locator('#search-make-folder').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('已移动'));
+    const made = await names();
+    assert.equal(made.includes(`shelf:${'长'.repeat(80)}`), true);
+    assert.equal(made.includes(`shelf:${longName}`), false);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+    const narrow = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 800 } });
+    await narrow.addInitScript(() => { window.testGrantDefault = true; });
+    await narrow.addInitScript(chromeMock, tree);
+    await narrow.addInitScript(() => { window.testData.language = 'en'; });
+    page = await narrow.newPage();
+    const enErrors = []; const enRequests = [];
+    page.on('pageerror', error => enErrors.push(String(error)));
+    page.on('request', request => enRequests.push(request.url()));
+    installPageDialog(page);
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('page');
+    const enField = page.locator('#search-new-folder');
+    await enField.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    await enField.fill(' \t ');
+    await page.locator('#search-make-folder').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Type a folder name first'));
+    await enField.fill(' Shelf ');
+    await page.locator('#search-make-folder').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('already here'));
+    assert.equal((await names()).filter(item => item === '1:Shelf').length, 1);
+    await enField.fill('  Fresh  ');
+    await page.locator('#search-make-folder').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Moved 2/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal((await names()).includes('1:Fresh'), true);
+    assert.equal(enRequests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(enErrors, []);
+    await narrow.close();
+  } finally {
+    await browser.close();
+    await new Promise(done => server.close(done));
+  }
+});

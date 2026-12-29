@@ -1,6 +1,6 @@
 # Bookmark Companion 隐私政策
 
-最后更新：2026-12-30。本政策描述 Bookmark Companion 0.2.55 的实际行为。导出的 CSV 里，标题或目录若以 =、+、-、@ 开头（前面可以有空格或制表符），会写成纯文本单元格，表格软件不会把它当公式。复制和导出的提示在切换语言后仍会在几秒内收起，不改书签，也不发送。扩展没有开发者运营的后台服务器。
+最后更新：2026-12-30。本政策描述 Bookmark Companion 0.2.56 的实际行为。搜索里新建目录时，只含空白的名字不会建目录；两边的空格会去掉；和当前目录里已有的同名目录不会再建一个。书签和范围都不变。导出的 CSV 里，标题或目录若以 =、+、-、@ 开头（前面可以有空格或制表符），会写成纯文本单元格，表格软件不会把它当公式。复制和导出的提示在切换语言后仍会在几秒内收起，不改书签，也不发送。扩展没有开发者运营的后台服务器。
 
 ## 中文
 
@@ -44,7 +44,7 @@
 
 ### Local first
 
-Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. Copying a bookmark link or title writes only to the clipboard on this device. It does not change the bookmark and does not send it. A CSV export writes a title or folder that starts with =, +, - or @, after spaces or tabs, as a text cell so a spreadsheet does not treat it as a formula. The extension has no account and sends no usage statistics to its author.
+Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. Copying a bookmark link or title writes only to the clipboard on this device. It does not change the bookmark and does not send it. Creating a folder from search does not create one from a blank name, trims spaces around a name, and does not add a second folder with the same name in the current folder. Bookmarks and the scope stay as they are. A CSV export writes a title or folder that starts with =, +, - or @, after spaces or tabs, as a text cell so a spreadsheet does not treat it as a formula. The extension has no account and sends no usage statistics to its author.
 
 ### Bookmark data stays on this device
 
