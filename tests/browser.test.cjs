@@ -33041,7 +33041,7 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '' 
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
   const browser = await chromium.launch({ executablePath: chromePath, headless: true });
   const context = await browser.newContext({ locale: lang === 'zh' ? 'zh-CN' : 'en-US', viewport: { width, height: 900 } });
-  await context.addInitScript(() => { window.testGrantDefault = true; });
+  await context.addInitScript(() => { window.testGrantDefault = true; window.__nativeFetch = window.fetch; });
   if (language) await context.addInitScript(value => { window.testData = { language: value }; }, language);
   await context.addInitScript(chromeMock, tree);
   const page = await context.newPage();
@@ -33724,4 +33724,65 @@ test('a malformed netscape file adds the safe rows and skips the rest', { skip: 
   };
   await run(1280, 'zh');
   await run(390, 'en');
+});
+
+test('link check request privacy drops the query, the fragment and the credentials, and does not follow a redirect', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const secret = 'query-token';
+  const probe = createServer((req, res) => {
+    const seen = new URL(req.url, 'http://127.0.0.1');
+    probe.hits.push({ path: seen.pathname, search: seen.search, raw: req.url, cookie: req.headers.cookie || '', auth: req.headers.authorization || '' });
+    if (seen.pathname === '/hop') { res.writeHead(302, { location: '/next' }).end(); return; }
+    if (seen.pathname === '/next') { res.writeHead(302, { location: 'javascript:alert(1)' }).end(); return; }
+    res.writeHead(204).end();
+  });
+  probe.hits = [];
+  await new Promise(resolveListen => probe.listen(0, '127.0.0.1', resolveListen));
+  const base = `http://127.0.0.1:${probe.address().port}`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+    { id: 'asked', title: 'Asked page', url: `http://user:pass@probe.example/asked?token=${secret}#fragment-token`, parentId: 'shelf', index: 0 },
+    { id: 'hop', title: 'Hop page', url: `http://probe.example/hop?token=${secret}#fragment-token`, parentId: 'shelf', index: 1 },
+    { id: 'script', title: 'Script page', url: 'javascript:alert(1)', parentId: 'shelf', index: 2 },
+  ] }] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    probe.hits.length = 0;
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    try {
+      await page.evaluate(local => {
+        window.chrome.runtime.id = 'testextension';
+        window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+        const native = window.__nativeFetch;
+        const mock = window.fetch;
+        window.fetch = (url, options) => {
+          const href = String(url);
+          if (!href.startsWith('http://probe.example/')) return mock(url, options);
+          window.linkSends = [...(window.linkSends || []), { url: href, method: options && options.method, credentials: options && options.credentials, redirect: options && options.redirect }];
+          return native(local + href.slice('http://probe.example'.length), options);
+        };
+      }, base);
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('[data-view="health"]').click();
+      await page.locator('#check-links').click();
+      await page.locator('#health-confirm').waitFor();
+      assert.match(await page.locator('#health-confirm').innerText(), zh ? /3 条/ : /3 bookmarks/);
+      await page.locator('#health-confirm').getByRole('button', { name: zh ? '继续检查' : 'Continue the check' }).click();
+      await page.waitForFunction(() => /检查结束|Check finished/.test(document.querySelector('#check-progress')?.textContent || ''));
+      const progress = await page.locator('#check-progress').innerText();
+      const rows = await page.locator('#health-list').innerText();
+      const sent = await page.evaluate(() => window.linkSends || []);
+      assert.match(progress, zh ? /看过 1 条/ : /Looked at 1 bookmark/);
+      assert.match(progress, zh ? /跳过 2 条/ : /skipped 2 bookmarks/);
+      assert.match(progress, zh ? /没能检查 0 条/ : /could not check 0 bookmarks/);
+      assert.match(rows, zh ? /发生了跳转/ : /Redirected/);
+      assert.match(rows, zh ? /已跳过/ : /Skipped/);
+      assert.deepEqual(sent, [{ url: 'http://probe.example/hop', method: 'HEAD', credentials: 'omit', redirect: 'manual' }]);
+      assert.deepEqual(probe.hits, [{ path: '/hop', search: '', raw: '/hop', cookie: '', auth: '' }]);
+      assert.equal(session.requests.some(url => url.includes(secret) || url.includes('fragment-token') || url.includes('user:pass') || url.startsWith('javascript:')), false);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  try { await run(1280, 'zh'); await run(390, 'en'); }
+  finally { await new Promise(resolveClose => probe.close(resolveClose)); }
 });
