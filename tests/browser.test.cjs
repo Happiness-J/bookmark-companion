@@ -31872,3 +31872,234 @@ test('a listed search move and delete undo together in both languages and widths
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('keyboard-only search batch moves two, deletes three, and restores both in Chinese and English', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'held', title: 'Held page', url: 'https://keys.example/held', parentId: 'shelf', index: 0, dateAdded: 5 },
+      { id: 'open', title: 'Open page', url: 'https://keys.example/open', parentId: 'shelf', index: 1, dateAdded: 4 },
+      { id: 'next', title: 'Next page', url: 'https://keys.example/next', parentId: 'shelf', index: 2, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+      { id: 'aside', title: 'Aside page', url: 'https://keys.example/aside', parentId: 'drawer', index: 0, dateAdded: 2 },
+      { id: 'extra', title: 'Extra page', url: 'https://keys.example/extra', parentId: 'drawer', index: 1, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.protectionRules = { held: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.language = 'en';
+      window.testData.metadata = {
+        open: { tags: ['kept'], note: 'keyboard note' },
+        next: { tags: ['kept'] },
+      };
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const focusBox = async () => page.evaluate(() => {
+      const node = document.activeElement;
+      if (!node || node === document.body) return null;
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return {
+        id: node.id || node.getAttribute('aria-label') || node.textContent || '',
+        outline: style.outlineStyle,
+        overflow: rect.right > window.innerWidth + 1 || rect.left < -1,
+        width: rect.width,
+      };
+    });
+    const pressUntil = async (selector, limit = 40) => {
+      const target = page.locator(selector);
+      for (let step = 0; step < limit; step += 1) {
+        if (await target.evaluate(node => document.activeElement === node).catch(() => false)) return step;
+        await page.keyboard.press('Tab');
+      }
+      throw new Error(`keyboard did not reach ${selector}`);
+    };
+    const confirmByKeyboard = async () => {
+      const dialog = page.locator('#action-confirm');
+      await dialog.waitFor();
+      for (let step = 0; step < 6; step += 1) {
+        const label = await page.evaluate(() => (document.activeElement?.textContent || '').trim());
+        if (label === 'Continue' || label === '继续') {
+          await page.keyboard.press('Enter');
+          return label;
+        }
+        await page.keyboard.press('Tab');
+      }
+      throw new Error('confirm button was not reached');
+    };
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('keys.example');
+    await page.locator('#search-move-listed').waitFor();
+    const order = await page.evaluate(() => [...document.querySelectorAll('#library-list button, #library-list input, #library-list select, #library-list a')].map(node => node.id || node.getAttribute('aria-label') || node.textContent).slice(0, 8));
+    assert.equal(order[0], 'search-move-listed');
+    const stepsToMove = await pressUntil('#search-move-listed');
+    assert.ok(stepsToMove > 0 && stepsToMove < 12);
+    let box = await focusBox();
+    assert.equal(box.overflow, false);
+    assert.notEqual(box.outline, 'none');
+    await page.keyboard.press('Enter');
+    await page.locator('#search-move-folder').waitFor();
+    const landed = await pressUntil('#search-move-folder', 8);
+    assert.ok(landed >= 0 && landed < 8);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'search-move-folder');
+    box = await focusBox();
+    assert.notEqual(box.outline, 'none');
+    await page.keyboard.press('End');
+    assert.match(await page.evaluate(() => document.querySelector('#search-move-folder')?.selectedOptions?.[0]?.textContent || ''), /Drawer/);
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /can move/);
+    assert.match(await dialog.innerText(), /cannot be moved or removed/);
+    assert.equal(await confirmByKeyboard(), 'Continue');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Moved'));
+    const movedParents = await page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const root = window.testTree[0];
+      return { open: find(root, 'open')?.parentId, next: find(root, 'next')?.parentId, held: find(root, 'held')?.parentId };
+    });
+    assert.equal(movedParents.held, 'shelf');
+    assert.notEqual(movedParents.open, 'shelf');
+    assert.equal(movedParents.open, movedParents.next);
+    await page.locator('[data-view="activity"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('[data-view="activity"]')?.getAttribute('aria-current') === 'page');
+    await page.locator('#activity-list button').first().waitFor();
+    const activityLabel = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll('#activity-list button')].filter(node => !node.disabled && node.getClientRects().length);
+      const batch = buttons.find(node => /Undo this batch|撤销这一批|放回这一批/.test(node.textContent || ''));
+      (batch || buttons[0])?.focus();
+      return document.activeElement?.textContent || '';
+    });
+    assert.match(activityLabel, /Undo this batch/);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    await page.locator('#action-confirm [data-confirm-language]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.match(await dialog.innerText(), /一起放回|一起撤销|这一批/);
+    assert.equal(await confirmByKeyboard(), '继续');
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('放回'));
+    const restored = await page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const root = window.testTree[0];
+      const books = [];
+      const walk = node => { if (node.url) books.push(node.title + ':' + node.parentId); for (const child of node.children || []) walk(child); };
+      walk(root);
+      return { open: find(root, 'open')?.parentId, next: find(root, 'next')?.parentId, note: window.testData.metadata?.open?.note || '', tags: window.testData.metadata?.open?.tags || [], books };
+    });
+    if (restored.open !== 'shelf' || restored.next !== 'shelf') throw new Error(JSON.stringify(restored));
+    assert.equal(restored.note, 'keyboard note');
+    assert.deepEqual(restored.tags, ['kept']);
+    await page.locator('[data-view="library"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('keys.example');
+    await page.locator('#search-delete-listed').waitFor();
+    await pressUntil('#search-delete-listed');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /删除|删掉/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'search-delete-listed');
+    await page.setViewportSize({ width: 390, height: 700 });
+    const narrow = await page.evaluate(() => {
+      const node = document.querySelector('#search-delete-listed');
+      const rect = node.getBoundingClientRect();
+      return rect.left >= -1 && rect.right <= window.innerWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1;
+    });
+    assert.equal(narrow, true);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    assert.match(await confirmByKeyboard(), /继续/);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('删除') || (document.querySelector('#toast')?.textContent || '').includes('删掉'));
+    const afterDelete = await page.evaluate(() => {
+      const find = (node, id) => {
+        if (node.id === id) return node;
+        for (const child of node.children || []) {
+          const nested = find(child, id);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const root = window.testTree[0];
+      return { held: Boolean(find(root, 'held')), open: Boolean(find(root, 'open')), next: Boolean(find(root, 'next')), aside: Boolean(find(root, 'aside')), extra: Boolean(find(root, 'extra')) };
+    });
+    assert.deepEqual(afterDelete, { held: true, open: false, next: false, aside: false, extra: false });
+    await page.locator('[data-view="activity"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('[data-view="activity"]')?.getAttribute('aria-current') === 'page');
+    await page.locator('#activity-list button').first().waitFor();
+    const restoreLabel = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll('#activity-list button')].filter(node => !node.disabled && node.getClientRects().length);
+      const batch = buttons.find(node => /Put this batch|放回这一批|撤销这一批/.test(node.textContent || ''));
+      (batch || buttons[0])?.focus();
+      return document.activeElement?.textContent || '';
+    });
+    assert.match(restoreLabel, /放回/);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    await page.locator('#action-confirm [data-confirm-language]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.match(await dialog.innerText(), /puts .* back together/);
+    assert.equal(await confirmByKeyboard(), 'Continue');
+    await page.waitForFunction(() => /Put this batch/.test(document.querySelector('#toast')?.textContent || ''));
+    const back = await page.evaluate(() => {
+      const books = [];
+      const walkBooks = node => { if (node.url) books.push({ title: node.title, parentId: node.parentId }); for (const child of node.children || []) walkBooks(child); };
+      walkBooks(window.testTree[0]);
+      const notes = Object.values(window.testData.metadata || {}).map(item => item?.note || '').filter(Boolean);
+      return { books, notes };
+    });
+    assert.deepEqual(back.books.map(item => `${item.title}:${item.parentId}`).sort(), ['Aside page:drawer', 'Extra page:drawer', 'Held page:shelf', 'Next page:shelf', 'Open page:shelf']);
+    assert.deepEqual(back.notes, ['keyboard note']);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

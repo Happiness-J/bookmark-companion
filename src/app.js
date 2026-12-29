@@ -4143,6 +4143,7 @@ function renderLibrary() {
     return node;
   }
   container.replaceChildren();
+  if (query && list.length) appendSearchResultTools(container, pageRows);
   if (matchedFolders.length) {
     container.append(el('div', 'list-label', t('libraryGroupFolders')));
     for (const folder of matchedFolders.slice(0, folderLimit)) {
@@ -4160,41 +4161,6 @@ function renderLibrary() {
       button.addEventListener('click', async () => { searchScopeOverride = false; $('#search-input').value = ''; $('#scope-select').value = folder.id; $('#scope-select').dataset.pendingScope = storedLibraryScope(folder.id); chrome.storage.local.set({ libraryScope: storedLibraryScope(folder.id) }).catch(() => {}); await updateScope(); }); row.append(button); container.append(row);
     }
     if (matchedFolders.length > folderLimit) { const button = el('button', 'load-more', `${language === 'zh' ? '显示更多目录' : 'Show more folders'} (${folderLimit} / ${matchedFolders.length})`); button.addEventListener('click', () => { folderLimit += 50; renderLibrary(); }); container.append(button); }
-  }
-  if (query && list.length) {
-    const tools = el('div', 'list-actions');
-    const moveShown = el('button', 'button subtle small-button', t('searchMoveShown'));
-    moveShown.type = 'button';
-    moveShown.id = 'search-move-listed';
-    moveShown.addEventListener('click', () => moveSearchResults(pageRows, moveShown));
-    const newFolder = el('input');
-    newFolder.type = 'text';
-    newFolder.id = 'search-new-folder';
-    newFolder.maxLength = 80;
-    newFolder.setAttribute('aria-label', t('searchMoveNewFolder'));
-    newFolder.placeholder = t('searchMoveNewFolder');
-    const makeFolder = el('button', 'button subtle small-button', t('searchMoveNewFolder'));
-    makeFolder.type = 'button';
-    makeFolder.id = 'search-make-folder';
-    makeFolder.addEventListener('click', () => moveSearchResults(pageRows, makeFolder, { createName: newFolder.value }));
-    const deleteShown = el('button', 'button subtle small-button', t('searchDeleteShown'));
-    deleteShown.type = 'button';
-    deleteShown.id = 'search-delete-listed';
-    deleteShown.addEventListener('click', () => removeSearchResults(pageRows, deleteShown));
-    const tagField = el('input');
-    tagField.type = 'text';
-    tagField.id = 'search-shared-tag';
-    tagField.maxLength = 40;
-    tagField.setAttribute('aria-label', t('searchTagLabel'));
-    tagField.placeholder = t('searchTagLabel');
-    const tagShown = el('button', 'button subtle small-button', t('searchTagShown'));
-    tagShown.type = 'button';
-    tagShown.id = 'search-tag-listed';
-    tagShown.addEventListener('click', () => tagSearchResults(pageRows, tagShown, tagField.value));
-    tools.append(moveShown, newFolder, makeFolder, deleteShown, tagField, tagShown);
-    const cap = el('p', 'small search-delete-cap', t('searchDeleteCap', { max: HEALTH_DELETE_LIMIT }));
-    tools.append(cap);
-    container.append(tools);
   }
   libraryExactResults = exactResults;
   libraryDuplicateFacts = duplicateInSearch;
@@ -4222,6 +4188,41 @@ function renderLibrary() {
   restoreEditorDrafts([...stillOpen, ...returning]);
   const gone = [...detached, ...drafts.filter(draft => draft.connected !== false)].filter(draft => !poolIds.has(draft.id));
   noteDroppedLibraryDrafts(gone.length ? gone : libraryDraftsHeld.filter(draft => !poolIds.has(draft.id)));
+}
+function appendSearchResultTools(container, pageRows) {
+  const tools = el('div', 'list-actions');
+  const moveShown = el('button', 'button subtle small-button', t('searchMoveShown'));
+  moveShown.type = 'button';
+  moveShown.id = 'search-move-listed';
+  moveShown.addEventListener('click', () => moveSearchResults(pageRows, moveShown));
+  const newFolder = el('input');
+  newFolder.type = 'text';
+  newFolder.id = 'search-new-folder';
+  newFolder.maxLength = 80;
+  newFolder.setAttribute('aria-label', t('searchMoveNewFolder'));
+  newFolder.placeholder = t('searchMoveNewFolder');
+  const makeFolder = el('button', 'button subtle small-button', t('searchMoveNewFolder'));
+  makeFolder.type = 'button';
+  makeFolder.id = 'search-make-folder';
+  makeFolder.addEventListener('click', () => moveSearchResults(pageRows, makeFolder, { createName: newFolder.value }));
+  const deleteShown = el('button', 'button subtle small-button', t('searchDeleteShown'));
+  deleteShown.type = 'button';
+  deleteShown.id = 'search-delete-listed';
+  deleteShown.addEventListener('click', () => removeSearchResults(pageRows, deleteShown));
+  const tagField = el('input');
+  tagField.type = 'text';
+  tagField.id = 'search-shared-tag';
+  tagField.maxLength = 40;
+  tagField.setAttribute('aria-label', t('searchTagLabel'));
+  tagField.placeholder = t('searchTagLabel');
+  const tagShown = el('button', 'button subtle small-button', t('searchTagShown'));
+  tagShown.type = 'button';
+  tagShown.id = 'search-tag-listed';
+  tagShown.addEventListener('click', () => tagSearchResults(pageRows, tagShown, tagField.value));
+  tools.append(moveShown, newFolder, makeFolder, deleteShown, tagField, tagShown);
+  const cap = el('p', 'small search-delete-cap', t('searchDeleteCap', { max: HEALTH_DELETE_LIMIT }));
+  tools.append(cap);
+  container.append(tools);
 }
 function suggestions() {
   const protectedIds = ruleSet([...scopedBookmarks, ...allFolders], 'protect');
@@ -6290,6 +6291,24 @@ async function moveSearchResults(shown, button, options = {}) {
     const host = button.parentElement;
     if (!host?.querySelector('#search-move-folder')) button.after(select);
     const picker = host.querySelector('#search-move-folder');
+    if (!picker.dataset.keys) {
+      picker.dataset.keys = '1';
+      picker.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && picker.value) {
+          event.preventDefault();
+          moveSearchResults(shown, button);
+          return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+        const choices = [...picker.options].map((option, index) => index).filter(index => picker.options[index].value);
+        if (!choices.length) return;
+        event.preventDefault();
+        const current = choices.indexOf(picker.selectedIndex);
+        const next = event.key === 'Home' || event.key === 'ArrowUp' ? choices[0]
+          : choices[choices.length - 1];
+        picker.selectedIndex = next;
+      });
+    }
     if (!picker.value) {
       picker.focus();
       return toast(language === 'zh' ? '先选一个目标目录。这次没有移动。' : 'Choose a destination folder first. Nothing was moved.');
@@ -7734,6 +7753,8 @@ async function undoSearchBatch(batchId, kind, protectedCount, button) {
 
 async function undoRemoval(entry, button) {
   if ((operationActive && !undoSearchBatch.running) || entry.action !== 'remove') return;
+  const fromSearchBatch = Boolean(undoSearchBatch.running);
+  if (fromSearchBatch) operationActive = false;
   const folder = folderMap.get(entry.fromId);
   if (!folder) { await markUndoBlocked(entry); return toast(undoMismatchCopy('remove'), { key: 'undoMismatch', args: { kind: 'remove' } }); }
   if (hasRule(folder, 'protect')) return toast(protectedDeleteBlockCopy(), { key: 'protectedDeleteBlock' });
@@ -7879,10 +7900,12 @@ async function undoRemoval(entry, button) {
         ? protectedDeleteBlockCopy()
         : undoMismatchCopy('remove'), error?.message === 'protected' && !created ? { key: 'protectedDeleteBlock' } : { key: created ? '' : 'undoMismatch', args: { kind: 'remove' } });
     await refresh();
-  } finally { operationActive = false; }
+  } finally { if (!fromSearchBatch) operationActive = false; }
 }
 async function undoMove(entry, button) {
   if (operationActive && !undoSearchBatch.running) return;
+  const fromSearchBatch = Boolean(undoSearchBatch.running);
+  if (fromSearchBatch) operationActive = false;
   const sourceFolder = folderMap.get(entry.toId), destinationFolder = folderMap.get(entry.fromId);
   let bookmark = allBookmarks.find(item => item.id === entry.bookmarkId);
   try {
@@ -7952,7 +7975,7 @@ async function undoMove(entry, button) {
     if (backToSearch) showView('library');
     });
   } catch (error) { button.disabled = false; toast(moveAttempted ? (language === 'zh' ? '撤销结果待核对，请检查书签和操作记录。' : 'Undo status is uncertain. Please check the bookmark and activity log.') : error?.message === 'protected' ? protectedDeleteBlockCopy() : undoMismatchCopy('move'), error?.message === 'protected' && !moveAttempted ? { key: 'protectedDeleteBlock' } : { key: moveAttempted ? '' : 'undoMismatch', args: { kind: 'move' } }); await refresh(); }
-  finally { operationActive = false; }
+  finally { if (!fromSearchBatch) operationActive = false; }
 }
 
 async function undoBatchMoves(button) {
