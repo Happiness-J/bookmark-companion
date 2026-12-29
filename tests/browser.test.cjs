@@ -5927,7 +5927,10 @@ test('provider errors say the same next step for analysis and search by meaning'
     await page.locator('#ai-model').fill('m-408');
     await page.locator('#ai-key').fill('fake-key-p67');
     await page.locator('#test-provider').click();
-    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('等太久'));
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('等太久'), null, { timeout: 8000 }).catch(async error => {
+        const state = await page.evaluate(() => ({ status: document.querySelector('#ai-status')?.textContent || '', requests: window.testRequests.length, confirm: !!document.querySelector('#action-confirm') }));
+        throw new Error(error.message + ' STATE ' + JSON.stringify(state));
+      });
     assert.match(await page.locator('#ai-status').textContent(), /没有发送你的书签/);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('too long'));
@@ -34441,6 +34444,151 @@ test('link check names a cross-host redirect, a redirect loop, a block, a rate l
       const redirected = await page.locator('#health-list').innerText();
       assert.match(redirected, /Hop page/);
       assert.doesNotMatch(redirected, /Loop page|Wall page|Server page/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+      assert.equal(session.requests.every(url => url.startsWith('http://127.0.0.1')), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+test('a late analysis reply stays off the current view, and a busy reply leaves the note and tags', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 20 },
+    ] },
+  ] }] }];
+  const replyFor = id => ({ choices: [{ message: { content: JSON.stringify([{ id, summary: id === 'oak' ? 'late oak brief' : 'fresh reed brief', tags: [id === 'oak' ? 'late-oak' : 'fresh-reed'], suggestedFolderId: null }]) } }] });
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const places = () => page.evaluate(() => {
+      const walk = node => node.url ? [{ id: node.id, parentId: node.parentId }] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]);
+    });
+    try {
+      await page.evaluate(() => { window.testData.metadata = { oak: { note: 'oak note', tags: ['maple'] } }; });
+      await page.locator('#refresh-button').click();
+      await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('Oak page'));
+      await page.evaluate(replies => {
+        window.__holds = [];
+        window.fetch = async (url, options) => {
+          const target = String(url);
+          window.testRequests.push({ url: target, body: options?.body });
+          if (!target.startsWith('http://127.0.0.1:9/v1/chat/completions')) throw new Error('unexpected request');
+          const asked = JSON.parse(JSON.parse(options.body).messages[1].content);
+          const id = asked.bookmarks[0].id;
+          if (id === 'oak' && window.__holds.length === 0) {
+            return new Promise((resolve, reject) => {
+              const finish = kind => {
+                if (kind === 'late') resolve(new Response(JSON.stringify(replies.oak), { status: 200, headers: { 'content-type': 'application/json' } }));
+                else reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+              };
+              const abort = () => finish('abort');
+              if (options?.signal?.aborted) abort();
+              else options?.signal?.addEventListener('abort', abort, { once: true });
+              window.__holds.push(kind => { options?.signal?.removeEventListener('abort', abort); finish(kind); });
+            });
+          }
+          if (id === 'oak' && window.__holds.length === 1) return new Response('no', { status: 429 });
+          if (id === 'oak') return new Response('no', { status: 408 });
+          return new Response(JSON.stringify(replies.reed), { status: 200, headers: { 'content-type': 'application/json' } });
+        };
+      }, { oak: replyFor('oak'), reed: replyFor('reed') });
+      const before = await places();
+      await page.locator('#scope-select').selectOption('shelf');
+      const oak = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Oak page' }) });
+      await oak.getByRole('button', { name: zh ? 'AI 分析此条' : 'Analyze with AI' }).click();
+      await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+      await page.locator('#ai-model').fill('local-fake');
+      await page.locator('#ai-key').fill('local-fake-key');
+      await page.locator('#run-ai').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => window.__holds.length === 1, null, { timeout: 8000 }).catch(async error => {
+        const state = await page.evaluate(() => ({
+          status: document.querySelector('#ai-status')?.textContent || '',
+          confirm: document.querySelector('#action-confirm')?.innerText || '',
+          toast: document.querySelector('#toast')?.textContent || '',
+          holds: window.__holds?.length || 0,
+          requests: (window.testRequests || []).map(item => item.url),
+          disabled: document.querySelector('#run-ai')?.disabled,
+        }));
+        throw new Error(error.message + ' STATE ' + JSON.stringify(state));
+      });
+      await page.locator('#scope-select').selectOption('drawer');
+      await page.locator('#language-toggle').click();
+      const switched = lang === 'zh' ? 'en' : 'zh';
+      const working = switched === 'zh' ? '正在分析' : 'Analyzing';
+      await page.waitForFunction(text => (document.querySelector('#ai-status')?.textContent || '').includes(text), working, { timeout: 4000 }).catch(async error => {
+        const state = await page.evaluate(() => ({
+          status: document.querySelector('#ai-status')?.textContent || '',
+          lang: document.documentElement.lang,
+          scope: document.querySelector('#scope-select')?.value,
+          holds: window.__holds.length,
+          disabled: document.querySelector('#run-ai')?.disabled,
+        }));
+        throw new Error(error.message + ' STATE ' + JSON.stringify(state));
+      });
+      const held = await page.evaluate(() => window.testData.metadata.oak);
+      assert.equal(held.note, 'oak note');
+      assert.deepEqual(held.tags, ['maple']);
+      assert.equal(held.summary, undefined);
+      await page.evaluate(() => window.__holds[0]('late'));
+      await page.waitForFunction(text => (document.querySelector('#ai-status')?.textContent || '').includes(text) && !(document.querySelector('#ai-status')?.textContent || '').includes('late oak brief'), switched === 'zh' ? '这次停在这里' : 'stopped here', { timeout: 8000 }).catch(async error => {
+        const state = await page.evaluate(() => ({ status: document.querySelector('#ai-status')?.textContent || '', meta: window.testData.metadata.oak }));
+        throw new Error(error.message + ' STATE ' + JSON.stringify(state));
+      });
+      const afterLate = await page.evaluate(() => window.testData.metadata.oak);
+      assert.equal(afterLate.note, 'oak note');
+      assert.deepEqual(afterLate.tags, ['maple']);
+      assert.equal(afterLate.summary, undefined);
+      assert.equal(JSON.stringify(afterLate).includes('late oak brief'), false);
+      assert.equal(JSON.stringify(afterLate).includes('late-oak'), false);
+      const stopped = await page.locator('#ai-status').innerText();
+      assert.match(stopped, switched === 'zh' ? /这次没有保存结果/ : /Nothing was saved/);
+      assert.match(stopped, switched === 'zh' ? /书签没有改动/ : /no bookmarks were changed/);
+      assert.match(stopped, switched === 'zh' ? /开始时的「Bookmarks bar \/ Shelf」/ : /“Bookmarks bar \/ Shelf”/);
+      assert.doesNotMatch(stopped, /late oak brief|Reed page|Drawer/);
+      assert.equal(await page.locator('#run-ai').isEnabled(), true);
+      await page.locator('#scope-select').selectOption('shelf');
+      if (switched === 'en') await page.locator('#language-toggle').click();
+      await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+      await page.evaluate(() => { window.aiTargetId = 'oak'; });
+      await page.locator('#run-ai').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('请求太密'), null, { timeout: 8000 }).catch(async error => {
+        const state = await page.evaluate(() => ({ status: document.querySelector('#ai-status')?.textContent || '', requests: window.testRequests.length, confirm: document.querySelector('#action-confirm')?.innerText || '', toast: document.querySelector('#toast')?.textContent || '' }));
+        throw new Error(error.message + ' STATE ' + JSON.stringify(state));
+      });
+      const busy = await page.locator('#ai-status').innerText();
+      assert.match(busy, /没有保存结果/);
+      assert.match(busy, /书签没有改动/);
+      assert.match(busy, /等一会儿再试/);
+      const afterBusy = await page.evaluate(() => window.testData.metadata.oak);
+      assert.equal(afterBusy.note, 'oak note');
+      assert.deepEqual(afterBusy.tags, ['maple']);
+      assert.equal(afterBusy.summary, undefined);
+      await page.locator('#language-toggle').click();
+      await page.locator('#scope-select').selectOption('drawer');
+      await page.evaluate(() => { window.aiTargetId = 'reed'; });
+      await page.locator('#run-ai').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('Analysis saved'));
+      const fresh = await page.locator('#ai-status').innerText();
+      assert.match(fresh, /Bookmarks bar \/ Drawer/);
+      assert.doesNotMatch(fresh, /late oak brief|Oak page/);
+      const saved = await page.evaluate(() => window.testData.metadata);
+      assert.equal(saved.oak.note, 'oak note');
+      assert.deepEqual(saved.oak.tags, ['maple']);
+      assert.equal(saved.oak.summary, undefined);
+      assert.equal(saved.reed.summary, 'fresh reed brief');
+      assert.deepEqual(saved.reed.tags, ['fresh-reed']);
+      assert.deepEqual(await places(), before);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
       assert.equal(session.requests.every(url => url.startsWith('http://127.0.0.1')), true);
       assert.deepEqual(session.errors, []);

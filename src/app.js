@@ -1603,6 +1603,7 @@ async function updateScope({reset = true} = {}) {
     } catch { progress.textContent = healthNotStartedCopy(); }
   }
   if (analysisController && analysisJobLive) renderAnalysisProgress(analysisJobLive);
+  paintSingleAnalysisWorking();
   if (!analysisController) {
     const progress = $('#analysis-progress');
     let denied = null;
@@ -2746,7 +2747,14 @@ function singleAnalysisFailure(error, facts = null) {
       ? `这次结果属于开始时的「${scope}」，不是现在下拉框里的范围。`
       : `This result belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`)
     : '';
-  if (code === 'process-failed' || code === 'cancelled') return [t('aiError'), owned].filter(Boolean).join(' ');
+  if (code === 'cancelled') {
+    const stopped = language === 'zh'
+      ? '这次停在这里。这次没有保存结果，书签没有改动。'
+      : 'This stopped here. Nothing was saved and no bookmarks were changed.';
+    const again = language === 'zh' ? '还要的话再点一次。' : 'Choose it again if you still want to.';
+    return [stopped, owned, again].filter(Boolean).join(' ');
+  }
+  if (code === 'process-failed') return [t('aiError'), owned].filter(Boolean).join(' ');
   const [what, next] = providerFailureCopy(code, language);
   const kept = language === 'zh' ? '这次没有保存结果，书签没有改动。' : 'Nothing was saved and no bookmarks were changed.';
   return language === 'zh' ? `${what}${kept}${owned}${next}` : [what, kept, owned, next].filter(Boolean).join(' ');
@@ -8748,6 +8756,7 @@ function bookmarkAccessRequired() {
   return true;
 }
 let analysisStartPending = false;
+let singleAnalysisRun = null;
 async function runBatchAnalysis(mode) {
   if (analysisController || analysisStartPending || semanticActive || aiSingleActive || $('#start-analysis')?.disabled) {
     return toast(language === 'zh' ? '还有分析没结束。等它停下来再开始或继续。' : 'Analysis is still running. Wait for it to stop before starting or resuming.');
@@ -10076,6 +10085,18 @@ async function removeCheckedBookmark(bookmark, button) {
     if (fromSearch) showView('library');
   } finally { operationActive = false; }
 }
+function singleAnalysisWorkingCopy(scopeId) {
+  const scope = analysisScopeTitle(scopeId);
+  return language === 'zh'
+    ? `正在分析开始时的「${scope}」。这句不是现在下拉框里的范围。结果还没回来，也还没保存。`
+    : `Analyzing “${scope}”, the folder when it started. This is not whatever the folder menu shows now. The reply is not back, and nothing is saved yet.`;
+}
+function paintSingleAnalysisWorking() {
+  if (!aiSingleActive || !singleAnalysisRun) return;
+  const status = $('#ai-status');
+  if (!status || status.dataset.providerStatus) return;
+  status.textContent = singleAnalysisWorkingCopy(singleAnalysisRun.scopeId);
+}
 async function runAi() {
   if (analysisController || semanticActive || aiSingleActive) return;
   if (bookmarkAccessRequired()) return;
@@ -10149,7 +10170,11 @@ async function runAi() {
   if (analysisController || semanticActive || aiSingleActive) { releaseSingleBusy(); return; }
   singleAccepted = true;
   aiSingleActive = true;
-  const button = $('#run-ai'); button.disabled = true; providerStatus('', ''); $('#ai-status').textContent = t('aiWorking');
+  const singleScopeId = $('#scope-select')?.value || 'all';
+  const singleLanguage = language;
+  singleAnalysisRun = { scopeId: singleScopeId, language: singleLanguage };
+  const singleLeft = () => ($('#scope-select')?.value || 'all') !== singleScopeId || language !== singleLanguage;
+  const button = $('#run-ai'); button.disabled = true; providerStatus('', ''); paintSingleAnalysisWorking();
   try {
     if (pageContent) {
       const hostAlready = await chrome.permissions.contains({ origins: ['http://*/*', 'https://*/*'] });
@@ -10169,7 +10194,10 @@ async function runAi() {
     }
     const latestRules = (await chrome.storage.local.get({protectionRules:{}})).protectionRules;
     const safeFolders = folderChoices.filter(folder=>{ const current=folderMap.get(folder.id); return current && !effectiveRules(current,folderMap,latestRules).noCloud && !effectiveRules(current,folderMap,latestRules).protect; });
-    const results = await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:inputs,folders:safeFolders});
+    const results = await analyzeBookmarks({baseUrl,model,apiKey,language:singleLanguage,bookmarks:inputs,folders:safeFolders});
+    if (singleLeft()) throw Object.assign(new Error('AI 请求已取消'), { code: 'cancelled' });
+    const statusNow = $('#ai-status');
+    if (statusNow?.dataset.analysisScope) delete statusNow.dataset.analysisScope;
     const usable = results.filter(item => item.summary.trim() || item.tags.length || item.suggestedFolderId);
     let savedCount = 0;
     let keptWrittenSummary = false;
@@ -10185,6 +10213,7 @@ async function runAi() {
     metadataWrite = metadataWrite.then(() => writing, () => writing);
     await writing;
     });
+    if (singleLeft()) throw Object.assign(new Error('AI 请求已取消'), { code: 'cancelled' });
     aiTargetId = null; paintRunAiLabel();
     const emptyCount = results.length - usable.length;
     const changedCount = usable.length - savedCount;
@@ -10208,13 +10237,15 @@ async function runAi() {
     render();
     aiSingleActive = false;
   } catch (error) {
+    if (singleLeft() && error?.code !== 'missing-folder') error = Object.assign(new Error('AI 请求已取消'), { code: 'cancelled' });
     const failCode = error?.code === 'missing-folder' ? 'missing-folder' : classifyAnalysisError(error);
     const status = $('#ai-status');
     if (status) {
       status.dataset.failCode = failCode;
+      status.dataset.analysisScope = JSON.stringify({ scopeId: singleScopeId, scope: analysisScopeTitle(singleScopeId) });
       delete status.dataset.singleDone;
     }
-    const held = rememberAnalysisScope(status) || analysisScopeNow();
+    const held = { scopeId: singleScopeId, scope: analysisScopeTitle(singleScopeId) };
     if (status) status.dataset.analysisScope = JSON.stringify(held);
     providerStatus('analysis', failCode === 'missing-folder'
       ? [t('aiFailFolder'), language === 'zh'
@@ -10222,7 +10253,7 @@ async function runAi() {
         : `This result belongs to “${held.scope}”, the folder when it started, not whatever the folder menu shows now.`].join(' ')
       : singleAnalysisFailure(error, held));
   }
-  finally { button.disabled = false; aiSingleActive = false; setAnalysisBusy(false); }
+  finally { button.disabled = false; aiSingleActive = false; singleAnalysisRun = null; setAnalysisBusy(false); }
 }
 $('#library-semantic').addEventListener('click',()=>{
   const query=$('#search-input').value.trim();
@@ -11462,6 +11493,7 @@ function switchLanguage() {
   if (analysisJobLive) renderAnalysisProgress(analysisJobLive);
   else if (lastAnalysisJob) renderAnalysisProgress(lastAnalysisJob);
   else if (analysisJobUnreadable) renderAnalysisProgress({ unreadable: true });
+  paintSingleAnalysisWorking();
   let heldSettingsLine = '';
   try {
     const heldDetail = JSON.parse($('#semantic-status')?.dataset.detail || 'null');
