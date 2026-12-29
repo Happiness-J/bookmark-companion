@@ -33639,3 +33639,89 @@ test('note and tag editors drop blanks and case duplicates, and cancel keeps the
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('a malformed netscape file adds the safe rows and skips the rest', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const huge = 'H'.repeat(4000);
+  const file = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
+<DL><p>
+<DT><H3>Shelf</H3>
+<DL><p>
+<DT><A HREF="https://sample.test/kept">&amp; Kept &lt;page&gt;</A>
+<DT><H3>Twin</H3>
+<DL><p>
+<DT><A HREF="https://sample.test/inner">Inner page</A>
+<DT><H3>Twin</H3>
+<DL><p>
+<DT><H3></H3>
+<DL><p>
+<DT><A HREF="javascript:alert(1)">Script page</A>
+<DT><A HREF="data:text/html,hi">Data page</A>
+<DT><A>Missing page</A>
+<DT><A HREF="https://sample.test/huge">${huge}</A>
+<DT><A HREF="https://sample.test/kept">Again page</A>
+`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: '1', index: 0 },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const opened = [];
+    session.context.on('page', popup => { opened.push(popup.url()); popup.close().catch(() => {}); });
+    const flat = () => page.evaluate(() => {
+      const rows = [];
+      const walk = node => { for (const child of node.children || []) { rows.push({ id: child.id, title: child.title || '', url: child.url || '', parentId: child.parentId }); walk(child); } };
+      walk(window.testTree[0]);
+      return rows;
+    });
+    try {
+      const before = await flat();
+      await page.evaluate(() => { window.__openedBookmark = ''; document.addEventListener('click', event => { const link = event.target.closest?.('a'); if (!link) return; window.__openedBookmark = link.getAttribute('href') || 'clicked'; event.preventDefault(); }, true); });
+      await page.locator('[data-view="settings"]').click();
+      await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, file);
+      await page.locator('#import-bookmarks').click();
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#import-notice').waitFor();
+      const notice = await page.locator('#import-notice').innerText();
+      const rows = await flat();
+      const added = rows.filter(item => !before.some(old => old.id === item.id));
+      const links = added.filter(item => item.url);
+      const titles = links.map(item => item.title);
+      assert.equal(links.length, 4);
+      assert.deepEqual(titles.filter(title => title === '& Kept <page>'), ['& Kept <page>']);
+      assert.equal(['Inner page', huge, 'Again page'].every(title => titles.includes(title)), true);
+      assert.equal(links.every(item => item.url.startsWith('https://sample.test/')), true);
+      assert.equal(added.filter(item => !item.url && item.title === 'Twin').length, 2);
+      assert.equal(added.some(item => !item.url && item.title === 'Shelf'), true);
+      assert.equal(added.some(item => !item.url && !item.title && item.url === 'https://sample.test/'), false);
+      assert.equal(added.some(item => item.title === '' && item.url === ''), true);
+      assert.equal(rows.some(item => item.id === 'oak' && item.url === 'https://sample.test/oak' && item.parentId === '1'), true);
+      assert.match(notice, zh ? /新增 4 条/ : /4 added/);
+      assert.match(notice, zh ? /没有和原来重复的网址/ : /No address was already here/);
+      assert.match(notice, zh ? /同名目录没有并排留下/ : /No folder name was added beside an existing one/);
+      assert.match(notice, zh ? /这次没有新增空目录/ : /No empty folder was added/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /5 条书签/ : /5 bookmarks/);
+      const row = title => page.locator('#library-list .bookmark-row', { hasText: title });
+      await page.locator('#search-input').fill('page');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 5);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 5 \/ 共 5/ : /Showing 5 of 5/);
+      assert.equal(await row('Script page').count() + await row('Data page').count() + await row('Missing page').count(), 0);
+      assert.equal(await row('& Kept <page>').locator('.bookmark-title').evaluate(node => node.tagName), 'A');
+      await page.locator('#search-input').fill('script');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 0);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 0 \/ 共 5/ : /Showing 0 of 5/);
+      await page.locator('#search-input').fill('');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length >= 1);
+      await row(huge).locator('.bookmark-title').click();
+      assert.equal(await page.evaluate(() => window.__openedBookmark), 'https://sample.test/huge');
+      assert.equal(opened.some(url => /^(javascript:|data:)/.test(url)), false);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
