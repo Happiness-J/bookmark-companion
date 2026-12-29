@@ -7852,13 +7852,14 @@ async function undoRemoval(entry, button) {
       const [parent] = await chrome.bookmarks.get(saved.fromId);
       if (!parent || parent.url || parent.unmodifiable) throw new Error('missing folder');
       const siblings = await chrome.bookmarks.getChildren(saved.fromId);
+      const returnedBefore = stored.history.filter(item => item && item.id !== saved.id && item.undone && item.action !== 'remove' && item.fromId === saved.fromId && item.toId && item.toId !== saved.fromId && Number.isInteger(item.fromIndex) && Number.isInteger(saved.fromIndex) && item.fromIndex <= saved.fromIndex && Number(item.at) < Number(saved.at)).length;
       history = stored.history.map(item => item?.id === entry.id ? { ...item, state: 'undo-pending' } : item);
       await chrome.storage.local.set({ history });
       const createdBookmark = await chrome.bookmarks.create({
         parentId: saved.fromId,
         title: saved.title,
         url: saved.url,
-        index: Math.min(saved.fromIndex ?? siblings.length, siblings.length)
+        index: Math.min((saved.fromIndex ?? siblings.length) + returnedBefore, siblings.length)
       });
       created = true;
       history = history.map(item => item.id === entry.id ? { ...item, undone: true, state: 'undone', restoredId: createdBookmark.id } : item);

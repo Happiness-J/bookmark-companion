@@ -982,10 +982,12 @@ function chromeMock(tree) {
     const saved = JSON.parse(localStorage.getItem('bookmark-companion-test-store') || '{}');
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) Object.assign(data, saved);
   } catch { /* a bad test store starts empty */ }
-  const remember = () => { try { localStorage.setItem('bookmark-companion-test-store', JSON.stringify(data)); } catch { /* the page store still works for this document */ } };
+  const remember = () => { try { localStorage.setItem('bookmark-companion-test-store', JSON.stringify(data)); localStorage.setItem('bookmark-companion-test-tree', JSON.stringify(window.testTree)); } catch { /* the page store still works for this document */ } };
   function locate(id, node = window.testTree[0]) { if(node.id === id) return node; for(const child of node.children || []) { const found = locate(id,child); if(found) return found; } }
   const bookmarkListeners = new Map();
-  window.testTree = tree; window.testData = Object.assign(data, window.testData || {}); window.testRequests = [];
+  let keptTree = null;
+  try { keptTree = JSON.parse(localStorage.getItem('bookmark-companion-test-tree') || 'null'); } catch { keptTree = null; }
+  window.testTree = Array.isArray(keptTree) ? keptTree : tree; window.testData = Object.assign(data, window.testData || {}); window.testRequests = [];
   window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
   const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
   window.fetch = async (url, options) => {
@@ -1005,7 +1007,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item)); if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[]).filter(item => item !== 'bookmarks')], origins:[...(window.testOrigins||[])] }),request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if ((request?.permissions||[]).includes('bookmarks')) granted=true; window.testPermissions = [...new Set([...(window.testPermissions||[]), ...(request?.permissions||[])])]; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; return true; },remove:async request=>{ if (request?.permissions?.includes('bookmarks')) granted=false; return true; }},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));remember();const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];const before=structuredClone(data);for (const key of names) delete data[key];remember();const changes={};for (const key of names) changes[key]={oldValue:before[key],newValue:undefined};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);remember();return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;remember();return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);remember();},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);remember();},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);remember();return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
   };
@@ -33023,7 +33025,7 @@ test('formula-looking fake titles and folders export as text cells in csv', { sk
   }
 });
 
-async function openFakeLibrary(tree, { width = 1280, lang = 'zh' } = {}) {
+async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '' } = {}) {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
   const server = createServer((req, res) => {
@@ -33040,6 +33042,7 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh' } = {}) {
   const browser = await chromium.launch({ executablePath: chromePath, headless: true });
   const context = await browser.newContext({ locale: lang === 'zh' ? 'zh-CN' : 'en-US', viewport: { width, height: 900 } });
   await context.addInitScript(() => { window.testGrantDefault = true; });
+  if (language) await context.addInitScript(value => { window.testData = { language: value }; }, language);
   await context.addInitScript(chromeMock, tree);
   const page = await context.newPage();
   installPageDialog(page);
@@ -33051,6 +33054,91 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh' } = {}) {
   await page.locator('#workspace').waitFor({ state: 'visible' });
   return { browser, context, page, errors, requests, port: server.address().port, close: async () => { await context.close(); await browser.close(); await new Promise(resolveClose => server.close(resolveClose)); } };
 }
+
+
+test('activity undo after reload restores the move and the deletion, then stays undone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+      { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+      { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+    const places = () => page.evaluate(() => {
+      const walk = node => node.url ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]);
+    });
+    try {
+      await page.evaluate(() => { window.testData.metadata = { oak: { note: 'oak note', tags: ['maple'] }, elm: { note: 'elm note', tags: ['cedar'] } }; });
+      await page.locator('#search-input').fill('pair.example');
+      await row('Oak page').waitFor();
+      await chooseMove(row('Oak page').locator('select.move-select'), 'drawer');
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => /书签已移动|Bookmark moved/.test(document.querySelector('#toast')?.textContent || ''));
+      await row('Elm page').getByRole('button', { name: zh ? '删除书签' : 'Remove bookmark' }).click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => /已从搜索结果里删掉|Removed from these search results/.test(document.querySelector('#toast')?.textContent || ''));
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.locator('[data-view="activity"]').click();
+      const activity = page.locator('#activity-list');
+      await activity.getByText(zh ? '已删除「Elm page」' : 'Removed “Elm page”').waitFor();
+      const listed = await activity.innerText();
+      assert.match(listed, zh ? /移动了「Oak page」/ : /Moved “Oak page”/);
+      assert.match(listed, /Bookmarks bar \/ Shelf/);
+      assert.match(listed, /Bookmarks bar \/ Drawer/);
+      assert.match(listed, zh ? /可以撤销/ : /You can undo this/);
+      assert.match(listed, zh ? /可以恢复这一条/ : /You can restore this bookmark/);
+      assert.match(await page.locator('#activity-undo-scope').innerText(), zh ? /当前范围现在 2 条/ : /This folder now has 2 bookmarks/);
+      assert.match(await page.locator('#activity-undo-scope').innerText(), zh ? /这一页列出的可以撤销 2 条/ : /This page lists 2 rows that can be undone/);
+      const moveRow = activity.locator('.bookmark-row', { hasText: 'Oak page' });
+      const removeRow = activity.locator('.bookmark-row', { hasText: 'Elm page' });
+      assert.equal(await moveRow.getByRole('button', { name: zh ? '撤销' : 'Undo' }).isEnabled(), true);
+      assert.equal(await removeRow.getByRole('button', { name: zh ? '恢复' : 'Restore' }).isEnabled(), true);
+      await moveRow.getByRole('button', { name: zh ? '撤销' : 'Undo' }).click();
+      await page.waitForFunction(zhNow => (document.querySelector('#toast')?.textContent || '').includes(zhNow ? '已撤销' : 'Undone'), zh);
+      await removeRow.getByRole('button', { name: zh ? '恢复' : 'Restore' }).click();
+      await page.waitForFunction(zhNow => (document.querySelector('#toast')?.textContent || '').includes(zhNow ? '已恢复' : 'Restored'), zh);
+      const restored = await places();
+      const oak = restored.find(item => item.title === 'Oak page');
+      const elm = restored.find(item => item.title === 'Elm page');
+      assert.equal(oak.parentId, 'shelf');
+      assert.equal(oak.index, 0);
+      assert.equal(oak.url, 'https://pair.example/oak');
+      assert.equal(elm.parentId, 'shelf');
+      assert.equal(elm.index, 1);
+      assert.equal(elm.url, 'https://pair.example/elm');
+      const notes = await page.evaluate(() => window.testData.metadata);
+      assert.equal(notes[oak.id].note, 'oak note');
+      assert.deepEqual(notes[oak.id].tags, ['maple']);
+      assert.equal(notes[elm.id].note, 'elm note');
+      assert.deepEqual(notes[elm.id].tags, ['cedar']);
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.locator('[data-view="activity"]').click();
+      const again = await page.locator('#activity-list').innerText();
+      assert.match(again, zh ? /已经撤销，不能再撤一次/ : /Already undone/);
+      assert.match(again, zh ? /已经恢复，不能再恢复一次/ : /Already restored/);
+      assert.equal(await page.locator('#activity-list .bookmark-row button:not([disabled])').count(), 0);
+      const stayed = await places();
+      assert.equal(stayed.find(item => item.title === 'Oak page').parentId, 'shelf');
+      assert.equal(stayed.find(item => item.title === 'Elm page').parentId, 'shelf');
+      assert.equal(stayed.filter(item => item.url).length, 3);
+      assert.match(await page.locator('#activity-undo-scope').innerText(), zh ? /这一页列出的可以撤销 0 条/ : /This page lists 0 rows that can be undone/);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
 
 test('dangerous schemes stay inert in the library, search, copy and link check', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
