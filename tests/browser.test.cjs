@@ -33876,3 +33876,66 @@ test('semantic index staleness drops a renamed title, a changed address and a de
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('URL normalization keeps cosmetic pairs apart from a meaningful query', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const leaf = (id, title, url, index) => ({ id, title, url, parentId: 'shelf', index, dateAdded: 20 - index });
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+    leaf('slash', 'Slash page', 'https://sample.test/slash', 0),
+    leaf('slash2', 'Slash again', 'https://sample.test/slash/', 1),
+    leaf('plain', 'Plain page', 'https://sample.test/plain', 2),
+    leaf('www', 'Www page', 'https://www.sample.test/plain', 3),
+    leaf('http', 'Http page', 'http://sample.test/scheme', 4),
+    leaf('https', 'Https page', 'https://sample.test/scheme', 5),
+    leaf('port', 'Port page', 'https://sample.test:443/port', 6),
+    leaf('port2', 'Port again', 'https://sample.test/port', 7),
+    leaf('utm', 'Utm page', 'https://sample.test/track?id=1', 8),
+    leaf('utm2', 'Utm again', 'https://sample.test/track?id=1&utm_source=mail#part', 9),
+    leaf('query', 'Query page', 'https://sample.test/item?id=1', 10),
+    leaf('query2', 'Query again', 'https://sample.test/item?id=2', 11),
+  ] }] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const ids = () => page.evaluate(() => window.testTree[0].children[0].children[0].children.map(item => item.id));
+    try {
+      const before = await ids();
+      await page.locator('[data-view="duplicates"]').click();
+      await page.locator('#duplicates-list').getByText(zh ? '完全重复' : 'Exact duplicate', { exact: false }).first().waitFor();
+      const text = await page.locator('#duplicates-list').innerText();
+      const groups = page.locator('.duplicate-group');
+      assert.equal(await groups.count(), 2);
+      assert.match(text, zh ? /显示 2 \/ 2 组/ : /Showing 2 of 2 groups/);
+      assert.match(text, zh ? /完全重复 · 2/ : /Exact duplicate · 2/);
+      assert.match(text, zh ? /只差 # 后面/ : /part after #/);
+      assert.match(await groups.nth(0).innerText(), /Port page/);
+      assert.match(await groups.nth(0).innerText(), /Port again/);
+      assert.match(text, zh ? /可能重复 · 2/ : /Possible duplicate · 2/);
+      assert.match(text, zh ? /去掉 utm_/ : /utm_ tags/);
+      assert.match(await groups.nth(1).innerText(), /Utm page/);
+      for (const title of ['Slash page', 'Slash again', 'Plain page', 'Www page', 'Http page', 'Https page', 'Query page', 'Query again']) assert.doesNotMatch(text, new RegExp(title));
+      const group = groups.nth(1);
+      await group.getByRole('radio', { name: zh ? '留下这条' : 'Keep this one' }).nth(1).check();
+      await group.getByRole('button', { name: zh ? '删掉其余 1 条' : 'Remove the other 1' }).click();
+      const confirm = page.locator('#action-confirm');
+      await confirm.waitFor();
+      const confirmText = await confirm.innerText();
+      assert.match(confirmText, /Utm page/);
+      assert.match(confirmText, zh ? /留下 1 条/ : /1 bookmark stays/);
+      assert.match(confirmText, zh ? /删掉 1 条/ : /1 bookmark would be removed/);
+      await confirm.getByRole('button', { name: zh ? '暂时不用' : 'Not now' }).click();
+      assert.deepEqual(await ids(), before);
+      await group.getByRole('button', { name: zh ? '删掉其余 1 条' : 'Remove the other 1' }).click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.length === 11);
+      const left = await ids();
+      assert.deepEqual(left, before.filter(id => id !== 'utm'));
+      assert.equal(left.includes('query') && left.includes('query2') && left.includes('slash') && left.includes('www'), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
