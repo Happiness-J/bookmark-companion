@@ -33786,3 +33786,93 @@ test('link check request privacy drops the query, the fragment and the credentia
   try { await run(1280, 'zh'); await run(390, 'en'); }
   finally { await new Promise(resolveClose => probe.close(resolveClose)); }
 });
+
+test('semantic index staleness drops a renamed title, a changed address and a deleted bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+    { id: 'kept', title: 'Kept page', url: 'https://sample.test/kept', parentId: 'shelf', index: 0 },
+    { id: 'renamed', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 1 },
+    { id: 'moved', title: 'Birch page', url: 'https://sample.test/birch', parentId: 'shelf', index: 2 },
+    { id: 'gone', title: 'Cedar page', url: 'https://sample.test/cedar', parentId: 'shelf', index: 3 },
+  ] }] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const titles = () => page.locator('#semantic-results .bookmark-title').allTextContents();
+    try {
+      await page.evaluate(() => {
+        const native = window.__nativeFetch;
+        window.fetch = async (url, options) => {
+          const href = String(url);
+          window.testRequests.push({ url: href, body: options?.body || '' });
+          if (!href.startsWith('http://127.0.0.1:9/v1/embeddings')) return native(url, options);
+          const input = JSON.parse(options.body).input;
+          return new Response(JSON.stringify({ data: input.map((_, index) => ({ index, embedding: [1, 0.2] })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+        };
+      });
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+      await page.locator('#embedding-model').fill('local-fake');
+      await page.locator('#ai-key').fill('local-fake-key');
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#library-semantic').click();
+      await page.locator('#semantic-query').fill('saved page');
+      await page.locator('#build-index').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(text => (document.querySelector('#semantic-status')?.textContent || '').includes(text), zh ? '索引建完' : 'Index finished');
+      const built = await page.locator('#semantic-status').innerText();
+      assert.match(built, zh ? /新写入 4/ : /Newly saved 4/);
+      assert.match(built, zh ? /实际保存 4 条/ : /4 saved rows/);
+      await page.locator('#semantic-query').fill('saved page');
+      await page.locator('#semantic-search').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => document.querySelectorAll('#semantic-results .bookmark-row').length === 4);
+      assert.deepEqual((await titles()).sort(), ['Birch page', 'Cedar page', 'Kept page', 'Oak page']);
+      await page.evaluate(async () => {
+        const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+        shelf.children.find(item => item.id === 'renamed').title = 'Renamed oak';
+        shelf.children.find(item => item.id === 'moved').url = 'https://sample.test/moved';
+        shelf.children = shelf.children.filter(item => item.id !== 'gone');
+        window.emitBookmark('changed');
+        window.emitBookmark('changed');
+        window.emitBookmark('removed');
+      });
+      await page.locator('[data-view="library"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
+      await page.locator('#library-semantic').click();
+      await page.locator('#semantic-query').fill('saved page');
+      await page.locator('#semantic-search').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(text => (document.querySelector('#semantic-status')?.textContent || '').includes(text), zh ? '还没重建' : 'since the index was built');
+      const after = await page.locator('#semantic-status').innerText();
+      const hits = await titles();
+      assert.deepEqual(hits, ['Kept page']);
+      assert.match(after, zh ? /2 条是新建或改过/ : /2 were added or edited/);
+      assert.match(after, zh ? /删掉的书签两边都不会再列出[\s\S]*实际保存 4 条/ : /removed bookmark is not listed[\s\S]*4 saved rows/);
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#search-input').fill('sample.test');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /共 3/ : /of 3/);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Cedar'), false);
+      await page.locator('#library-semantic').click();
+      await page.locator('#semantic-query').fill('saved page');
+      await page.locator('#build-index').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(text => (document.querySelector('#semantic-status')?.textContent || '').includes(text), zh ? '新写入 2' : 'Newly saved 2');
+      assert.match(await page.locator('#semantic-status').innerText(), zh ? /沿用已有 1/ : /Kept 1 already saved/);
+      await page.locator('#semantic-search').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => document.querySelectorAll('#semantic-results .bookmark-row').length === 3);
+      assert.deepEqual((await titles()).sort(), ['Birch page', 'Kept page', 'Renamed oak']);
+      assert.match(await page.locator('#semantic-status').innerText(), zh ? /索引是新的[\s\S]*实际保存 4 条/ : /matches the bookmarks it can include[\s\S]*4 saved rows/);
+      const sent = await page.evaluate(() => window.testRequests.map(item => item.url));
+      assert.equal(sent.every(url => url === 'http://127.0.0.1:9/v1/embeddings'), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
