@@ -1692,6 +1692,8 @@ test('local model presets fill the form and do not request or change bookmarks',
     await page.locator('#rename-local-preset').click();
     await page.waitForFunction(() => [...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed'));
     await page.locator('#delete-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#action-confirm') && /Desk renamed/.test(document.querySelector('#action-confirm').textContent || ''));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
     await page.waitForFunction(() => ![...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed' || option.textContent === 'Desk'));
     const builtinCount = await page.locator('#local-preset-select option').count();
     assert.equal(builtinCount, 7);
@@ -29966,6 +29968,162 @@ test('batch tag journey keeps the listed results it opened with after another fo
     assert.equal(requests.some(url => /pair\.example/.test(url)), false);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('local preset cluster journey renames, applies, cancels delete and keeps the last name', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => { window.testData.language = 'en'; window.testRequests = []; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const beforeTree = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('details.fold').filter({ has: page.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('sample-model');
+    await page.locator('#ai-key').fill('');
+    await page.locator('#local-preset-name').fill('   ');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => /80 characters or fewer/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => (window.testData.localModelPresets || []).length), 0);
+    await page.locator('#local-preset-name').fill('Desk');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => /“Desk” is saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const deskId = await page.locator('#local-preset-select').inputValue();
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/other');
+    await page.locator('#ai-model').fill('other-model');
+    await page.locator('#local-preset-name').fill('Other desk');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => /“Other desk” is saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const otherId = await page.locator('#local-preset-select').inputValue();
+    assert.notEqual(deskId, otherId);
+    await page.locator('#local-preset-select').selectOption(deskId);
+    await page.locator('#local-preset-name').fill('Other desk');
+    await page.locator('#rename-local-preset').click();
+    await page.waitForFunction(() => /80 characters or fewer/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(id => [...document.querySelector('#local-preset-select').options].find(option => option.value === id).textContent, deskId), 'Desk');
+    await page.locator('#local-preset-name').fill('   ');
+    await page.locator('#rename-local-preset').click();
+    await page.waitForFunction(() => /80 characters or fewer/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.locator('#local-preset-select').inputValue(), deskId);
+    await page.locator('#local-preset-name').fill('Desk renamed');
+    await page.locator('#rename-local-preset').click();
+    await page.waitForFunction(() => /“Desk” is now “Desk renamed”/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(id => [...document.querySelector('#local-preset-select').options].find(option => option.value === id).textContent, deskId), 'Desk renamed');
+    assert.equal(await page.locator('#local-preset-select').inputValue(), deskId);
+    assert.equal(await page.locator('#local-preset-name').inputValue(), '');
+    await page.locator('#ai-endpoint').fill('https://pair.example/v1');
+    await page.locator('#ai-model').fill('kept-model');
+    await page.locator('#ai-key').fill('sample-key');
+    await page.locator('#apply-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://127.0.0.1:9/v1' && document.querySelector('#ai-model').value === 'sample-model' && document.querySelector('#ai-key').value === '');
+    assert.equal(await page.locator('#local-preset-mark').getAttribute('data-matched'), '1');
+    assert.match(await page.locator('#local-preset-mark').innerText(), /Desk renamed/);
+    await page.locator('#delete-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#action-confirm') && /Desk renamed/.test(document.querySelector('#action-confirm').textContent || ''));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm') && /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(id => [...document.querySelector('#local-preset-select').options].some(option => option.value === id && option.textContent === 'Desk renamed'), deskId), true);
+    assert.equal(await page.locator('#local-preset-select').inputValue(), deskId);
+    await page.locator('#delete-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#action-confirm') && /Delete this preset/.test(document.querySelector('#action-confirm').textContent || ''));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /“Desk renamed” is deleted/.test(document.querySelector('#toast')?.textContent || '') && ![...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed'));
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'http://127.0.0.1:9/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'sample-model');
+    assert.equal(await page.locator('#local-preset-select').inputValue(), '');
+    assert.equal(await page.locator('#local-preset-mark').getAttribute('hidden'), '');
+    await page.locator('#local-preset-select').selectOption(otherId);
+    await page.locator('#delete-local-preset').click();
+    await page.waitForFunction(() => document.querySelector('#action-confirm') && /Other desk/.test(document.querySelector('#action-confirm').textContent || ''));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => /“Other desk” is deleted/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#local-preset-select').options.length === 7);
+    const stored = await page.evaluate(() => ({
+      presets: window.testData.localModelPresets || [],
+      tree: JSON.stringify(window.testTree),
+      sent: (window.testRequests || []).length,
+    }));
+    assert.equal(stored.presets.length, 0);
+    assert.equal(stored.tree, beforeTree);
+    assert.equal(stored.sent, 0);
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('sample-model');
+    await page.locator('#local-preset-name').fill('Kept desk');
+    await page.locator('#save-local-preset').click();
+    await page.waitForFunction(() => (window.testData.localModelPresets || []).some(item => item.name === 'Kept desk'));
+    const kept = await page.evaluate(() => window.testData.localModelPresets);
+    await context.close();
+    const again = await browser.newContext({ locale: 'en-US' });
+    await again.addInitScript(() => { window.testGrantDefault = true; });
+    await again.addInitScript(chromeMock, tree);
+    await again.addInitScript(presets => { window.testData.language = 'zh'; window.testData.localModelPresets = presets; }, kept);
+    const reopened = await again.newPage();
+    installPageDialog(reopened);
+    reopened.on('pageerror', error => errors.push(String(error)));
+    reopened.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await reopened.goto(`http://127.0.0.1:${port}/index.html`);
+    await reopened.locator('#workspace').waitFor({ state: 'visible' });
+    await reopened.locator('[data-view="settings"]').click();
+    await reopened.locator('details.fold').filter({ has: reopened.locator('#local-preset-select') }).evaluate(node => { node.open = true; });
+    await reopened.waitForFunction(() => [...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Kept desk'));
+    const keptId = await reopened.evaluate(() => [...document.querySelector('#local-preset-select').options].find(option => option.textContent === 'Kept desk').value);
+    await reopened.locator('#local-preset-select').selectOption(keptId);
+    assert.match(await reopened.locator('#local-preset-mark').innerText(), /不再是「Kept desk」/);
+    await reopened.locator('#apply-local-preset').click();
+    await reopened.waitForFunction(() => document.querySelector('#ai-endpoint').value === 'http://127.0.0.1:9/v1' && document.querySelector('#ai-model').value === 'sample-model');
+    assert.match(await reopened.locator('#local-preset-mark').innerText(), /地址和模型仍是「Kept desk」/);
+    await reopened.locator('#local-preset-name').fill('Kept renamed');
+    await reopened.locator('#rename-local-preset').click();
+    await reopened.waitForFunction(() => /已把「Kept desk」改成「Kept renamed」/.test(document.querySelector('#toast')?.textContent || ''));
+    await reopened.locator('#language-toggle').click();
+    await reopened.waitForFunction(() => document.documentElement.lang === 'en' && /“Kept desk” is now “Kept renamed”/.test(document.querySelector('#toast')?.textContent || '') && /still match “Kept renamed”/.test(document.querySelector('#local-preset-mark')?.textContent || ''));
+    const english = await reopened.locator('#local-preset-mark').innerText();
+    assert.doesNotMatch(english, /地址和模型|已把/);
+    await reopened.setViewportSize({ width: 390, height: 800 });
+    const overflow = await reopened.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1);
+    await reopened.locator('#language-toggle').click();
+    await reopened.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /地址和模型仍是「Kept renamed」/.test(document.querySelector('#local-preset-mark')?.textContent || '') && /已把「Kept desk」改成「Kept renamed」/.test(document.querySelector('#toast')?.textContent || ''));
+    const narrow = await reopened.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(narrow <= 1);
+    const after = await reopened.evaluate(() => JSON.stringify(window.testTree));
+    assert.equal(after, beforeTree);
+    assert.equal(requests.some(url => !url.startsWith(`http://127.0.0.1:${port}/`)), false);
+    assert.deepEqual(errors, []);
+    await again.close();
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
