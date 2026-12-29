@@ -551,6 +551,16 @@ function placeToastAction(node, options = {}) {
   button.dataset.i18n = labelKey;
   button.addEventListener('click', () => current.run());
   node.append(button);
+  if (!node.dataset.toastKeys) {
+    node.dataset.toastKeys = '1';
+    node.addEventListener('keydown', event => {
+      const actionButton = event.target?.closest?.('[data-toast-action]');
+      if (!actionButton || !node.contains(actionButton)) return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      actionButton.click();
+    }, true);
+  }
   node.tabIndex = 0;
 }
 function toast(message, options = {}) {
@@ -574,7 +584,7 @@ function toast(message, options = {}) {
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
   const languageSwitch = document.documentElement.dataset.languageSave === '1';
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || options.key === 'healthSearchRemoved' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -10010,7 +10020,7 @@ async function removeCheckedBookmark(bookmark, button) {
       const searchQuery = fromSearch ? ($('#search-input')?.value.trim() || '') : '';
       toast([t(fromSearch ? 'healthSearchRemoved' : 'healthRemoved'), searchQuery ? searchRemovalLine(searchQuery) : '', importLine].filter(Boolean).join(' '), {
         ...(fromSearch ? { key: 'healthSearchRemoved', args: { importId: bookmark.id } } : {}),
-        action: { labelKey: 'restore', run: () => { showView('activity'); const button = document.querySelector('#activity-list .bookmark-row button'); button?.focus(); } }
+        action: { labelKey: 'restore', run: () => { showView('activity'); queueMicrotask(() => { const button = document.querySelector('#activity-list .bookmark-row button:not([disabled])'); button?.focus(); }); } }
       });
       const node = $('#check-progress');
       if (node && !controller && !node.dataset.healthDelete) {

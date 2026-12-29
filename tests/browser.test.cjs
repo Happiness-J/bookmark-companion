@@ -34101,3 +34101,98 @@ test('two pages editing one note and tags name the last save and meet after relo
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('closing a confirm returns focus to the control that opened it, and keyboard undo lands on the restored row', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'shelf', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+      { id: 'elm', title: 'Elm page', url: 'https://sample.test/elm', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const removeName = zh ? '删除书签' : 'Remove bookmark';
+    const cancelName = zh ? '暂时不用' : 'Not now';
+    const proceedName = zh ? '继续' : 'Continue';
+    const undoName = zh ? '恢复' : 'Restore';
+    const row = title => page.locator('#library-list .bookmark-row').filter({ hasText: title });
+    const removeOf = title => row(title).getByRole('button', { name: removeName });
+    const focusOf = title => removeOf(title).evaluate(node => document.activeElement === node);
+    const places = () => page.evaluate(() => {
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found;
+    });
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 1);
+    try {
+      await page.locator('#search-input').fill('sample.test');
+      await row('Oak page').waitFor();
+      const before = await places();
+      await removeOf('Oak page').focus();
+      await page.keyboard.press('Enter');
+      const dialog = page.locator('#action-confirm');
+      await dialog.waitFor();
+      assert.equal(await dialog.getByRole('button', { name: cancelName }).evaluate(node => document.activeElement === node), true);
+      await dialog.getByRole('button', { name: cancelName }).click();
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await focusOf('Oak page'), true);
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), false);
+      assert.deepEqual(await places(), before);
+      await page.keyboard.press('Enter');
+      await dialog.waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await focusOf('Oak page'), true);
+      assert.deepEqual(await places(), before);
+      await removeOf('Reed page').focus();
+      await page.keyboard.press('Enter');
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: proceedName }).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(name => !document.querySelector('#toast')?.hidden && document.querySelector('#toast [data-toast-action]')?.textContent === name, undoName);
+      assert.equal(await page.evaluate(() => document.querySelector('[data-bookmark-id="reed"]') == null), true);
+      assert.equal((await places()).reed, undefined);
+      const undo = page.locator('#toast [data-toast-action]');
+      await undo.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(title => {
+        const node = document.activeElement;
+        const row = node?.closest?.('#activity-list .bookmark-row');
+        return node?.tagName === 'BUTTON' && !node.disabled && row?.innerText.includes(title);
+      }, 'Reed page');
+      const landed = await page.evaluate(() => {
+        const node = document.activeElement;
+        return { body: node === document.body, label: (node?.textContent || '').trim(), view: document.querySelector('[aria-current="page"]')?.dataset.view || '' };
+      });
+      assert.equal(landed.body, false);
+      assert.equal(landed.view, 'activity');
+      assert.equal(landed.label, undoName);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(needle => (document.querySelector('#toast')?.textContent || '').includes(needle), zh ? '已恢复' : 'Restored');
+      const back = await page.evaluate(() => {
+        const found = [];
+        (function walk(node) {
+          if (node.title === 'Reed page') found.push(node.parentId);
+          for (const child of node.children || []) walk(child);
+        })(window.testTree[0]);
+        return found;
+      });
+      assert.deepEqual(back, ['shelf']);
+      assert.equal((await places()).oak, 'shelf');
+      assert.equal((await places()).elm, 'drawer');
+      assert.equal(await fits(), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
