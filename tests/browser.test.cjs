@@ -33022,3 +33022,100 @@ test('formula-looking fake titles and folders export as text cells in csv', { sk
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('dangerous schemes stay inert in the library, search, copy and link check', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const schemes = [['script','Script page','javascript:alert(1)'],['data','Data page','data:text/html,<script>alert(1)</script>'],['file','File page','file:///tmp/secret'],['chrome','Chrome page','chrome://bookmarks/']];
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const leaves = schemes.map(([id, title, url], index) => ({ id, title, url, parentId: 'shelf', index, dateAdded: 10 - index }));
+    leaves.push({ id: 'web', title: 'Web page', url: 'https://sample.example/web', parentId: 'shelf', index: 4, dateAdded: 1 });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: leaves }] }] }];
+    const surface = async (width, lang) => {
+      const zh = lang === 'zh';
+      const context = await browser.newContext({ locale: zh ? 'zh-CN' : 'en-US', viewport: { width, height: 900 } });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await context.addInitScript(() => { window.testGrantDefault = true; });
+      await context.addInitScript(language => { window.testData = { language }; }, lang);
+      await context.addInitScript(chromeMock, tree);
+      const page = await context.newPage();
+      installPageDialog(page);
+      const errors = []; const requests = []; const opened = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('request', request => requests.push(request.url()));
+      context.on('page', popup => { opened.push(popup.url()); popup.close().catch(() => {}); });
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.evaluate(() => { window.__openedBookmark = ''; document.addEventListener('click', event => { const link = event.target.closest?.('a'); if (!link) return; window.__openedBookmark = link.getAttribute('href') || 'clicked'; event.preventDefault(); }, true); });
+      const row = title => page.locator('#library-list .bookmark-row', { hasText: title });
+      assert.match(await page.locator('#library-count').innerText(), zh ? /5/ : /5 bookmarks/);
+      for (const [, title, url] of schemes) {
+        assert.equal(await row(title).locator('.bookmark-title').evaluate(node => node.tagName), 'SPAN');
+        assert.equal(await row(title).locator('.bookmark-url').innerText(), url);
+        assert.equal(await row(title).locator('[data-copy-bookmark="link"]').isEnabled(), false);
+      }
+      const before = await page.evaluate(() => JSON.stringify(window.testTree));
+      await row('Script page').locator('.bookmark-title').click({ force: true });
+      await row('Script page').locator('[data-copy-bookmark="title"]').click();
+      await page.waitForFunction(needle => (document.querySelector('#toast')?.textContent || '').includes(needle), zh ? '已复制' : 'Copied');
+      assert.equal(await page.evaluate(() => window.__openedBookmark), '');
+      assert.equal(opened.length, 0);
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Script page');
+      assert.match(await page.locator('#toast').innerText(), zh ? /书签没有改动/ : /bookmark was not changed/);
+      await page.locator('#search-input').fill('page');
+      await page.locator('#library-list .bookmark-title').first().waitFor();
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 5);
+      assert.match(await page.locator('#search-scope-hint').innerText(), zh ? /书签搜索/ : /bookmark search/);
+      await page.locator('#search-input').press('ArrowDown');
+      while ((await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText()) !== 'Data page') await page.locator('#search-input').press('ArrowDown');
+      await page.locator('#search-input').press('Enter');
+      await page.waitForTimeout(200);
+      assert.equal(opened.length, 0);
+      assert.equal(await page.evaluate(() => window.__openedBookmark), '');
+      assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').evaluate(node => node.tagName), 'SPAN');
+      await page.locator('#search-input').fill('');
+      await page.locator('[data-view="health"]').click();
+      await page.evaluate(() => { window.chrome.runtime.id = 'testextension'; window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension'; const real = window.fetch; window.fetch = (url, options) => { const href = String(url); window.testRequests.push({ url: href, method: options && options.method }); if (href.startsWith('http://127.0.0.1')) return real(url, options); return Promise.reject(new Error('unexpected request ' + href)); }; });
+      await page.locator('#check-links').click();
+      const dialog = page.locator('#health-confirm');
+      await dialog.waitFor();
+      await dialog.getByRole('button', { name: zh ? '继续检查' : 'Continue the check' }).click();
+      await page.waitForFunction(needle => (document.querySelector('#check-progress')?.textContent || '').includes(needle), zh ? '检查结束' : 'Check finished');
+      const finished = await page.locator('#check-progress').innerText();
+      assert.match(finished, zh ? /跳过 4 条/ : /skipped 4/);
+      assert.match(finished, zh ? /看过 1 条/ : /Looked at 1/);
+      const fetched = await page.evaluate(() => window.testRequests.map(item => String(item.url)));
+      assert.equal(fetched.some(url => /^(javascript:|data:|file:|chrome:)/.test(url)), false);
+      assert.equal(fetched.filter(url => url.startsWith('https://sample.example/')).length, 1);
+      await page.getByRole('button', { name: zh ? '已跳过' : 'Skipped', exact: true }).click();
+      const skipped = await page.locator('#health-list').innerText();
+      for (const [, title] of schemes) assert.match(skipped, new RegExp(title));
+      assert.match(skipped, zh ? /不是公开网页/ : /not a public web page/);
+      assert.doesNotMatch(skipped, /Web page/);
+      assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+      assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+      assert.deepEqual(errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+      await context.close();
+    };
+    await surface(1280, 'zh');
+    await surface(390, 'en');
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
