@@ -33793,7 +33793,15 @@ test('link check request privacy drops the query, the fragment and the credentia
       await page.locator('#health-confirm').waitFor();
       assert.match(await page.locator('#health-confirm').innerText(), zh ? /3 条/ : /3 bookmarks/);
       await page.locator('#health-confirm').getByRole('button', { name: zh ? '继续检查' : 'Continue the check' }).click();
-      await page.waitForFunction(() => /检查结束|Check finished/.test(document.querySelector('#check-progress')?.textContent || ''));
+      await page.waitForFunction(() => /检查结束|Check finished/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 8000 }).catch(async error => {
+        const probe = await page.evaluate(() => ({
+          progress: document.querySelector('#check-progress')?.textContent || '',
+          timeouts: (window.__healthTimeouts || []).length,
+          sends: window.linkSends || [],
+          rows: [...document.querySelectorAll('#health-list .bookmark-row')].map(row => row.innerText.slice(0, 180)),
+        }));
+        throw new Error('FINISH ' + JSON.stringify(probe) + ' ' + error.message);
+      });
       const progress = await page.locator('#check-progress').innerText();
       const rows = await page.locator('#health-list').innerText();
       const sent = await page.evaluate(() => window.linkSends || []);
@@ -34292,6 +34300,149 @@ test('closing a confirm returns focus to the control that opened it, and keyboar
       assert.equal((await places()).elm, 'drawer');
       assert.equal(await fits(), true);
       assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+test('link check names a cross-host redirect, a redirect loop, a block, a rate limit, a missing page, a server error and a timeout apart', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'hop', title: 'Hop page', url: 'https://hop.example/start', parentId: 'shelf', index: 0, dateAdded: 10 },
+      { id: 'loop', title: 'Loop page', url: 'https://loop.example/around', parentId: 'shelf', index: 1, dateAdded: 20 },
+      { id: 'wall', title: 'Wall page', url: 'https://wall.example/door', parentId: 'shelf', index: 2, dateAdded: 30 },
+      { id: 'busy', title: 'Busy page', url: 'https://busy.example/wait', parentId: 'shelf', index: 3, dateAdded: 40 },
+      { id: 'missing', title: 'Missing page', url: 'https://missing.example/gone', parentId: 'shelf', index: 4, dateAdded: 50 },
+      { id: 'removed', title: 'Removed page', url: 'https://removed.example/old', parentId: 'shelf', index: 5, dateAdded: 60 },
+      { id: 'server', title: 'Server page', url: 'https://server.example/down', parentId: 'shelf', index: 6, dateAdded: 70 },
+      { id: 'slow', title: 'Slow page', url: 'https://slow.example/hang', parentId: 'shelf', index: 7, dateAdded: 80 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const row = title => page.locator('#health-list .bookmark-row').filter({ hasText: title });
+    const filter = name => page.locator('#health-list .health-filters').getByRole('button', { name, exact: true });
+    try {
+      await page.evaluate(() => {
+        window.chrome.runtime.id = 'testextension';
+        window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+        const real = window.fetch;
+        window.linkSends = [];
+        window.fetch = (url, options) => {
+          const href = String(url);
+          window.linkSends.push({ url: href, method: options && options.method, redirect: options && options.redirect, credentials: options && options.credentials });
+          if (href.startsWith('http://127.0.0.1')) return real(url, options);
+          if (href.includes('hop.example')) return Promise.resolve(new Response('', { status: 301, headers: { location: 'https://elsewhere.example/landed' } }));
+          if (href.includes('loop.example')) return Promise.reject(Object.assign(new TypeError('Failed to fetch'), { message: 'net::ERR_TOO_MANY_REDIRECTS' }));
+          if (href.includes('wall.example')) return Promise.resolve(new Response('', { status: 403 }));
+          if (href.includes('busy.example')) return Promise.resolve(new Response('', { status: 429, headers: { 'retry-after': '30' } }));
+          if (href.includes('missing.example')) return Promise.resolve(new Response('', { status: 404 }));
+          if (href.includes('removed.example')) return Promise.resolve(new Response('', { status: 410 }));
+          if (href.includes('server.example')) return Promise.resolve(new Response('', { status: 503 }));
+          if (href.includes('slow.example')) return new Promise(() => {});
+          return Promise.resolve(new Response('', { status: 204 }));
+        };
+      });
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('[data-view="health"]').click();
+      await page.locator('#check-links').click();
+      await page.locator('#health-confirm').waitFor();
+      assert.match(await page.locator('#health-confirm').innerText(), zh ? /8 条/ : /8 bookmarks/);
+      await page.evaluate(() => {
+        window.__healthTimeouts = [];
+        window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ = callback => { window.__healthTimeouts.push(callback); };
+      });
+      await page.locator('#health-confirm').getByRole('button', { name: zh ? '继续检查' : 'Continue the check' }).click();
+      await page.waitForFunction(() => (window.__healthTimeouts || []).length >= 1);
+      await page.evaluate(() => { window.__healthTimeouts.splice(0).forEach(callback => callback()); });
+      await page.waitForFunction(() => /检查结束|Check finished/.test(document.querySelector('#check-progress')?.textContent || ''));
+      const progress = await page.locator('#check-progress').innerText();
+      const breakdown = await page.locator('#health-breakdown').innerText();
+      const list = await page.locator('#health-list').innerText();
+      const stored = await page.evaluate(() => {
+        const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+        const byTitle = Object.fromEntries(walk(window.testTree[0]).map(item => [item.title, item.url]));
+        return { urls: byTitle, checks: window.testData.checks, sends: window.linkSends };
+      });
+      assert.match(progress, zh ? /看过 8 条/ : /Looked at 8/);
+      assert.match(progress, zh ? /跳过 0/ : /skipped 0/);
+      assert.match(progress, zh ? /没能检查 0/ : /could not check 0/);
+      assert.match(progress, zh ? /没有删除书签/ : /did not delete a bookmark/);
+      const parts = (breakdown.match(/\d+/g) || []).map(Number);
+      assert.equal(parts.reduce((sum, value) => sum + value, 0), 8);
+      assert.match(await row('Hop page').innerText(), zh ? /发生了跳转/ : /Redirected/);
+      assert.match(await row('Hop page').innerText(), zh ? /没有跟着走/ : /did not follow/);
+      assert.doesNotMatch(await row('Hop page').innerText(), zh ? /打不开/ : /Did not open/);
+      assert.equal(stored.urls['Hop page'], 'https://hop.example/start');
+      assert.equal(stored.sends.filter(item => item.url.includes('hop.example')).length, 1);
+      assert.equal(stored.sends.some(item => item.url.includes('elsewhere.example')), false);
+      assert.equal(stored.checks.hop.status, 'redirect');
+      assert.match(await row('Loop page').innerText(), zh ? /打不开/ : /Did not open/);
+      assert.match(await row('Loop page').innerText(), zh ? /连不上/ : /could not be reached/);
+      assert.doesNotMatch(await row('Loop page').innerText(), zh ? /发生了跳转/ : /Redirected/);
+      assert.match(await row('Wall page').innerText(), /HTTP 403/);
+      assert.match(await row('Wall page').innerText(), zh ? /待复查/ : /Check again yourself/);
+      assert.match(await row('Wall page').innerText(), zh ? /拦住了这次检查/ : /blocked this check/);
+      assert.doesNotMatch(await row('Wall page').innerText(), zh ? /打不开/ : /Did not open/);
+      assert.match(await row('Busy page').innerText(), /HTTP 429/);
+      assert.match(await row('Busy page').innerText(), zh ? /待复查/ : /Check again yourself/);
+      assert.match(await row('Busy page').innerText(), zh ? /拦住了这次检查/ : /blocked this check/);
+      assert.doesNotMatch(await row('Busy page').innerText(), zh ? /打不开/ : /Did not open/);
+      assert.match(await row('Missing page').innerText(), /HTTP 404/);
+      assert.match(await row('Missing page').innerText(), zh ? /没有这个页面/ : /page is missing/);
+      assert.match(await row('Removed page').innerText(), /HTTP 410/);
+      assert.match(await row('Removed page').innerText(), zh ? /已经移除/ : /page is gone/);
+      assert.match(await row('Server page').innerText(), /HTTP 503/);
+      assert.match(await row('Server page').innerText(), zh ? /待复查/ : /Check again yourself/);
+      assert.match(await row('Server page').innerText(), zh ? /看不准/ : /could not tell/);
+      assert.doesNotMatch(await row('Server page').innerText(), zh ? /没有这个页面|已经移除/ : /page is missing|page is gone/);
+      assert.match(await row('Slow page').innerText(), zh ? /等了太久/ : /took too long/);
+      assert.doesNotMatch(await row('Slow page').innerText(), /HTTP /);
+      assert.match(list, zh ? /删除书签/ : /Remove bookmark/);
+      assert.equal(await row('Hop page').getByRole('button', { name: zh ? '删除书签' : 'Remove bookmark' }).count(), 0);
+      assert.equal(await row('Wall page').getByRole('button', { name: zh ? '删除书签' : 'Remove bookmark' }).count(), 0);
+      assert.equal(await row('Busy page').getByRole('button', { name: zh ? '删除书签' : 'Remove bookmark' }).count(), 0);
+      assert.equal(await row('Server page').getByRole('button', { name: zh ? '删除书签' : 'Remove bookmark' }).count(), 0);
+      await filter(zh ? '打不开' : 'Did not open').click();
+      await page.waitForFunction(expected => (document.querySelector('#health-count')?.textContent || '').includes(expected), zh ? '这个筛选 4 条' : '4 results in this filter');
+      const broken = await page.locator('#health-list').innerText();
+      assert.match(broken, /Loop page/);
+      assert.match(broken, /Missing page/);
+      assert.match(broken, /Removed page/);
+      assert.match(broken, /Slow page/);
+      assert.doesNotMatch(broken, /Hop page|Wall page|Busy page|Server page/);
+      assert.match(broken, zh ? /打不开的可以选中后删除/ : /Ones that did not open can be selected and removed/);
+      await page.locator('#health-select-listed').click();
+      await page.locator('#health-delete-selected').click();
+      await page.locator('#action-confirm').waitFor();
+      const ask = await page.locator('#action-confirm').innerText();
+      assert.match(ask, zh ? /选中的这 4 条/ : /these 4 bookmarks/);
+      assert.match(ask, zh ? /可以删除 4 条/ : /4 bookmarks can be removed/);
+      assert.doesNotMatch(ask, /Hop page|Wall page|Busy page|Server page/);
+      await page.clickConfirm(false);
+      await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+      const still = await page.evaluate(() => {
+        const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+        return walk(window.testTree[0]).map(item => item.title).sort();
+      });
+      assert.deepEqual(still, ['Busy page', 'Hop page', 'Loop page', 'Missing page', 'Removed page', 'Server page', 'Slow page', 'Wall page']);
+      await filter(zh ? '待复查' : 'Check again yourself').click();
+      const review = await page.locator('#health-list').innerText();
+      assert.match(review, /Wall page/);
+      assert.match(review, /Busy page/);
+      assert.match(review, /Server page/);
+      assert.doesNotMatch(review, /Hop page|Missing page|Slow page/);
+      assert.equal(await page.locator('#health-delete-selected').count(), 0);
+      await filter(zh ? '发生了跳转' : 'Redirected').click();
+      const redirected = await page.locator('#health-list').innerText();
+      assert.match(redirected, /Hop page/);
+      assert.doesNotMatch(redirected, /Loop page|Wall page|Server page/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+      assert.equal(session.requests.every(url => url.startsWith('http://127.0.0.1')), true);
       assert.deepEqual(session.errors, []);
     } finally { await session.close(); }
   };
