@@ -124,3 +124,16 @@ test('空输入和单条书签不会生成重复组', () => {
   assert.deepEqual(findDuplicateGroups([]), { exact: [], possible: [] });
   assert.deepEqual(findDuplicateGroups([bookmark('one', 'https://example.com/?utm_source=x')]), { exact: [], possible: [] });
 });
+
+test('精确组与可能组可共享同一条书签，批处理按重叠拦下（钉住这一行为）', () => {
+  const input = [
+    bookmark('a', 'https://example.com/page'),
+    bookmark('b', 'https://example.com/page'),
+    bookmark('c', 'https://example.com/page?utm_source=mail'),
+  ];
+  const result = findDuplicateGroups(input);
+  assert.deepEqual(ids(result.exact), [['a', 'b']]);
+  assert.deepEqual(ids(result.possible), [['a', 'b', 'c']]);
+  const shared = result.possible[0].filter(item => result.exact[0].some(peer => peer.id === item.id)).map(item => item.id);
+  assert.deepEqual(shared, ['a', 'b']);
+});
