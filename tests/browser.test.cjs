@@ -33056,6 +33056,89 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '' 
 }
 
 
+test('tied titles and dates stay in one order across pages, reload and language, and a page selection names only those rows', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const stamp = 1700000000000;
+  const folders = ['north', 'south'].map((id, folderIndex) => ({
+    id, title: id === 'north' ? 'North' : 'South', parentId: '1', index: folderIndex,
+    children: Array.from({ length: 30 }, (_, index) => ({
+      id: `${id}-${index}`, title: 'Same page', url: `https://sample.test/${id}/${index}`,
+      parentId: id, index, dateAdded: stamp,
+    })),
+  }));
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: folders }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const ids = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-row')].map(row => row.dataset.bookmarkId));
+    const checked = () => page.evaluate(() => [...document.querySelectorAll('#library-list input[data-library-pick]:checked')].map(box => box.closest('.bookmark-row')?.dataset.bookmarkId));
+    try {
+      await page.locator('#library-sort').selectOption('title');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 50);
+      const titleAsc = await ids();
+      assert.equal(new Set(titleAsc).size, 50);
+      const again = await ids();
+      assert.deepEqual(again, titleAsc);
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.waitForFunction(() => document.querySelector('#library-sort')?.value === 'title' && document.querySelectorAll('#library-list .bookmark-row').length === 50);
+      assert.deepEqual(await ids(), titleAsc);
+      await page.locator('#language-toggle').click();
+      await page.waitForFunction(expected => document.documentElement.lang === expected, zh ? 'en' : 'zh-CN');
+      assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+      assert.deepEqual(await ids(), titleAsc);
+      await page.locator('#library-sort').selectOption('recent');
+      await page.waitForFunction(() => document.querySelector('#library-sort')?.value === 'recent');
+      const recent = await ids();
+      assert.equal(new Set(recent).size, 50);
+      assert.deepEqual(recent, titleAsc);
+      await page.locator('#language-toggle').click();
+      await page.waitForFunction(expected => document.documentElement.lang === expected, zh ? 'zh-CN' : 'en');
+      assert.match(await page.locator('#library-count').innerText(), zh ? /已列出 50/ : /listed 50 of 60/);
+      assert.match(await page.locator('#library-list .load-more').innerText(), zh ? /10/ : /10 more/);
+      await page.locator('#library-select-page').click();
+      await page.waitForFunction(() => (document.querySelector('#library-selection')?.textContent || '').includes(document.documentElement.lang === 'zh-CN' ? '已选 50' : '50 selected'));
+      const selectedLine = await page.locator('#library-selection').innerText();
+      assert.match(selectedLine, zh ? /已选 50/ : /50 selected/);
+      assert.match(selectedLine, zh ? /这一页 50/ : /50 on this page/);
+      assert.match(selectedLine, zh ? /还没列出的 10 条没算进去/ : /10 not listed are not included/);
+      assert.equal((await checked()).length, 50);
+      assert.deepEqual(await checked(), titleAsc);
+      await page.locator('#library-list .load-more').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 60);
+      const allIds = await ids();
+      assert.equal(new Set(allIds).size, 60);
+      assert.deepEqual(allIds.slice(0, 50), titleAsc);
+      const hidden = allIds.filter(id => !titleAsc.includes(id));
+      assert.equal(hidden.length, 10);
+      const lineAfter = await page.locator('#library-selection').innerText();
+      assert.match(lineAfter, zh ? /已选 50/ : /50 selected/);
+      assert.match(lineAfter, zh ? /这一页 50 \/ 已列出 60/ : /50 of 60 on this page/);
+      assert.equal((lineAfter.match(zh ? /没算进去/ : /not included/) || []).length, 0);
+      await page.locator('#library-unselect-page').click();
+      await page.waitForFunction(() => (document.querySelector('#library-selection')?.textContent || '').includes(document.documentElement.lang === 'zh-CN' ? '已选 0' : '0 selected'));
+      assert.equal((await checked()).length, 0);
+      await page.locator('#library-invert-page').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list input[data-library-pick]:checked').length === 60);
+      assert.match(await page.locator('#library-selection').innerText(), zh ? /已选 60/ : /60 selected/);
+      assert.match(await page.locator('#library-selection').innerText(), zh ? /这一页 60/ : /60 on this page/);
+      const firstBox = page.locator('#library-list input[data-library-pick]').first();
+      await firstBox.uncheck();
+      await page.waitForFunction(() => (document.querySelector('#library-selection')?.textContent || '').includes(document.documentElement.lang === 'zh-CN' ? '已选 59' : '59 selected'));
+      assert.match(await page.locator('#library-selection').innerText(), zh ? /这一页 59 \/ 已列出 60/ : /59 of 60 on this page/);
+      await page.locator('#library-invert-page').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list input[data-library-pick]:checked').length === 1);
+      assert.deepEqual(await checked(), [allIds[0]]);
+      assert.match(await page.locator('#library-selection').innerText(), zh ? /已选 1/ : /1 selected/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
 test('activity undo after reload restores the move and the deletion, then stays undone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', children: [
