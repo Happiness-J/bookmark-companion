@@ -33966,6 +33966,99 @@ test('URL normalization keeps cosmetic pairs apart from a meaningful query', { s
   await run(390, 'en');
 });
 
+test('a failed note and tag write keeps the draft, then one retry saves it', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+    { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 3 },
+    { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'shelf', index: 1, dateAdded: 2 },
+  ] }] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const row = title => page.locator('#library-list .bookmark-row').filter({ hasText: title });
+    const treeJson = () => page.evaluate(() => JSON.stringify(window.testTree));
+    const stored = () => page.evaluate(async () => {
+      const entry = (await window.chrome.storage.local.get({ metadata: {} })).metadata?.oak || {};
+      return { note: entry.note || '', tags: entry.tags || [], writes: window.metadataWrites || 0 };
+    });
+    const toastHas = needle => page.waitForFunction(value => (document.querySelector('#toast')?.textContent || '').includes(value), needle);
+    const failNextWrite = () => page.evaluate(() => {
+      if (!window.originalMetadataSet) window.originalMetadataSet = window.chrome.storage.local.set.bind(window.chrome.storage.local);
+      window.metadataWrites = 0;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'metadata')) {
+          window.metadataWrites = (window.metadataWrites || 0) + 1;
+          if (window.metadataWrites === 1) { const error = new Error('quota'); error.name = 'QuotaExceededError'; throw error; }
+        }
+        return window.originalMetadataSet(items);
+      };
+    });
+    try {
+      await page.locator('#scope-select').selectOption('shelf');
+      await row('Oak page').waitFor();
+      await row('Oak page').getByRole('button', { name: zh ? '加笔记' : 'Add note' }).click();
+      await page.locator('[data-note-editor="oak"] textarea').fill('kept note');
+      await page.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await toastHas(zh ? '笔记已保存' : 'Note saved');
+      await row('Oak page').getByRole('button', { name: zh ? '加标签' : 'Add tags' }).click();
+      await page.locator('[data-tag-editor="oak"] input').fill('kept');
+      await page.locator('[data-tag-editor="oak"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      await toastHas(zh ? '标签已保存' : 'Tags saved');
+      const before = await treeJson();
+      await failNextWrite();
+      await row('Oak page').getByRole('button', { name: zh ? '编辑笔记' : 'Edit note' }).click();
+      await page.locator('[data-note-editor="oak"] textarea').fill('fresh note');
+      await page.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await toastHas(zh ? '笔记这次没有写上' : 'the note was not saved');
+      const failedNote = await page.locator('#toast').innerText();
+      assert.match(failedNote, zh ? /插件存储快满了/ : /nearly full/);
+      assert.match(failedNote, zh ? /重试这次写入/ : /Retry this write/);
+      assert.doesNotMatch(failedNote, zh ? /笔记已保存/ : /Note saved/);
+      assert.equal(await page.locator('[data-note-editor="oak"] textarea').inputValue(), 'fresh note');
+      assert.equal(await page.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).isDisabled(), false);
+      assert.equal((await stored()).note, 'kept note');
+      await page.locator('#search-input').fill('fresh');
+      await page.locator('#library-list').getByText(zh ? '没有找到匹配的书签' : 'No bookmarks match that search').waitFor();
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 0 \/ 共 2/ : /Showing 0 of 2/);
+      await page.locator('#search-input').fill('');
+      await row('Oak page').waitFor();
+      assert.equal(await page.locator('[data-note-editor="oak"] textarea').inputValue(), 'fresh note');
+      assert.match(await page.locator('#library-list').innerText(), /kept note/);
+      assert.doesNotMatch(await page.locator('#library-list').innerText(), /fresh note/);
+      await page.locator('#toast').getByRole('button', { name: zh ? '重试这次写入' : 'Retry this write' }).click();
+      await toastHas(zh ? '笔记已保存' : 'Note saved');
+      assert.match(await page.locator('#library-list').innerText(), /fresh note/);
+      assert.deepEqual(await stored(), { note: 'fresh note', tags: ['kept'], writes: 2 });
+      await failNextWrite();
+      await row('Oak page').getByRole('button', { name: zh ? '改标签' : 'Edit tags' }).click();
+      await page.locator('[data-tag-editor="oak"] input').fill('fresh');
+      await page.locator('[data-tag-editor="oak"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      await toastHas(zh ? '标签这次没有写上' : 'the tags was not saved');
+      const failedTags = await page.locator('#toast').innerText();
+      assert.match(failedTags, zh ? /插件存储快满了/ : /nearly full/);
+      assert.doesNotMatch(failedTags, zh ? /标签已保存/ : /Tags saved/);
+      assert.equal(await page.locator('[data-tag-editor="oak"] input').inputValue(), 'fresh');
+      assert.deepEqual((await stored()).tags, ['kept']);
+      await page.locator('#search-input').fill('fresh');
+      await page.waitForFunction(() => /1/.test(document.querySelector('#library-count')?.textContent || ''));
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 2/ : /Showing 1 of 2/);
+      assert.match(await page.locator('#library-list').innerText(), /fresh note/);
+      assert.deepEqual(await page.locator('#library-list .bookmark-row .tag').allInnerTexts(), ['kept']);
+      await page.locator('#toast').getByRole('button', { name: zh ? '重试这次写入' : 'Retry this write' }).click();
+      await toastHas(zh ? '标签已保存' : 'Tags saved');
+      assert.deepEqual(await page.locator('#library-list .bookmark-row .tag').allInnerTexts(), ['fresh']);
+      assert.deepEqual(await stored(), { note: 'fresh note', tags: ['fresh'], writes: 2 });
+      assert.equal(await treeJson(), before);
+      assert.equal(await page.locator('#toast [data-toast-action]').count(), 0);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
 test('two pages editing one note and tags name the last save and meet after reload', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
     { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 2 },

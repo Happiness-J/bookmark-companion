@@ -318,10 +318,11 @@ function retryStorageWrite(kind) {
   }
   if (kind === 'profile') return $('#save-profile')?.click();
   if (kind === 'profile-delete') return $('#delete-profile')?.click();
-  if (kind === 'summary' && pending?.id) {
+  if ((kind === 'summary' || kind === 'note' || kind === 'tags') && pending?.id) {
     const opened = pending.opened ?? '';
-    const retry = metadataWrite.then(() => saveUserSummary({ id: pending.id }, pending.value, { disabled: false, form: { querySelector: () => ({ dataset: { openedSummary: opened } }) } }));
-    return retry;
+    const field = kind === 'summary' ? 'openedSummary' : kind === 'note' ? 'openedNote' : 'openedTags';
+    const save = kind === 'summary' ? saveUserSummary : kind === 'note' ? saveUserNote : saveUserTags;
+    return metadataWrite.then(() => save({ id: pending.id }, pending.value, { disabled: false, form: { querySelector: () => ({ dataset: { [field]: opened } }) } }));
   }
 }
 function storedSearchEnabled(value) {
@@ -573,7 +574,7 @@ function toast(message, options = {}) {
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
   const languageSwitch = document.documentElement.dataset.languageSave === '1';
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -760,8 +761,9 @@ function syncBookmarkDenial() {
     placeToastAction(toastNode, { keep: true });
     return;
   }
-  if (toastNode.dataset.toastKey === 'summaryWriteFailed' || toastNode.dataset.storageFailure?.endsWith(':summary')) {
-    if (!toastNode.dataset.storageRetry) toastNode.dataset.storageRetry = 'summary';
+  if (toastNode.dataset.toastKey === 'summaryWriteFailed' || toastNode.dataset.storageFailure?.endsWith(':summary') || toastNode.dataset.toastKey === 'noteWriteFailed' || toastNode.dataset.storageFailure?.endsWith(':note') || toastNode.dataset.toastKey === 'tagWriteFailed' || toastNode.dataset.storageFailure?.endsWith(':tags')) {
+    const failureKind = toastNode.dataset.storageFailure?.endsWith(':note') || toastNode.dataset.toastKey === 'noteWriteFailed' ? 'note' : toastNode.dataset.storageFailure?.endsWith(':tags') || toastNode.dataset.toastKey === 'tagWriteFailed' ? 'tags' : 'summary';
+    if (toastNode.dataset.storageRetry !== failureKind) toastNode.dataset.storageRetry = failureKind;
     rewriteStorageFailureToast();
     return;
   }
@@ -3574,6 +3576,8 @@ async function saveUserTags(bookmark, value, button) {
     });
     const changedElsewhere = openedTags !== storedTags && openedTags !== value;
     const removedNow = !(Array.isArray(metadata[bookmark.id]?.tags) && metadata[bookmark.id].tags.some(tag => String(tag).trim()));
+    const pending = pendingStorageRetry?.kind === 'tags' && pendingStorageRetry.id === bookmark.id ? pendingStorageRetry : null;
+    if (pending) pendingStorageRetry = null;
     const searchQuery = $('#search-input')?.value.trim() || '';
     const recount = view === 'library' && searchQuery ? tagSearchRecountCopy(searchQuery) : '';
     const inbox = inboxNoteTagRecountCopy();
@@ -3590,11 +3594,13 @@ async function saveUserTags(bookmark, value, button) {
     render();
   } catch (error) {
     button.disabled = false;
+    const failed = error?.message !== 'too-many' && error?.message !== 'too-long';
+    if (failed) pendingStorageRetry = { kind: 'tags', id: bookmark.id, value, opened: openedTags };
     toast(error?.message === 'too-many'
       ? (language === 'zh' ? '超过 8 个标签，没有保存。' : 'More than 8 tags, so they were not saved.')
       : error?.message === 'too-long'
         ? (language === 'zh' ? '有一个标签超过 40 字，没有保存。' : 'One tag is over 40 characters, so they were not saved.')
-        : storageFailureText(error, 'tags'));
+        : storageFailureText(error, 'tags'), failed ? { key: 'tagWriteFailed', storageFailure: `${storageQuotaError(error) ? 'quota' : 'write'}:tags`, action: { labelKey: 'storageRetry', run: () => retryStorageWrite('tags') } } : undefined);
   } finally { operationActive = false; }
 }
 async function saveUserNote(bookmark, value, button) {
@@ -3622,6 +3628,8 @@ async function saveUserNote(bookmark, value, button) {
     });
     const changedElsewhere = openedNote !== storedNote && openedNote !== value;
     const removedNow = !noteText(metadata[bookmark.id]).trim();
+    const pending = pendingStorageRetry?.kind === 'note' && pendingStorageRetry.id === bookmark.id ? pendingStorageRetry : null;
+    if (pending) pendingStorageRetry = null;
     const inbox = inboxNoteTagRecountCopy();
     const lead = changedElsewhere
       ? (language === 'zh' ? '笔记已按这一页保存。另一页刚才打开的内容和现在留下的不一样。按意思找不含这篇笔记。' : 'The note was saved from this page. What the other page had open is not what stayed. Search by meaning does not include this note.')
@@ -3632,9 +3640,11 @@ async function saveUserNote(bookmark, value, button) {
     render();
   } catch (error) {
     button.disabled = false;
+    const failed = error?.message !== 'too-long';
+    if (failed) pendingStorageRetry = { kind: 'note', id: bookmark.id, value, opened: openedNote };
     toast(error?.message === 'too-long'
       ? (language === 'zh' ? '笔记超过 4000 字，没有保存。' : 'That note is over 4,000 characters, so it was not saved.')
-      : storageFailureText(error, 'note'));
+      : storageFailureText(error, 'note'), failed ? { key: 'noteWriteFailed', storageFailure: `${storageQuotaError(error) ? 'quota' : 'write'}:note`, action: { labelKey: 'storageRetry', run: () => retryStorageWrite('note') } } : undefined);
   } finally { operationActive = false; }
 }
 let libraryDraftsHeld = [];
