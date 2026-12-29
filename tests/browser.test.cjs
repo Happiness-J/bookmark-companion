@@ -33298,3 +33298,88 @@ test('search new-folder names refuse blanks and a taken sibling, and trim a uniq
     await new Promise(done => server.close(done));
   }
 });
+
+test('note and tag editors drop blanks and case duplicates, and cancel keeps the stored text', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+      { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'shelf', index: 1 },
+    ] },
+  ] }] }];
+  const longNote = '记'.repeat(4000);
+  const longTag = '签'.repeat(40);
+  const run = async (width, lang) => {
+    const session = await openFakeLibrary(tree, { width, lang });
+    const zh = lang === 'zh';
+    try {
+      const page = session.page;
+      const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+      const meta = () => page.evaluate(() => window.testData.metadata || {});
+      const seen = async needle => {
+        for (let i = 0; i < 20; i += 1) {
+          const text = await page.locator('#toast').innerText();
+          if (text.includes(needle)) return text;
+          await page.waitForTimeout(100);
+        }
+        return page.locator('#toast').innerText();
+      };
+      await page.evaluate(() => { window.testData.metadata = { oak: { note: 'pond note', tags: ['Maple'], summary: 'kept brief' } }; });
+      await page.locator('#refresh-button').click();
+      await row('Oak page').waitFor();
+      await row('Oak page').getByRole('button', { name: zh ? '编辑笔记' : 'Edit note' }).click();
+      const note = page.locator('[data-note-editor="oak"] textarea');
+      await note.fill('  \n  ');
+      await page.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '取消' : 'Cancel' }).click();
+      assert.equal(await page.locator('[data-note-editor="oak"]').count(), 0);
+      assert.equal((await meta()).oak.note, 'pond note');
+      await row('Oak page').getByRole('button', { name: zh ? '编辑笔记' : 'Edit note' }).click();
+      await note.fill('   ');
+      await page.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      assert.match(await seen(zh ? '笔记已去掉' : 'Note removed'), zh ? /书签还在/ : /bookmark is still there/);
+      assert.equal((await meta()).oak.note, undefined);
+      assert.equal((await meta()).oak.summary, 'kept brief');
+      await row('Oak page').getByRole('button', { name: zh ? '加笔记' : 'Add note' }).click();
+      await note.fill(longNote);
+      await page.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      assert.match(await seen(zh ? '笔记已保存' : 'Note saved'), zh ? /没有改动书签/ : /bookmark was not changed/);
+      assert.equal((await meta()).oak.note, longNote);
+      await row('Oak page').getByRole('button', { name: zh ? '改标签' : 'Edit tags' }).click();
+      const tags = page.locator('[data-tag-editor="oak"] input');
+      await tags.fill('  MAPLE  ,  , pond');
+      await page.locator('[data-tag-editor="oak"]').getByRole('button', { name: zh ? '取消' : 'Cancel' }).click();
+      assert.deepEqual((await meta()).oak.tags, ['Maple']);
+      await row('Oak page').getByRole('button', { name: zh ? '改标签' : 'Edit tags' }).click();
+      await tags.fill('  Maple  , maple ,  , pond');
+      await page.locator('[data-tag-editor="oak"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      assert.match(await seen(zh ? '已并成一个' : 'merged into one'), zh ? /没有另存一份/ : /not saved again/);
+      assert.deepEqual((await meta()).oak.tags, ['Maple', 'pond']);
+      await row('Reed page').getByRole('button', { name: zh ? '加标签' : 'Add tags' }).click();
+      await page.locator('[data-tag-editor="reed"] input').fill(' ,  ');
+      await page.locator('[data-tag-editor="reed"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      const blankTags = await seen(zh ? '标签已去掉' : 'Tags removed');
+      assert.match(blankTags, zh ? /书签和摘要还在/ : /bookmark and summary are still there/);
+      assert.deepEqual((await meta()).reed, { tagsEdited: true });
+      await row('Reed page').getByRole('button', { name: zh ? '加标签' : 'Add tags' }).click();
+      await page.locator('[data-tag-editor="reed"] input').fill(` , , ${longTag} `);
+      await page.locator('[data-tag-editor="reed"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      assert.match(await seen(zh ? '标签已保存' : 'Tags saved'), zh ? /书签和摘要没有改动/ : /bookmark and summary were not changed/);
+      assert.deepEqual((await meta()).reed.tags, [longTag]);
+      await page.locator('#search-input').fill('MAPLE');
+      for (let i = 0; i < 20 && await page.locator('#library-list .bookmark-row').count() !== 1; i += 1) await page.waitForTimeout(100);
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 2/ : /Showing 1 of 2/);
+      assert.match(await page.locator('#library-list .bookmark-why').innerText(), zh ? /标签/ : /tag/);
+      assert.equal(await page.locator('#library-list .tag').count(), 2);
+      await page.locator('#search-input').fill('');
+      for (let i = 0; i < 20 && await page.locator('#library-list .bookmark-row').count() !== 2; i += 1) await page.waitForTimeout(100);
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /2 条书签/ : /2 bookmarks/);
+      assert.equal((await page.locator('#library-count').innerText()).includes(zh ? '显示' : 'Showing'), false);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
