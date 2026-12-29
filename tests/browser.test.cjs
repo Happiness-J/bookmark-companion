@@ -30240,6 +30240,134 @@ test('local preset switch journey fills the second preset and keeps the first in
   }
 });
 
+test('a folder holding a protected bookmark is not deleted as empty, and an unprotected empty folder still is', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 0, dateAdded: 4 },
+        { id: 'open', title: 'Open page', url: 'https://pair.example/open', parentId: 'shelf', index: 1, dateAdded: 3 },
+        { id: 'blank', title: 'Blank', parentId: 'shelf', children: [] },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'aside', title: 'Aside page', url: 'https://pair.example/aside', parentId: 'drawer', index: 0, dateAdded: 2 },
+        { id: 'void', title: 'Void', parentId: 'drawer', children: [] },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.protectionRules = { held: { protect: true, noCloud: false, noCheck: false, noSearch: false } };
+      window.testData.history = [{
+        id: 'moved-open', action: 'move', bookmarkId: 'open', title: 'Open page', url: 'https://pair.example/open',
+        fromId: 'drawer', fromPath: 'Bookmarks bar / Drawer', toId: 'shelf', toPath: 'Bookmarks bar / Shelf',
+        fromIndex: 0, state: 'applied', undone: false, at: 10,
+      }];
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const shape = () => page.evaluate(() => {
+      const ids = [];
+      const walk = node => { ids.push(node.id); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return {
+        ids,
+        history: (window.testData.history || []).map(entry => entry.action),
+        rules: Object.keys(window.testData.protectionRules || {}),
+      };
+    });
+    const before = await shape();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    const list = page.locator('#empty-folder-list');
+    await list.getByText('Blank', { exact: true }).waitFor();
+    const listed = await list.innerText();
+    assert.match(listed, /Blank/);
+    assert.equal(listed.includes('Held page'), false);
+    assert.equal(listed.includes('Open page'), false);
+    const titles = await list.locator('.bookmark-title').allInnerTexts();
+    assert.deepEqual(titles, ['Blank']);
+    assert.equal((await list.locator('.bookmark-row').allInnerTexts()).some(row => /Held page|Open page/.test(row)), false);
+    await list.locator('.bookmark-row', { hasText: 'Blank' }).getByRole('button', { name: 'Delete empty folder' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Blank/);
+    assert.match(ask, /There is no bookmark to delete/);
+    assert.doesNotMatch(ask, /Held page|Open page|Drawer/);
+    await page.clickConfirm(true);
+    await page.locator('#toast', { hasText: 'Deleted 1 empty folder' }).waitFor();
+    const removed = await shape();
+    assert.equal(removed.ids.includes('blank'), false);
+    assert.equal(removed.ids.includes('held'), true);
+    assert.equal(removed.ids.includes('open'), true);
+    assert.equal(removed.ids.includes('shelf'), true);
+    assert.equal(removed.history.filter(action => action === 'remove-folder').length, 1);
+    assert.equal(removed.history.includes('remove'), false);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /Removed the empty folder “Blank”/);
+    assert.match(activity, /Removed the empty folder from Bookmarks bar \/ Shelf \/ Blank/);
+    assert.match(activity, /Moved “Open page”/);
+    assert.match(activity, /Undo/);
+    assert.equal((activity.match(/Removed the empty folder/g) || []).length, 2);
+    assert.equal(activity.includes('Held page'), false);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Held page' }).waitFor();
+    assert.match(await page.locator('#library-list').innerText(), /Held page/);
+    assert.match(await page.locator('#library-list').innerText(), /Open page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#empty-folder-list').getByText('Void', { exact: true }).waitFor();
+    const zhList = await page.locator('#empty-folder-list').innerText();
+    assert.match(zhList, /Void/);
+    assert.match(zhList, /删除空目录/);
+    assert.equal(zhList.includes('Held page'), false);
+    assert.equal(zhList.includes('Shelf'), false);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list .bookmark-row', { hasText: 'Held page' }).waitFor();
+    assert.match(await page.locator('#library-list .bookmark-row', { hasText: 'Held page' }).innerText(), /不能移动或删除/);
+    assert.match(await page.locator('#library-list').innerText(), /Open page/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), true);
+    const afterLanguage = await shape();
+    assert.equal(afterLanguage.ids.includes('held'), true);
+    assert.equal(afterLanguage.ids.includes('shelf'), true);
+    assert.equal(afterLanguage.rules.includes('held'), true);
+    assert.equal(requests.some(url => !url.startsWith(`http://127.0.0.1:${port}/`)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('an empty-folder delete keeps the count from the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
