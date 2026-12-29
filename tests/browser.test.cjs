@@ -9708,7 +9708,32 @@ test('clearing data leaves the index empty, and a rebuild counts what is left to
     await page.locator('[data-note-editor="kept"]').getByRole('button', { name: 'Save note' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not include this note'));
     await page.locator('[data-view="settings"]').click();
-    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const advanced = page.locator('#advanced-settings');
+    const closedFold = await advanced.evaluate(node => {
+      const body = node.querySelector(':scope > .fold-body');
+      const button = node.querySelector('#build-index');
+      const bodyStyle = getComputedStyle(body);
+      const buttonBox = button.getBoundingClientRect();
+      return {
+        open: node.open,
+        display: bodyStyle.display,
+        bodyHeight: Math.round(body.getBoundingClientRect().height),
+        buttonHeight: Math.round(buttonBox.height),
+        buttonWidth: Math.round(buttonBox.width),
+      };
+    });
+    assert.equal(closedFold.open, false);
+    assert.equal(closedFold.display, 'none');
+    assert.equal(closedFold.bodyHeight, 0);
+    assert.equal(closedFold.buttonHeight, 0);
+    assert.equal(closedFold.buttonWidth, 0);
+    await advanced.evaluate(node => { node.open = true; });
+    const openBuild = await page.locator('#build-index').evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return { height: Math.round(box.height), width: Math.round(box.width) };
+    });
+    assert.ok(openBuild.height > 0);
+    assert.ok(openBuild.width > 0);
     await page.locator('#ai-endpoint').fill('https://ai.example/v1');
     await page.locator('#embedding-model').fill('embedding-model');
     await page.locator('#ai-key').fill('fake-key');
