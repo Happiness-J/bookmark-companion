@@ -32817,3 +32817,124 @@ test('library rows copy a bookmark link and title, and say so when the clipboard
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('markup in a fake title, folder, note and tag stays literal text in the library, search, move and delete confirms, and toasts', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const title = '<img src=x onerror=alert(1)> <b>Bold</b> &quot;quoted&quot;';
+  const folder = '<script>alert(1)</script>';
+  const note = 'Note <img src=x> &lt;b&gt;keep&lt;/b&gt;';
+  const tag = '<b>tag</b>';
+  const quote = '&quot;quoted&quot;';
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'bin', title: folder, parentId: '1', children: [
+        { id: 'leaf', title, url: 'https://markup.example/leaf', parentId: 'bin', index: 0, dateAdded: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [] },
+    ] }] }];
+    const surface = async (width, lang) => {
+      const context = await browser.newContext({ locale: lang === 'zh' ? 'zh-CN' : 'en-US', viewport: { width, height: 900 } });
+      await context.addInitScript(() => { window.testGrantDefault = true; });
+      await context.addInitScript(chromeMock, tree);
+      await context.addInitScript(payload => {
+        window.testData = window.testData || {};
+        window.testData.language = payload.lang;
+        window.testData.metadata = { leaf: { note: payload.note, tags: [payload.tag] } };
+      }, { lang, note, tag });
+      const page = await context.newPage();
+      installPageDialog(page);
+      const errors = [];
+      const requests = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('request', request => requests.push(request.url()));
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      const planted = await page.evaluate(() => document.querySelectorAll('img, b, script:not([src="src/app.js"])').length);
+      const literal = async () => page.evaluate(() => {
+        const nodes = [...document.querySelectorAll('#library-list .bookmark-title, #library-list .bookmark-path, #library-list .bookmark-description, #library-list .tag, #action-confirm h2, #action-confirm p, #action-confirm dd, #toast')];
+        return {
+          text: nodes.map(node => node.textContent || '').join('\n'),
+          elements: document.querySelectorAll('#library-list img, #library-list b, #library-list script, #action-confirm img, #action-confirm b, #action-confirm script, #toast img, #toast b, #toast script').length,
+        };
+      });
+      const list = page.locator('#library-list');
+      await list.getByText(title, { exact: false }).first().waitFor();
+      await page.locator('#scope-select').selectOption('bin');
+      await page.waitForFunction(name => [...document.querySelectorAll('#scope-select option')].some(option => option.textContent.includes(name)), folder);
+      const scopeText = await page.locator('#scope-select').innerText();
+      assert.match(scopeText, /<script>alert\(1\)<\/script>/);
+      assert.equal(await page.locator('#scope-select script, #scope-select img, #scope-select b').count(), 0);
+      await page.locator('#scope-select').selectOption('all');
+      const shown = await literal();
+      assert.match(shown.text, new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.match(shown.text, new RegExp(folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.match(shown.text, /Note <img src=x> &lt;b&gt;keep&lt;\/b&gt;/);
+      assert.match(shown.text, /<b>tag<\/b>/);
+      assert.equal(shown.text.includes(quote), true);
+      assert.equal(shown.elements, 0);
+      assert.equal(await page.locator('#library-list img, #library-list b, #library-list script').count(), 0);
+      await page.locator('#search-input').fill('<img');
+      await page.locator('#library-list .bookmark-row').first().waitFor();
+      const searched = await literal();
+      assert.match(searched.text, /<img src=x onerror=alert\(1\)>/);
+      assert.match(searched.text, /Note <img src=x>/);
+      assert.equal(searched.elements, 0);
+      const row = page.locator('#library-list .bookmark-row').first();
+      await chooseMove(row.locator('select.move-select'), 'drawer');
+      await page.locator('#action-confirm').waitFor();
+      const moveAsk = await literal();
+      assert.match(moveAsk.text, /<img src=x onerror=alert\(1\)>/);
+      assert.match(moveAsk.text, /Bookmarks bar \/ <script>alert\(1\)<\/script>/);
+      assert.equal(moveAsk.elements, 0);
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => /Bookmark moved|已移动/.test(document.querySelector('#toast')?.textContent || ''));
+      const movedToast = await literal();
+      assert.match(movedToast.text, /<img src=x onerror=alert\(1\)>/);
+      assert.equal(movedToast.elements, 0);
+      await page.locator('#search-input').fill('<img');
+      await page.locator('#library-list .bookmark-row').first().waitFor();
+      await row.getByRole('button', { name: lang === 'zh' ? '删除书签' : 'Remove bookmark' }).click();
+      await page.locator('#action-confirm').waitFor();
+      const deleteAsk = await literal();
+      assert.match(deleteAsk.text, /<img src=x onerror=alert\(1\)>/);
+      assert.match(deleteAsk.text, /Bookmarks bar \/ Drawer/);
+      assert.equal(deleteAsk.elements, 0);
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => /search results|搜索结果/.test(document.querySelector('#toast')?.textContent || ''));
+      const after = await literal();
+      assert.equal(after.elements, 0);
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+      const treeNow = await page.evaluate(() => {
+        const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+        return walk(window.testTree[0]).map(item => item.title);
+      });
+      assert.deepEqual(treeNow, []);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1);
+      assert.equal(planted, 0);
+      assert.deepEqual(errors, []);
+      assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+      await context.close();
+    };
+    await surface(1280, 'en');
+    await surface(390, 'zh');
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
