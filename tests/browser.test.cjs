@@ -35216,3 +35216,74 @@ test('added-since keeps the cutoff inclusive and leaves future and undated bookm
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('meaning search before an index exists says the index is missing, including a blank query', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak lantern guide', url: 'https://sample.test/oak', parentId: 'shelf', index: 0 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed harbor note', url: 'https://sample.test/reed', parentId: 'drawer', index: 0 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    try {
+      await page.evaluate(() => {
+        const native = window.__nativeFetch;
+        window.fetch = async (url, options) => {
+          const href = String(url);
+          window.testRequests.push({ url: href, body: options?.body || '' });
+          return native(url, options);
+        };
+      });
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+      await page.locator('#embedding-model').fill('local-fake');
+      await page.locator('#ai-key').fill('local-fake-key');
+      await page.locator('#ai-key').dispatchEvent('change');
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#library-semantic').click();
+      await page.locator('#semantic-query').waitFor();
+      const opened = await page.locator('#semantic-status').innerText();
+      assert.match(opened, zh ? /还没有开始|没有索引|先点/ : /has not started|no index|Build or resume index/);
+      assert.doesNotMatch(opened, zh ? /没有列出书签|没有匹配/ : /did not list|no matches/);
+      assert.equal(await page.locator('#semantic-results').innerText(), '');
+      await page.locator('#semantic-query').fill('');
+      await page.locator('#semantic-search').click();
+      await page.waitForFunction(pattern => new RegExp(pattern).test(document.querySelector('#semantic-status')?.textContent || ''), zh ? '没有可搜索的索引|还没有索引' : 'no searchable index|no index');
+      const blank = await page.locator('#semantic-status').innerText();
+      assert.match(blank, zh ? /没有可搜索的索引|还没有索引/ : /no searchable index|has no index/);
+      assert.match(blank, zh ? /没有发送/ : /was not sent|not sent/);
+      assert.doesNotMatch(blank, zh ? /请输入搜索词|没有列出书签|新建或改过/ : /Enter a search query|did not list a bookmark|added or edited/);
+      assert.equal(await page.locator('#action-confirm').count(), 0);
+      assert.equal(await page.locator('#semantic-results').innerText(), '');
+      assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length), 0);
+      await page.locator('#semantic-query').fill('lantern');
+      await page.locator('#semantic-search').click();
+      await page.waitForTimeout(300);
+      if (await page.locator('#action-confirm').count()) await page.clickConfirm(true);
+      await page.waitForFunction(pattern => new RegExp(pattern).test(document.querySelector('#semantic-status')?.textContent || ''), zh ? '没有可搜索的索引|还没有索引' : 'no searchable index|has no index');
+      const typed = await page.locator('#semantic-status').innerText();
+      assert.match(typed, zh ? /没有发送/ : /was not sent|not sent/);
+      assert.doesNotMatch(typed, zh ? /没有列出书签|已经发给/ : /did not list a bookmark|was sent to this service/);
+      assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
+      assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length), 0);
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#search-input').fill('lantern');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /共 2/ : /of 2/);
+      assert.match(await page.locator('#library-list').innerText(), /Oak lantern guide/);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Reed harbor note'), false);
+      assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Oak lantern guide')), true);
+      assert.deepEqual(session.errors, []);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});

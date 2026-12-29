@@ -8582,7 +8582,26 @@ async function runSemanticAction(build) {
   const indexById = new Map(indexItems.map(item=>[item.id,item]));
   const query = $('#semantic-query').value.trim();
   if (build && !candidates.length) return toast(t('noData'));
-  if (!build && !query) return toast(language === 'zh' ? '请输入搜索词。' : 'Enter a search query.');
+  if (!build && !query) {
+    $('#semantic-results').replaceChildren();
+    let store;
+    try {
+      store = await createIndexedDBSemanticStore();
+      const saved = await getSemanticIndexState({ store, baseUrl, model });
+      if (!saved.state) {
+        showSemanticStatus(language === 'zh'
+          ? '这个模型还没有可搜索的索引，所以这次不搜索，也没有发送搜索词。先点「建立或继续索引」。书签没有改动。'
+          : 'This model has no searchable index yet, so this search did not run and the search text was not sent. Choose “Build or resume index” first. Bookmarks were not changed.');
+        return;
+      }
+    } catch {
+      showSemanticStatus(language === 'zh'
+        ? '这一页没能读出已保存的索引，所以没有搜索，也没有发送搜索词。书签没有改动。'
+        : 'This page could not read the saved index, so this search did not run and the search text was not sent. Bookmarks were not changed.');
+      return;
+    } finally { store?.close(); }
+    return toast(language === 'zh' ? '请输入搜索词。' : 'Enter a search query.');
+  }
   const indexBatches = Math.ceil(candidates.length / SEMANTIC_LIMITS.batchSize) || 0;
   const description = build
     ? (language === 'zh'
