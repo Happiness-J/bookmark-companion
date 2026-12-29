@@ -20050,10 +20050,10 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.doesNotMatch(exact, /did not open/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
     await page.locator('#search-input').fill('Stackk page');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50 of'));
     const fuzzy = await page.locator('#library-count').innerText();
     assert.match(fuzzy, /Showing \d+ of 5200/);
-    assert.match(fuzzy, /listed 50 of/);
+    assert.match(fuzzy, /Listed 50 of/);
     assert.match(await page.locator('#library-list .bookmark-why').first().innerText(), /Library only/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
     await page.locator('#search-input').fill('zzzz-no-such-page');
@@ -20090,7 +20090,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     await page.locator('#health-confirm').getByRole('button', { name: 'Not now' }).click();
     await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('Stack page');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 4800'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50 of 4800'));
     await page.locator('#search-delete-listed').click();
     const remove = await page.locator('#action-confirm').innerText();
     assert.match(remove, /This removes 50/);
@@ -20171,7 +20171,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.ok(leftOut.options > 50);
     await page.keyboard.press('Escape');
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('listed 50 of 4800'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50 of 4800'));
     await page.waitForFunction(() => document.documentElement.dataset.languageSave !== '1');
     const englishReady = await page.evaluate(() => {
       const select = document.querySelector('#library-list select.move-select');
@@ -20221,7 +20221,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
       count: document.querySelector('#library-count')?.textContent || '',
     }));
     assert.equal(afterMove.rows, 50);
-    assert.match(afterMove.count, /listed 50 of 4800/);
+    assert.match(afterMove.count, /Listed 50 of 4800/);
     assert.match(afterMove.count, /Showing 4800 of 5200/);
     assert.ok(afterMove.nodes < 2500, `after nodes ${afterMove.nodes}`);
     assert.equal(afterMove.options, afterMove.selects);
@@ -20809,7 +20809,7 @@ test('notes, tags, a local summary and a shared tag stay with the bookmark', { s
     await page.waitForFunction(() => window.testData.metadata?.oak?.summary === 'hand brief about ponds');
     assert.match(await oak.innerText(), /Summary you edited/);
     await page.locator('#search-input').fill('Pond page');
-    await page.waitForFunction(() => /listed 50 of 54/.test(document.querySelector('#library-count')?.textContent || ''));
+    await page.waitForFunction(() => /Listed 50 of 54/.test(document.querySelector('#library-count')?.textContent || ''));
     assert.match(await page.locator('#library-list .load-more').innerText(), /4 more not listed/);
     await page.locator('#library-list .load-more').click();
     await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 54);
@@ -31340,7 +31340,7 @@ test('a thousand fake bookmarks stay searchable, scrollable and selectable', { s
     await page.locator('#workspace').waitFor({ state: 'visible' });
     const searchStarted = Date.now();
     await page.locator('#search-input').fill('Pile page');
-    await page.waitForFunction(() => /listed 50 of 1199/.test(document.querySelector('#library-count')?.textContent || ''), null, { timeout: 8000 });
+    await page.waitForFunction(() => /Listed 50 of 1199/.test(document.querySelector('#library-count')?.textContent || ''), null, { timeout: 8000 });
     const searchMs = Date.now() - searchStarted;
     const first = await page.evaluate(() => ({
       rows: document.querySelectorAll('#library-list .bookmark-row').length,
@@ -31356,10 +31356,10 @@ test('a thousand fake bookmarks stay searchable, scrollable and selectable', { s
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Needle page'));
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
     await page.locator('#search-input').fill('Pile page');
-    await page.waitForFunction(() => /listed 50 of 1199/.test(document.querySelector('#library-count')?.textContent || ''));
+    await page.waitForFunction(() => /Listed 50 of 1199/.test(document.querySelector('#library-count')?.textContent || ''));
     const moreStarted = Date.now();
     for (let step = 0; step < 4; step += 1) await page.locator('#library-list .load-more').click();
-    await page.waitForFunction(() => /listed 250 of 1199/.test(document.querySelector('#library-count')?.textContent || ''));
+    await page.waitForFunction(() => /Listed 250 of 1199/.test(document.querySelector('#library-count')?.textContent || ''));
     const moreMs = Date.now() - moreStarted;
     const opened = await page.evaluate(() => ({
       rows: document.querySelectorAll('#library-list .bookmark-row').length,
@@ -32097,6 +32097,82 @@ test('keyboard-only search batch moves two, deletes three, and restores both in 
     assert.deepEqual(back.notes, ['keyboard note']);
     assert.deepEqual(errors, []);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('folder and added-since filters together name the library total, not the folder, in both widths and languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    const now = Date.now();
+    const shelfChildren = [
+      { id: 'kept', title: 'Kept page', url: 'https://filters.example/kept', parentId: 'shelf', index: 0, dateAdded: now + 20000 },
+      { id: 'older', title: 'Older page', url: 'https://filters.example/older', parentId: 'shelf', index: 1, dateAdded: 1 },
+    ];
+    const drawerChildren = [
+      { id: 'aside', title: 'Aside page', url: 'https://filters.example/aside', parentId: 'drawer', index: 0, dateAdded: now + 30000 },
+    ];
+    for (let index = 0; index < 51; index += 1) {
+      shelfChildren.push({ id: `shelf-${index}`, title: `Shelf page ${index}`, url: `https://filters.example/shelf-${index}`, parentId: 'shelf', index: index + 2, dateAdded: now + 40000 + index });
+      drawerChildren.push({ id: `drawer-${index}`, title: `Drawer page ${index}`, url: `https://filters.example/drawer-${index}`, parentId: 'drawer', index: index + 1, dateAdded: now + 50000 + index });
+    }
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: shelfChildren },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: drawerChildren },
+    ]}]}];
+    await context.addInitScript(() => { window.testData = { newBookmarksSince: Date.now() - 60000 }; window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('In “Shelf”: listed 50 of 52. Showing 52 of 105.'));
+    assert.equal(await page.getByText('Older page', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Aside page', { exact: true }).count(), 0);
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#search-scope-hint')?.textContent || '').includes('every folder'));
+    const widened = await page.locator('#library-count').textContent();
+    assert.match(widened, /Listed 50 of 104/);
+    assert.match(widened, /Showing 104 of 105/);
+    assert.equal(widened.includes('In “Shelf”'), false);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /added since access/i);
+    const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(desktopOverflow <= 1);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#search-scope-hint')?.textContent || '').includes('全部目录'));
+    const narrow = await page.locator('#library-count').textContent();
+    assert.match(narrow, /已列出 50 \/ 匹配 104/);
+    assert.match(narrow, /显示 104 \/ 共 105/);
+    assert.equal(narrow.includes('范围「Shelf」'), false);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /授权后新添加/);
+    const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(narrowOverflow <= 1);
+    assert.equal(requests.some(url => /filters\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
     await context.close();
   } finally {
     if (browser) await browser.close();

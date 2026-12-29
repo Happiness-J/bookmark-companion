@@ -4046,7 +4046,9 @@ function renderLibrary() {
     ? countTotal
     : (recentOnly ? pool.filter(bookmark => newBookmarkSet.has(bookmark.id)).length : pool.length);
   const base = listed < list.length
-    ? t('libraryScopeCount', { scope: scopeName, listed, matched: list.length, shown: list.length, total: counted })
+    ? (searchAll
+      ? `${t('libraryListed', { listed, matched: list.length })} · ${t('libraryCountShown', { shown: list.length, total: counted })}`
+      : t('libraryScopeCount', { scope: scopeName, listed, matched: list.length, shown: list.length, total: counted }))
     : libraryCountText(list.length, counted, '', listed, { searching: Boolean(query) });
   $('#library-count').textContent = `${base}${countExtra}`;
   const container = $('#library-list');
