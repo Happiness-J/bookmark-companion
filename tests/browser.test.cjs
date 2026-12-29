@@ -33023,6 +33023,35 @@ test('formula-looking fake titles and folders export as text cells in csv', { sk
   }
 });
 
+async function openFakeLibrary(tree, { width = 1280, lang = 'zh' } = {}) {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  const context = await browser.newContext({ locale: lang === 'zh' ? 'zh-CN' : 'en-US', viewport: { width, height: 900 } });
+  await context.addInitScript(() => { window.testGrantDefault = true; });
+  await context.addInitScript(chromeMock, tree);
+  const page = await context.newPage();
+  installPageDialog(page);
+  const errors = [];
+  const requests = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  page.on('request', request => requests.push(request.url()));
+  await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+  await page.locator('#workspace').waitFor({ state: 'visible' });
+  return { browser, context, page, errors, requests, port: server.address().port, close: async () => { await context.close(); await browser.close(); await new Promise(resolveClose => server.close(resolveClose)); } };
+}
+
 test('dangerous schemes stay inert in the library, search, copy and link check', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
@@ -33118,4 +33147,51 @@ test('dangerous schemes stay inert in the library, search, copy and link check',
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
   }
+});
+
+test('library search treats regex characters and unicode titles as literal text', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const titles = ['Plain (star)', 'Wide ＡＢＣ', 'Cafe\u0301', '汉字页', 'Family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}', 'RTL \u202Epage'];
+  const leaves = titles.map((title, index) => ({ id: `b${index}`, title, url: `https://sample.example/${index}`, parentId: 'shelf', index, dateAdded: 20 - index }));
+  leaves.push({ id: 'other', title: 'Other page', url: 'https://sample.example/other', parentId: 'shelf', index: titles.length, dateAdded: 1 });
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: leaves }] }] }];
+  const queries = ['(', '.*', '\\', '+', '?', '|', '^', '$'];
+  const run = async (width, lang) => {
+    const session = await openFakeLibrary(tree, { width, lang });
+    try {
+      const page = session.page;
+      const rows = () => page.locator('#library-list .bookmark-row').count();
+      const titlesOf = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent));
+      const count = () => page.locator('#library-count').innerText();
+      const full = await titlesOf();
+      assert.equal(full.length, 7);
+      assert.equal(await rows(), 7);
+      for (const query of queries) {
+        await page.locator('#search-input').fill(query);
+        await page.waitForFunction(needle => (document.querySelector('#search-input')?.value || '') === needle && !(document.querySelector('#library-list')?.innerText || '').includes('Other page'), query);
+        const shown = await titlesOf();
+        assert.deepEqual(shown, query === '(' ? ['Plain (star)'] : []);
+        assert.match(await count(), lang === 'zh' ? /共 7/ : /of 7/);
+      }
+      await page.getByRole('button', { name: lang === 'zh' ? '清空搜索' : 'Clear search' }).click();
+      await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '');
+      assert.deepEqual(await titlesOf(), full);
+      for (const title of titles) {
+        await page.locator('#search-input').fill(title);
+        await page.waitForFunction(needle => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join('\n') === needle, title);
+        assert.equal(await rows(), 1);
+        assert.match(await count(), lang === 'zh' ? /显示 1 \/ 共 7/ : /Showing 1 of 7/);
+      }
+      await page.locator('#search-input').fill('');
+      await page.locator('#search-input').dispatchEvent('input');
+      await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '');
+      assert.deepEqual(await titlesOf(), full);
+      assert.match(await count(), lang === 'zh' ? /7 条书签/ : /7 bookmarks/);
+      assert.equal((await count()).includes(lang === 'zh' ? '显示' : 'Showing'), false);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
 });
