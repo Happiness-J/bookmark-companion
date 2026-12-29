@@ -33731,6 +33731,7 @@ test('a malformed netscape file adds the safe rows and skips the rest', { skip: 
       assert.match(notice, zh ? /没有和原来重复的网址/ : /No address was already here/);
       assert.match(notice, zh ? /同名目录没有并排留下/ : /No folder name was added beside an existing one/);
       assert.match(notice, zh ? /这次没有新增空目录/ : /No empty folder was added/);
+      await page.locator('[data-view="library"]').click();
       assert.match(await page.locator('#library-count').innerText(), zh ? /5 条书签/ : /5 bookmarks/);
       const row = title => page.locator('#library-list .bookmark-row', { hasText: title });
       await page.locator('#search-input').fill('page');
@@ -34592,6 +34593,154 @@ test('a late analysis reply stays off the current view, and a busy reply leaves 
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
       assert.equal(session.requests.every(url => url.startsWith('http://127.0.0.1')), true);
       assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+test('importing the same netscape file again names only the new copies', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const file = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks</TITLE>',
+    '<H1>Bookmarks</H1>',
+    '<DL><p>',
+    '    <DT><H3>Shelf</H3>',
+    '    <DD>A folder note that the file cannot keep</DD>',
+    '    <DL><p>',
+    '        <DT><A HREF="https://sample.test/kept">Kept page</A>',
+    '        <DD>A row note the file cannot keep</DD>',
+    '        <DT><H3>Inner</H3>',
+    '        <DL><p>',
+    '            <DT><A HREF="https://sample.test/inner">Inner page</A>',
+    '        </DL><p>',
+    '        <DT><H3>Hollow</H3>',
+    '        <DL><p>',
+    '        </DL><p>',
+    '    </DL><p>',
+    '</DL><p>',
+    '',
+  ].join('\n');
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: '1', index: 0 },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const shape = () => page.evaluate(() => {
+      const folders = [];
+      const links = [];
+      const walk = node => {
+        for (const child of node.children || []) {
+          if (child.url) links.push({ id: child.id, title: child.title || '', url: child.url, parentId: child.parentId });
+          else if (child.id !== '0' && child.id !== '1') folders.push({ id: child.id, title: child.title || '', parentId: child.parentId, kids: (child.children || []).map(item => item.title || item.url || '') });
+          walk(child);
+        }
+      };
+      walk(window.testTree[0]);
+      return { folders, links, meta: window.testData.metadata || {} };
+    });
+    try {
+      await page.evaluate(() => { window.testData.metadata = { oak: { note: 'oak note', tags: ['maple'], summary: 'oak brief' } }; });
+      await page.locator('#refresh-button').click();
+      await page.locator('#library-list .bookmark-row', { hasText: 'oak note' }).waitFor();
+      await page.locator('[data-view="settings"]').click();
+      await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, file);
+      await page.locator('#import-bookmarks').click();
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#import-notice').waitFor();
+      const first = await page.locator('#import-notice').innerText();
+      const afterFirst = await shape();
+      const firstLinks = afterFirst.links.filter(item => item.id !== 'oak');
+      const kept = firstLinks.find(item => item.url === 'https://sample.test/kept');
+      assert.equal(firstLinks.length, 2);
+      assert.equal(afterFirst.folders.filter(item => item.title === 'Shelf').length, 1);
+      assert.equal(afterFirst.folders.filter(item => item.title === 'Hollow').length, 1);
+      assert.match(first, zh ? /新增 2 条/ : /2 added/);
+      assert.match(first, zh ? /现在一共 3 条/ : /The library now has 3 bookmarks/);
+      assert.match(first, zh ? /没有和原来重复的网址/ : /No address was already here/);
+      assert.match(first, zh ? /同名目录没有并排留下/ : /No folder name was added beside an existing one/);
+      assert.match(first, zh ? /这次新增的空目录有 1 个/ : /1 empty folder was added/);
+      assert.equal((first.match(zh ? /新增 2 条/g : /2 added/g) || []).length, 1);
+      await page.locator('#library-list .bookmark-row', { hasText: 'Kept page' }).getByRole('button', { name: zh ? '加笔记' : 'Add note' }).click();
+      await page.locator(`[data-note-editor="${kept.id}"] textarea`).fill('kept by hand');
+      await page.locator(`[data-note-editor="${kept.id}"]`).getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await page.locator('#toast', { hasText: zh ? '笔记已保存' : 'Note saved' }).waitFor();
+      await page.locator('#library-list .bookmark-row', { hasText: 'Kept page' }).getByRole('button', { name: zh ? '加标签' : 'Add tags' }).click();
+      await page.locator(`[data-tag-editor="${kept.id}"] input`).fill('pine');
+      await page.locator(`[data-tag-editor="${kept.id}"]`).getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      await page.locator('#toast', { hasText: zh ? '标签已保存' : 'Tags saved' }).waitFor();
+      const noted = await shape();
+      assert.equal(noted.meta[kept.id].note, 'kept by hand');
+      assert.deepEqual(noted.meta[kept.id].tags, ['pine']);
+      assert.equal(noted.meta.oak.note, 'oak note');
+      await page.locator('[data-view="settings"]').click();
+      await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, file);
+      await page.locator('#import-bookmarks').click();
+      await page.waitForFunction(marker => {
+        const text = document.querySelector('#import-notice')?.textContent || '';
+        return text.includes(marker) && text.includes('5');
+      }, zh ? '其中 2 个网址原来就有，现在算进重复组' : '2 addresses already existed, so those are now in a duplicate group');
+      const second = await page.locator('#import-notice').innerText();
+      const toast = await page.locator('#toast').innerText();
+      const afterSecond = await shape();
+      const shelves = afterSecond.folders.filter(item => item.title === 'Shelf');
+      const inners = afterSecond.folders.filter(item => item.title === 'Inner');
+      const hollows = afterSecond.folders.filter(item => item.title === 'Hollow');
+      const copies = afterSecond.links.filter(item => item.url === 'https://sample.test/kept');
+      assert.equal(afterSecond.links.filter(item => item.id !== 'oak').length, 4);
+      assert.equal(copies.length, 2);
+      assert.equal(shelves.length, 2);
+      assert.equal(inners.length, 2);
+      assert.equal(hollows.length, 2);
+      assert.equal(inners.every(item => shelves.some(folder => folder.id === item.parentId)), true);
+      assert.equal(hollows.every(item => shelves.some(folder => folder.id === item.parentId) && item.kids.length === 0), true);
+      assert.match(second, zh ? /新增 2 条/ : /2 added/);
+      assert.match(second, zh ? /现在一共 5 条/ : /The library now has 5 bookmarks/);
+      assert.match(second, zh ? /其中 2 个网址原来就有/ : /2 addresses already existed/);
+      assert.match(second, zh ? /同名目录有 1 个/ : /1 folder name now sits side by side/);
+      assert.match(second, zh ? /这次新增的空目录有 1 个/ : /1 empty folder was added/);
+      assert.match(second, zh ? /这里不能撤销/ : /cannot be undone here/);
+      assert.equal((second.match(zh ? /新增 2 条/g : /2 added/g) || []).length, 1);
+      assert.doesNotMatch(second, zh ? /新增 4|一共 7|一共 4 条/ : /4 added|now has 7|now has 4 bookmarks/);
+      assert.match(toast, zh ? /新增 2 条/ : /2 added/);
+      assert.match(toast, zh ? /其中 2 个网址原来就有/ : /2 addresses already existed/);
+      assert.doesNotMatch(toast, zh ? /新增 4/ : /4 added/);
+      await page.locator('[data-view="library"]').click();
+      const keptRows = page.locator('#library-list .bookmark-row', { hasText: 'Kept page' });
+      if (await page.locator('#new-only').isChecked()) await page.locator('#new-only').uncheck();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length >= 5).catch(async error => {
+        const seen = await page.evaluate(() => ({
+          rows: document.querySelectorAll('#library-list .bookmark-row').length,
+          count: document.querySelector('#library-count')?.textContent || '',
+          view: document.querySelector('[data-view].is-active, [aria-current="page"]')?.textContent || '',
+          panel: document.querySelector('#library-list')?.textContent?.slice(0, 400) || '',
+          checked: document.querySelector('#new-only')?.checked,
+        }));
+        throw new Error(error.message + ' SEEN ' + JSON.stringify(seen));
+      });
+      const texts = await keptRows.allInnerTexts();
+      assert.equal(texts.filter(text => text.includes('kept by hand') && text.includes('pine')).length, 1);
+      assert.equal(texts.filter(text => text.includes('kept by hand')).length, 1);
+      const again = await shape();
+      assert.equal(again.meta[kept.id].note, 'kept by hand');
+      assert.deepEqual(again.meta[kept.id].tags, ['pine']);
+      assert.equal(again.meta.oak.note, 'oak note');
+      assert.deepEqual(again.meta.oak.tags, ['maple']);
+      assert.equal(Object.values(again.meta).filter(item => item?.note === 'kept by hand').length, 1);
+      assert.equal(Object.values(again.meta).filter(item => (item?.tags || []).includes('pine')).length, 1);
+      await page.locator('[data-view="activity"]').click();
+      const activity = await page.locator('#activity-list').innerText();
+      assert.match(activity, zh ? /还没有确认过的操作/ : /Nothing confirmed yet/);
+      assert.equal(await page.locator('#activity-list button').count(), 0);
+      assert.doesNotMatch(activity, /Kept page|Inner page|Oak page|sample\.test/);
+      await page.locator('[data-view="library"]').click();
+      assert.match(await page.locator('#library-count').innerText(), zh ? /5 条书签/ : /5 bookmarks/);
+      assert.equal(session.requests.every(url => url.startsWith('http://127.0.0.1')), true);
+      assert.deepEqual(session.errors, []);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
     } finally { await session.close(); }
   };
   await run(1280, 'zh');

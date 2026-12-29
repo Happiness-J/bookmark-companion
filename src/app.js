@@ -2044,7 +2044,6 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   if (reporting) {
     bookmarkImportRefresh = false;
     importBeganAtStamp = 0;
-    importSnapshot = null;
   }
   const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] });
   hasBookmarkPermission = allowed;
