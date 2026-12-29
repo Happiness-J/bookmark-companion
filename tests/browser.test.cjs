@@ -33025,7 +33025,7 @@ test('formula-looking fake titles and folders export as text cells in csv', { sk
   }
 });
 
-async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '' } = {}) {
+async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '', pages = 1 } = {}) {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
   const server = createServer((req, res) => {
@@ -33041,19 +33041,45 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '' 
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
   const browser = await chromium.launch({ executablePath: chromePath, headless: true });
   const context = await browser.newContext({ locale: lang === 'zh' ? 'zh-CN' : 'en-US', viewport: { width, height: 900 } });
+  if (pages > 1) {
+    const shared = { data: {} };
+    await context.exposeBinding('__bcRead', () => structuredClone(shared.data));
+    await context.exposeBinding('__bcWrite', async (_source, values) => {
+      const before = structuredClone(shared.data);
+      Object.assign(shared.data, structuredClone(values));
+      const changes = {};
+      for (const key of Object.keys(values)) changes[key] = { oldValue: before[key], newValue: shared.data[key] };
+      for (const other of context.pages()) other.evaluate(next => { for (const listener of window.storageListeners || []) listener(next, 'local'); }, changes).catch(() => {});
+    });
+  }
   await context.addInitScript(() => { window.testGrantDefault = true; window.__nativeFetch = window.fetch; });
   if (language) await context.addInitScript(value => { window.testData = { language: value }; }, language);
   await context.addInitScript(chromeMock, tree);
-  const page = await context.newPage();
-  installPageDialog(page);
+  if (pages > 1) await context.addInitScript(() => {
+    const local = window.chrome.storage.local;
+    const read = async keys => {
+      const source = await window.__bcRead();
+      if (typeof keys === 'string') return keys in source ? { [keys]: source[keys] } : {};
+      if (Array.isArray(keys)) return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
+      return { ...keys, ...source };
+    };
+    window.chrome.storage.local = { ...local, get: read, set: values => window.__bcWrite(values) };
+  });
+  const opened = [];
   const errors = [];
   const requests = [];
-  page.on('pageerror', error => errors.push(String(error)));
-  page.on('request', request => requests.push(request.url()));
-  await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
-  await page.locator('#workspace').waitFor({ state: 'visible' });
-  return { browser, context, page, errors, requests, port: server.address().port, close: async () => { await context.close(); await browser.close(); await new Promise(resolveClose => server.close(resolveClose)); } };
+  for (let index = 0; index < pages; index += 1) {
+    const page = await context.newPage();
+    installPageDialog(page);
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    opened.push(page);
+  }
+  return { browser, context, page: opened[0], pages: opened, errors, requests, port: server.address().port, close: async () => { await context.close(); await browser.close(); await new Promise(resolveClose => server.close(resolveClose)); } };
 }
+
 
 
 test('a bad analysis reply names the failure, keeps finished work, and does not move bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
@@ -33934,6 +33960,49 @@ test('URL normalization keeps cosmetic pairs apart from a meaningful query', { s
       assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
       assert.deepEqual(session.errors, []);
       assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+test('two pages editing one note and tags name the last save and meet after reload', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+    { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 2 },
+  ] }] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang, pages: 2 });
+    const [pageA, pageB] = session.pages;
+    const row = page => page.locator('#library-list .bookmark-row').filter({ hasText: 'Oak page' });
+    const stored = () => pageA.evaluate(async () => { const data = await window.__bcRead(); const entry = data.metadata?.oak || null; return { rows: Object.keys(data.metadata || {}).length, note: entry?.note || '', tags: entry?.tags || [] }; });
+    try {
+      await row(pageA).getByRole('button', { name: zh ? '加笔记' : 'Add note' }).click();
+      await pageA.locator('[data-note-editor="oak"] textarea').fill('note from page A');
+      await row(pageB).getByRole('button', { name: zh ? '加笔记' : 'Add note' }).click();
+      await pageB.locator('[data-note-editor="oak"] textarea').fill('note from page B');
+      await pageB.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await pageB.locator('#library-list').getByText('note from page B').waitFor();
+      await row(pageB).getByRole('button', { name: zh ? '加标签' : 'Add tags' }).click();
+      await pageB.locator('[data-tag-editor="oak"] input').fill('birch');
+      await pageB.locator('[data-tag-editor="oak"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      await pageB.locator('#toast').getByText(zh ? '标签已保存' : 'Tags saved').waitFor();
+      await pageA.locator('[data-note-editor="oak"]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await pageA.locator('#toast').getByText(zh ? '笔记已按这一页保存' : 'saved from this page').waitFor();
+      assert.match(await pageA.locator('#toast').innerText(), zh ? /另一页刚才打开的内容/ : /other page had open/);
+      await Promise.all([pageA.reload(), pageB.reload()]);
+      for (const page of session.pages) await page.locator('#workspace').waitFor({ state: 'visible' });
+      for (const page of session.pages) {
+        const list = await page.locator('#library-list').innerText();
+        assert.match(list, /note from page A/);
+        assert.match(list, /birch/);
+        assert.equal(list.includes('note from page B'), false);
+        assert.match(await page.locator('#library-count').innerText(), zh ? /1 条书签/ : /1 bookmark/);
+        assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+      }
+      assert.deepEqual(await stored(), { rows: 1, note: 'note from page A', tags: ['birch'] });
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
     } finally { await session.close(); }
   };
   await run(1280, 'zh');
