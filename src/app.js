@@ -1,4 +1,5 @@
 import { bookmarkUrl, buildFolderIndex, flattenBookmarks, describeBookmarkImport, findDuplicates, findEmptyFolders, normalizeUrl, recommendFolder, searchBookmarks, searchFolders } from './core.js';
+import { resultPopulationTotal } from './library-count.js';
 import { analyzeBookmarks, classifyProviderError, providerFailureCopy, validateProvider } from './ai.js';
 import { effectiveRules, expandedRules, RULES } from './protection.js';
 import { findDuplicateGroups, withoutTrackingParameters } from './duplicates.js';
@@ -4072,9 +4073,7 @@ function renderLibrary() {
     : '';
   const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${protectedCount}${protectedTargets}${failedCount}${duplicateCount}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
   const listed = Math.min(list.length, displayLimit);
-  const counted = !query || searchAll
-    ? countTotal
-    : (recentOnly ? pool.filter(bookmark => newBookmarkSet.has(bookmark.id)).length : pool.length);
+  const counted = resultPopulationTotal(query, recentOnly, pool, newBookmarkSet, countTotal);
   const base = listed < list.length
     ? (searchAll
       ? `${t('libraryListed', { listed, matched: list.length })} · ${t('libraryCountShown', { shown: list.length, total: counted })}`
