@@ -6407,7 +6407,7 @@ function releaseLibraryMoveOptions(select) {
   delete select.dataset.moveReady;
 }
 function libraryMoveControl(bookmark) {
-  const actions = el('div', 'bookmark-actions');
+  const actions = el('div');
   const select = el('select', 'move-select');
   select.setAttribute('aria-label', t('manual'));
   const stay = el('option', '', language === 'zh' ? '移到另一个目录' : 'Move to another folder');
