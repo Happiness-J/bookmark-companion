@@ -33253,6 +33253,129 @@ test('tied titles and dates stay in one order across pages, reload and language,
   await run(390, 'en');
 });
 
+test('show more keeps a page selection off unlisted rows, and a move of that selection leaves them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const stamp = 1700001000000;
+  const children = Array.from({ length: 55 }, (_, index) => ({
+    id: `row-${index}`,
+    title: `Listed ${String(index).padStart(2, '0')}`,
+    url: `https://sample.test/page/${index}`,
+    parentId: 'shelf',
+    index,
+    dateAdded: stamp - index,
+  }));
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const checked = () => page.evaluate(() => [...document.querySelectorAll('#library-list input[data-library-pick]:checked')].map(box => box.dataset.libraryPick));
+    const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent));
+    const parents = () => page.evaluate(() => {
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found;
+    });
+    try {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 50);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /已列出 50/ : /listed 50 of 55/);
+      const probe = await page.evaluate(() => ({
+        select: Boolean(document.querySelector('#library-select-page')),
+        selection: Boolean(document.querySelector('#library-selection')),
+        buttons: [...document.querySelectorAll('#library-list button')].slice(0, 8).map(node => node.id || node.textContent),
+        count: document.querySelector('#library-count')?.textContent || '',
+      }));
+      if (!probe.select) throw new Error('NO SELECT ' + JSON.stringify(probe));
+      await page.locator('#library-select-page').click();
+      await page.waitForFunction(zhNow => (document.querySelector('#library-selection')?.textContent || '').includes(zhNow ? '已选 50' : '50 selected'), zh);
+      const firstLine = await page.locator('#library-selection').innerText();
+      assert.match(firstLine, zh ? /这一页 50/ : /50 of 50 on this page/);
+      assert.match(firstLine, zh ? /还没列出的 5 条没算进去/ : /5 not listed are not included/);
+      const firstChecked = await checked();
+      assert.equal(firstChecked.length, 50);
+      assert.equal(firstChecked.includes('row-50'), false);
+      const copiedNames = (await titles()).filter(title => firstChecked.some(id => title.endsWith(id.slice(4))));
+      await page.locator('#library-list .bookmark-row').first().locator('[data-copy-bookmark="title"]').click();
+      await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes(document.documentElement.lang === 'zh-CN' ? '已复制' : 'Copied'));
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(copied, copiedNames[0]);
+      assert.equal(copiedNames.includes('Listed 50'), false);
+      await page.locator('#library-list .load-more').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 55);
+      const afterMore = await page.locator('#library-selection').innerText();
+      assert.match(afterMore, zh ? /已选 50/ : /50 selected/);
+      assert.match(afterMore, zh ? /这一页 50 \/ 已列出 55/ : /50 of 55 on this page/);
+      assert.equal((afterMore.match(zh ? /没算进去/ : /not included/) || []).length, 0);
+      const still = await checked();
+      assert.deepEqual(still, firstChecked);
+      assert.equal(still.includes('row-50'), false);
+      assert.equal(still.includes('row-54'), false);
+      await page.locator('#library-unselect-page').click();
+      await page.waitForFunction(zhNow => (document.querySelector('#library-selection')?.textContent || '').includes(zhNow ? '已选 0' : '0 selected'), zh);
+      assert.equal((await checked()).length, 0);
+      await page.locator('#library-invert-page').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list input[data-library-pick]:checked').length === 55);
+      assert.match(await page.locator('#library-selection').innerText(), zh ? /已选 55/ : /55 selected/);
+      await page.locator('#library-list input[data-library-pick="row-54"]').uncheck();
+      await page.locator('#library-list input[data-library-pick="row-53"]').uncheck();
+      await page.waitForFunction(zhNow => (document.querySelector('#library-selection')?.textContent || '').includes(zhNow ? '已选 53' : '53 selected'), zh);
+      const picked = await checked();
+      assert.equal(picked.includes('row-54'), false);
+      assert.equal(picked.includes('row-53'), false);
+      assert.equal(picked.length, 53);
+      await page.locator('#search-input').fill('Listed');
+      await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes(document.documentElement.lang === 'zh-CN' ? '已列出 50' : 'Listed 50 of 55'));
+      const searchLine = await page.locator('#library-selection').innerText();
+      assert.match(searchLine, zh ? /已选 53/ : /53 selected/);
+      assert.match(searchLine, zh ? /这一页 50 \/ 已列出 50/ : /50 of 50 on this page/);
+      assert.equal((searchLine.match(zh ? /没算进去/ : /not included/) || []).length, 0);
+      const visibleSearch = await checked();
+      assert.equal(visibleSearch.length, 50);
+      assert.equal(visibleSearch.includes('row-54'), false);
+      assert.equal(visibleSearch.includes('row-53'), false);
+      await page.locator('#search-move-listed').click();
+      assert.match(await page.locator('#toast').innerText(), zh ? /先选一个目标目录/ : /Choose a destination folder first/);
+      await page.locator('#search-move-folder').selectOption('drawer');
+      await page.locator('#search-move-listed').click();
+      const dialog = page.locator('#action-confirm');
+      await dialog.waitFor();
+      const dialogText = await dialog.innerText();
+      assert.match(dialogText, zh ? /可以移动 53 条/ : /53 bookmarks can move/);
+      assert.match(dialogText, zh ? /还有 45 条没列出来/ : /45 more are not listed/);
+      assert.equal(dialogText.includes('Listed 54'), false);
+      assert.equal(dialogText.includes('Listed 53'), false);
+      await page.clickConfirm(true);
+      await page.waitForFunction(zhNow => (document.querySelector('#toast')?.textContent || '').includes(zhNow ? '移动了 53 条' : 'Moved 53'), zh);
+      const placed = await parents();
+      const movedIds = Object.keys(placed).filter(id => placed[id] === 'drawer');
+      assert.equal(movedIds.length, 53);
+      assert.equal(placed['row-54'], 'shelf');
+      assert.equal(placed['row-53'], 'shelf');
+      await page.locator('#search-input').fill('');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 50);
+      await page.locator('[data-view="activity"]').click();
+      const batch = page.locator('#activity-list').getByRole('button', { name: zh ? /撤销这一批 53 条/ : /Undo this batch of 53 bookmarks/ });
+      await batch.click();
+      await page.locator('#action-confirm').waitFor();
+      await page.clickConfirm(true);
+      await page.waitForFunction(zhNow => (document.querySelector('#toast')?.textContent || '').includes(zhNow ? '放回了这一批 53 条' : 'Put this batch of 53 bookmarks back'), zh);
+      const restored = await parents();
+      assert.equal(Object.values(restored).every(parent => parent === 'shelf'), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
 test('activity undo after reload restores the move and the deletion, then stays undone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', children: [

@@ -3780,10 +3780,14 @@ function paintLibraryWindowBody(range) {
   const query = $('#search-input')?.value.trim() || '';
   const pageRows = libraryWindowList.slice(range.start, range.end);
   const focusedId = document.activeElement?.closest?.('.bookmark-row')?.dataset.bookmarkId || '';
+  const tools = container.querySelector('[data-library-tools]');
+  const searchTools = container.querySelector('[data-search-tools]');
   const label = container.querySelector('.list-label');
   const more = container.querySelector('.load-more');
   const rowHeight = libraryRowHeight(container);
   container.replaceChildren();
+  if (tools) container.append(tools);
+  if (searchTools) container.append(searchTools);
   if (label) container.append(label);
   const top = el('div', 'library-spacer');
   top.style.height = `${range.start * rowHeight}px`;
@@ -3798,7 +3802,7 @@ function paintLibraryWindowBody(range) {
   const visible = new Set(pageRows.map(item => item.id));
   restoreEditorDrafts(drafts.filter(draft => visible.has(draft.id)));
   if (focusedId && visible.has(focusedId)) container.querySelector(`[data-bookmark-id="${CSS.escape(focusedId)}"] button, [data-bookmark-id="${CSS.escape(focusedId)}"] a`)?.focus({ preventScroll: true });
-  paintLibraryPageSelection(libraryWindowList.length, Math.max(0, (Number($('#library-list')?.dataset.libraryTotal) || libraryWindowList.length) - libraryWindowList.length));
+  paintLibraryPageSelection(libraryWindowList.length, query ? 0 : Math.max(0, (Number($('#library-list')?.dataset.libraryTotal) || libraryWindowList.length) - libraryWindowList.length));
 }
 function appendLibraryBookmark(bookmark, container, query) {
   const { row, main } = bookmarkRow(bookmark);
@@ -3995,9 +3999,8 @@ function sortLibraryBookmarks(list, mode) {
 const libraryPageSelection = new Set();
 function libraryPageSelectionCopy(listed, hidden) {
   const ids = new Set(libraryWindowList.map(item => item.id));
-  for (const id of [...libraryPageSelection]) if (!ids.has(id)) libraryPageSelection.delete(id);
   const selected = libraryPageSelection.size;
-  const onPage = selected;
+  const onPage = [...libraryPageSelection].filter(id => ids.has(id)).length;
   const zh = language === 'zh';
   const hiddenLine = hidden
     ? (zh ? `还没列出的 ${hidden} 条没算进去` : `${hidden} not listed ${hidden === 1 ? 'is' : 'are'} not included`)
@@ -4113,8 +4116,8 @@ function renderLibrary() {
   if (recentOnly) list = list.filter(bookmark => newBookmarkSet.has(bookmark.id));
   let exactResults = [];
   if (query) {
-    exactResults = searchBookmarks(query, list, metadata, list.length);
-    list = mergeRankedResults(exactResults, fuzzySearchBookmarks(query, list, metadata, list.length));
+    exactResults = searchBookmarks(query, list, metadata, Number.MAX_SAFE_INTEGER);
+    list = mergeRankedResults(exactResults, fuzzySearchBookmarks(query, list, metadata, Number.MAX_SAFE_INTEGER));
   } else {
     list = sortLibraryBookmarks(list, librarySortValue());
   }
@@ -4284,10 +4287,10 @@ function renderLibrary() {
     return node;
   }
   container.replaceChildren();
-  if (!query && list.length) {
+  if (list.length) {
     const tools = el('div', 'button-row');
     const listedIds = () => libraryWindowList.map(item => item.id);
-    const hiddenLeft = () => Math.max(0, list.length - libraryWindowList.length);
+    const hiddenLeft = () => query ? 0 : Math.max(0, list.length - libraryWindowList.length);
     const selectPage = el('button', 'button subtle small-button', t('librarySelectPage'));
     selectPage.type = 'button';
     selectPage.id = 'library-select-page';
@@ -4306,10 +4309,10 @@ function renderLibrary() {
     const chosen = el('span', 'small');
     chosen.id = 'library-selection';
     tools.append(selectPage, clearPage, invertPage, chosen);
+    tools.dataset.libraryTools = 'page';
     container.append(tools);
-    paintLibraryPageSelection(pageRows.length, Math.max(0, list.length - pageRows.length));
   }
-  if (query && list.length) appendSearchResultTools(container, pageRows);
+  if (query && list.length) appendSearchResultTools(container, list, pageRows);
   if (matchedFolders.length) {
     container.append(el('div', 'list-label', t('libraryGroupFolders')));
     for (const folder of matchedFolders.slice(0, folderLimit)) {
@@ -4332,7 +4335,7 @@ function renderLibrary() {
   libraryDuplicateFacts = duplicateInSearch;
   libraryWindowList = pageRows;
   container.dataset.libraryTotal = String(list.length);
-  const stillListed = new Set(pageRows.map(item => item.id));
+  const stillListed = new Set((query ? list : pageRows).map(item => item.id));
   for (const id of [...libraryPageSelection]) if (!stillListed.has(id)) libraryPageSelection.delete(id);
   libraryWindowStart = 0;
   libraryWindowHoldTop = null;
@@ -4343,7 +4346,7 @@ function renderLibrary() {
   if (scroller.scrollTop > 0) scroller.scrollTop = 0;
   if (pageRows.length) container.append(el('div', 'list-label', query ? t('libraryGroupBookmarks') : librarySortLabel()));
   for (const bookmark of pageRows) appendLibraryBookmark(bookmark, container, query);
-  if (!query) paintLibraryPageSelection(pageRows.length, Math.max(0, list.length - pageRows.length));
+  paintLibraryPageSelection(pageRows.length, query ? 0 : Math.max(0, list.length - pageRows.length));
 
   if (list.length > displayLimit) { const remaining = list.length - displayLimit; const button = el('button', 'load-more', `${t('loadMore')} · ${t('libraryRemaining', { remaining })} (${displayLimit} / ${list.length})`); button.addEventListener('click', () => { const listNode = $('#library-list'); if (listNode) listNode.dataset.windowHold = '1'; displayLimit += 50; renderLibrary(); libraryWindowHoldTop = (document.scrollingElement || document.documentElement).scrollTop; }); container.append(button); }
   highlightLibrarySelection();
@@ -4359,12 +4362,19 @@ function renderLibrary() {
   const gone = [...detached, ...drafts.filter(draft => draft.connected !== false)].filter(draft => !poolIds.has(draft.id));
   noteDroppedLibraryDrafts(gone.length ? gone : libraryDraftsHeld.filter(draft => !poolIds.has(draft.id)));
 }
-function appendSearchResultTools(container, pageRows) {
+function librarySelectedRows(allRows, listedRows) {
+  const all = Array.isArray(allRows) ? allRows : [];
+  const listed = Array.isArray(listedRows) ? listedRows : all;
+  if (!libraryPageSelection.size) return listed;
+  return all.filter(bookmark => libraryPageSelection.has(bookmark.id));
+}
+function appendSearchResultTools(container, allRows, listedRows) {
   const tools = el('div', 'list-actions');
+  tools.dataset.searchTools = '1';
   const moveShown = el('button', 'button subtle small-button', t('searchMoveShown'));
   moveShown.type = 'button';
   moveShown.id = 'search-move-listed';
-  moveShown.addEventListener('click', () => moveSearchResults(pageRows, moveShown));
+  moveShown.addEventListener('click', () => moveSearchResults(librarySelectedRows(allRows, listedRows), moveShown));
   const newFolder = el('input');
   newFolder.type = 'text';
   newFolder.id = 'search-new-folder';
@@ -4374,11 +4384,11 @@ function appendSearchResultTools(container, pageRows) {
   const makeFolder = el('button', 'button subtle small-button', t('searchMoveNewFolder'));
   makeFolder.type = 'button';
   makeFolder.id = 'search-make-folder';
-  makeFolder.addEventListener('click', () => moveSearchResults(pageRows, makeFolder, { createName: newFolder.value }));
+  makeFolder.addEventListener('click', () => moveSearchResults(librarySelectedRows(allRows, listedRows), makeFolder, { createName: newFolder.value }));
   const deleteShown = el('button', 'button subtle small-button', t('searchDeleteShown'));
   deleteShown.type = 'button';
   deleteShown.id = 'search-delete-listed';
-  deleteShown.addEventListener('click', () => removeSearchResults(pageRows, deleteShown));
+  deleteShown.addEventListener('click', () => removeSearchResults(librarySelectedRows(allRows, listedRows), deleteShown));
   const tagField = el('input');
   tagField.type = 'text';
   tagField.id = 'search-shared-tag';
@@ -4388,7 +4398,7 @@ function appendSearchResultTools(container, pageRows) {
   const tagShown = el('button', 'button subtle small-button', t('searchTagShown'));
   tagShown.type = 'button';
   tagShown.id = 'search-tag-listed';
-  tagShown.addEventListener('click', () => tagSearchResults(pageRows, tagShown, tagField.value));
+  tagShown.addEventListener('click', () => tagSearchResults(librarySelectedRows(allRows, listedRows), tagShown, tagField.value));
   tools.append(moveShown, newFolder, makeFolder, deleteShown, tagField, tagShown);
   const cap = el('p', 'small search-delete-cap', t('searchDeleteCap', { max: HEALTH_DELETE_LIMIT }));
   tools.append(cap);
