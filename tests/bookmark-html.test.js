@@ -193,6 +193,28 @@ test('csv counts bookmarks and writes one row for each, including a repeated add
     folders,
   });
   assert.equal(quoted.includes('"Say ""hi"", now"'), true);
+  const formula = buildBookmarkCsv({
+    bookmarks: [
+      { id: 'eq', parentId: '10', index: 0, title: '=1+1', url: 'https://plain.example/eq' },
+      { id: 'plus', parentId: '10', index: 1, title: '+SUM(A1)', url: 'https://plain.example/plus' },
+      { id: 'minus', parentId: '10', index: 2, title: '-2+3', url: 'https://plain.example/minus' },
+      { id: 'at', parentId: '10', index: 3, title: '@cmd', url: 'https://plain.example/at' },
+      { id: 'pad', parentId: '10', index: 4, title: ' =cmd', url: 'https://plain.example/pad' },
+      { id: 'tab', parentId: '10', index: 5, title: '\t=cmd', url: 'https://plain.example/tab' },
+      { id: 'plain', parentId: '10', index: 6, title: 'Plain title', url: 'https://plain.example/plain' },
+    ],
+    folders: [{ id: '10', parentId: '1', title: '=Folder', index: 0 }],
+  });
+  const formulaLines = formula.trim().split('\n').slice(1);
+  assert.equal(formulaLines.length, 7);
+  for (const line of formulaLines.slice(0, 6)) {
+    assert.match(line, /^"'[ \t]*[=+\-@]/);
+    assert.equal(/^[=+\-@\t]/.test(line), false);
+  }
+  assert.equal(formulaLines[4].includes("' =cmd"), true);
+  assert.equal(formulaLines[5].includes("'\t=cmd"), true);
+  assert.equal(formulaLines[6], 'Plain title,https://plain.example/plain,"\'=Folder"');
+  assert.equal(formula.includes('https://plain.example/plain'), true);
   assert.deepEqual(bookmarkExportCounts(bookmarks, folders, '2'), { bookmarks: 2, folders: 2 });
   const rooted = [
     { id: '1', parentId: '0', title: 'Bookmarks bar', index: 0 },

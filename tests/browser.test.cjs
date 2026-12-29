@@ -32938,3 +32938,87 @@ test('markup in a fake title, folder, note and tag stays literal text in the lib
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('formula-looking fake titles and folders export as text cells in csv', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const titles = ['=1+1', '+SUM(A1)', '-2+3', '@cmd', ' =cmd', '\t=cmd', 'Plain title'];
+  const folder = '=Shelf';
+  const note = '=note';
+  const tag = '+tag';
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: folder, parentId: '1', children: titles.map((title, index) => ({
+        id: `leaf-${index}`, title, url: `https://formula.example/${index}`, parentId: 'shelf', index, dateAdded: 10 - index,
+      })) },
+    ] }] }];
+    const surface = async (width, lang) => {
+      const context = await browser.newContext({ locale: lang === 'zh' ? 'zh-CN' : 'en-US', viewport: { width, height: 900 }, acceptDownloads: true });
+      await context.addInitScript(() => { window.testGrantDefault = true; });
+      await context.addInitScript(chromeMock, tree);
+      await context.addInitScript(payload => {
+        window.testData = window.testData || {};
+        window.testData.language = payload.lang;
+        window.testData.metadata = { 'leaf-0': { note: payload.note, tags: [payload.tag] } };
+      }, { lang, note, tag });
+      const page = await context.newPage();
+      installPageDialog(page);
+      const errors = [];
+      const requests = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('request', request => requests.push(request.url()));
+      await page.goto(`http://127.0.0.1:${port}/index.html`);
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.locator('[data-view="settings"]').click();
+      const download = page.waitForEvent('download');
+      await page.locator('#export-bookmarks-csv').click();
+      const file = await download;
+      const csv = readFileSync(await file.path(), 'utf8');
+      const lines = csv.trim().split('\n');
+      assert.equal(lines[0], 'title,url,folder');
+      assert.equal(lines.length, 8);
+      assert.equal(csv.includes(note), false);
+      assert.equal(csv.includes(tag), false);
+      for (const line of lines.slice(1, 7)) {
+        assert.match(line, /^"'[\t ]*[=+\-@]/);
+        assert.equal(/^[=+\-@\t ]/.test(line), false);
+        assert.match(line, /,"'=Shelf"$/);
+      }
+      assert.equal(lines.some(line => line.startsWith('Plain title,https://formula.example/')), true);
+      assert.equal(lines.filter(line => line.includes('https://formula.example/')).length, 7);
+      await page.evaluate(filename => {
+        window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }];
+      }, file.suggestedFilename());
+      const toastNeedle = lang === 'zh' ? '这个 CSV 有 7 条' : 'This CSV has 7 bookmarks';
+      await page.waitForFunction(needle => (document.querySelector('#toast')?.textContent || '').includes(needle), toastNeedle);
+      const toast = await page.locator('#toast').innerText();
+      assert.match(toast, lang === 'zh' ? /不能导入 CSV/ : /cannot import a CSV file/);
+      const before = await page.evaluate(() => JSON.stringify(window.testTree));
+      assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1);
+      assert.deepEqual(errors, []);
+      assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+      await context.close();
+    };
+    await surface(1280, 'zh');
+    await surface(390, 'en');
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});

@@ -138,8 +138,13 @@ export function bookmarkExportFilename(date = new Date(), scopeName = '') {
 }
 
 function csvCell(value) {
-  const text = String(value ?? '');
-  if (/[",\n\r]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
+  let text = String(value ?? '');
+  // A cell that starts with = + - or @ (after spaces or tabs) is a formula
+  // in a spreadsheet. Quote it and prefix an apostrophe so the characters
+  // stay text. Quoting matters: a bare leading apostrophe is still a formula.
+  const inert = /^[ \t]*[=+\-@]/.test(text);
+  if (inert) text = `'${text}`;
+  if (inert || /[",\n\r]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
   return text;
 }
 
@@ -176,7 +181,7 @@ export function buildBookmarkCsv({ bookmarks = [], folders = [] } = {}) {
   });
   for (const bookmark of ordered) {
     rows.push([
-      csvCell(String(bookmark.title || '').trim()),
+      csvCell(String(bookmark.title || '')),
       csvCell(bookmark.url),
       csvCell(bookmarkFolderPath(bookmark, folders)),
     ].join(','));

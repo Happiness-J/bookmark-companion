@@ -1,6 +1,6 @@
 # Bookmark Companion 隐私政策
 
-最后更新：2026-12-30。本政策描述 Bookmark Companion 0.2.54 的实际行为。复制和导出的提示在切换语言后仍会在几秒内收起，不改书签，也不发送。扩展没有开发者运营的后台服务器。
+最后更新：2026-12-30。本政策描述 Bookmark Companion 0.2.55 的实际行为。导出的 CSV 里，标题或目录若以 =、+、-、@ 开头（前面可以有空格或制表符），会写成纯文本单元格，表格软件不会把它当公式。复制和导出的提示在切换语言后仍会在几秒内收起，不改书签，也不发送。扩展没有开发者运营的后台服务器。
 
 ## 中文
 
@@ -12,7 +12,7 @@
 
 书签标题、网址、目录和日期来自你授权后的 Chrome 书签。你写的笔记、摘要、标签、检查结果、整理选择、目录保护规则、搜索页开关、清单模板、模型地址与模型名、操作记录和语义向量，都写在这个扩展自己的本地存储里。这些数据目前不加密。卸掉扩展后，Chrome 会删掉扩展存储；你的 Chrome 书签不会因此被删。
 
-导出是你主动点的。「导出插件数据」会下载一份包含上述扩展数据的 JSON，不含 API Key。「导出书签（HTML）」只下载当前范围内的书签标题、网址、目录和日期，不含笔记、摘要或标签。设置里的导入只把这样一份 Netscape 文件追加进 Chrome 书签，不读取或写回笔记。两份文件都在你的电脑上，请自己保管。导出之后，扩展用安装时就有的 `downloads` 权限，只在本机下载列表里查找刚才那个文件名，用来判断文件有没有保存。它不读取别的下载，也不把书签另存到开发者那边。
+导出是你主动点的。「导出插件数据」会下载一份包含上述扩展数据的 JSON，不含 API Key。「导出书签（HTML）」只下载当前范围内的书签标题、网址、目录和日期，不含笔记、摘要或标签。旁边的 CSV 也只有标题、网址和目录；以 =、+、-、@ 开头的标题或目录会写成纯文本，避免表格软件把它当成公式。设置里的导入只把这样一份 Netscape 文件追加进 Chrome 书签，不读取或写回笔记。两份文件都在你的电脑上，请自己保管。导出之后，扩展用安装时就有的 `downloads` 权限，只在本机下载列表里查找刚才那个文件名，用来判断文件有没有保存。它不读取别的下载，也不把书签另存到开发者那边。
 
 ### 书签权限可选
 
@@ -44,13 +44,13 @@
 
 ### Local first
 
-Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. Copying a bookmark link or title writes only to the clipboard on this device. It does not change the bookmark and does not send it. The extension has no account and sends no usage statistics to its author.
+Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. Copying a bookmark link or title writes only to the clipboard on this device. It does not change the bookmark and does not send it. A CSV export writes a title or folder that starts with =, +, - or @, after spaces or tabs, as a text cell so a spreadsheet does not treat it as a formula. The extension has no account and sends no usage statistics to its author.
 
 ### Bookmark data stays on this device
 
 Titles, addresses, folders, and dates come from Chrome bookmarks after you allow access. Summaries, tags, check results, tidy-up choices, folder rules, the search-page switch, list templates, model addresses and model names, activity history, and semantic vectors are stored in this extension’s local storage. That storage is not encrypted. Removing the extension deletes extension storage. It does not delete your Chrome bookmarks.
 
-Export happens only when you click it. “Export extension data” downloads a JSON file of the extension data above and does not include the API key. “Export bookmarks (HTML)” downloads titles, addresses, folders, and dates for the current scope only. It does not include notes, summaries, or tags. Import on this page only appends a Netscape file to Chrome bookmarks. It does not read or write notes. Both files stay on your computer. After that, the extension uses the install-time `downloads` permission only to look up that filename in the download list on this device, so it can say whether the file was saved. It does not read other downloads or send the bookmarks anywhere.
+Export happens only when you click it. “Export extension data” downloads a JSON file of the extension data above and does not include the API key. “Export bookmarks (HTML)” downloads titles, addresses, folders, and dates for the current scope only. It does not include notes, summaries, or tags. The CSV beside it has only titles, addresses, and folders. A title or folder that starts with =, +, - or @ is written as text so a spreadsheet does not treat it as a formula. Import on this page only appends a Netscape file to Chrome bookmarks. It does not read or write notes. Both files stay on your computer. After that, the extension uses the install-time `downloads` permission only to look up that filename in the download list on this device, so it can say whether the file was saved. It does not read other downloads or send the bookmarks anywhere.
 
 ### Bookmark access is optional
 
