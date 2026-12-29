@@ -33056,6 +33056,91 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '' 
 }
 
 
+test('a bad analysis reply names the failure, keeps finished work, and does not move bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://sample.test/kept', parentId: 'shelf', index: 0 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'next', title: 'Next page', url: 'https://other.test/next', parentId: 'drawer', index: 0 },
+    ] },
+  ] }] }];
+  const bad = [
+    { body: '{' },
+    { body: '' },
+    { body: 'x'.repeat(70000) },
+    { json: { choices: [{ message: { content: JSON.stringify([{ id: 'next', summary: 4, tags: 'nope', suggestedFolderId: 9 }]) } }] } },
+  ];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const places = () => page.evaluate(() => window.testTree[0].children[0].children.map(folder => [folder.id, folder.children.map(item => item.id)]));
+    try {
+      await page.evaluate(bad => {
+        window.__bad = bad;
+        const good = id => ({ choices: [{ message: { content: JSON.stringify([{ id, summary: 'kept brief', tags: ['maple'], suggestedFolderId: null }]) } }] });
+        window.fetch = async (url, options) => {
+          window.testRequests.push({ url, body: options?.body });
+          if (!String(url).startsWith('http://127.0.0.1:9/v1/chat/completions')) throw new Error('unexpected request');
+          const asked = JSON.parse(JSON.parse(options.body).messages[1].content).bookmarks[0].id;
+          const reply = asked === 'kept' ? { json: good('kept') } : window.__bad.shift();
+          const body = reply?.json ? JSON.stringify(reply.json) : (reply?.body ?? '');
+          return new Response(body, { status: 200, headers: { 'content-type': reply?.json ? 'application/json' : 'text/plain' } });
+        };
+      }, bad);
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+      await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+      await page.locator('#ai-model').fill('local-fake');
+      await page.locator('#ai-key').fill('local-fake-key');
+      const before = await places();
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('#start-analysis').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.textContent || '').includes('1'));
+      await page.locator('#scope-select').selectOption('drawer');
+      await page.locator('#start-analysis').click();
+      if (await page.locator('#action-confirm').count()) await page.clickConfirm(true);
+      await page.clickConfirm(true);
+      const saw = [];
+      for (const needle of zh ? ['没法用', '没法用', '没法用', '没法用'] : ['not usable', 'not usable', 'not usable', 'not usable']) {
+        await page.waitForFunction(text => (document.querySelector('#analysis-failures')?.textContent || '').includes(text) && (document.querySelector('#analysis-failures')?.textContent || '').includes('Next page'), needle);
+        saw.push(await page.locator('#analysis-failures').innerText());
+        if (saw.length === 4) break;
+        await page.locator('#retry-analysis').click();
+        await page.clickConfirm(true);
+        await page.clickConfirm(true);
+      }
+      const failed = saw.at(-1);
+      assert.match(failed, zh ? /没有移动/ : /no bookmark was moved/);
+      assert.match(failed, zh ? /没有删除/ : /deleted/);
+      assert.match(failed, zh ? /重试失败项/ : /Retry failures/);
+      assert.match(failed, zh ? /已完成/ : /Finished results stay|finished/);
+      const meta = await page.evaluate(() => window.testData.metadata || {});
+      assert.equal(meta.kept.summary, 'kept brief');
+      assert.deepEqual(meta.kept.tags, ['maple']);
+      assert.equal(meta.next?.suggestedFolderId, undefined);
+      assert.equal(JSON.stringify(meta).includes('nope'), false);
+      assert.deepEqual(await places(), before);
+      await page.locator('[data-view="organize"]').click();
+      assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+      assert.equal(await page.locator('#suggestion-count').innerText(), '0');
+      assert.equal(await page.locator('#apply-suggestions').isEnabled(), true);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /2 条书签/ : /2 bookmarks/);
+      const calls = await page.evaluate(() => window.testRequests.map(item => item.url));
+      assert.equal(calls.length, 5);
+      assert.equal(calls.every(url => url === 'http://127.0.0.1:9/v1/chat/completions'), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+
 test('tied titles and dates stay in one order across pages, reload and language, and a page selection names only those rows', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const stamp = 1700000000000;
   const folders = ['north', 'south'].map((id, folderIndex) => ({
