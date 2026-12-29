@@ -1,12 +1,12 @@
 # Bookmark Companion 隐私政策
 
-最后更新：2026-12-29。本政策描述 Bookmark Companion 0.2.44 的实际行为。扩展没有开发者运营的后台服务器。
+最后更新：2026-12-30。本政策描述 Bookmark Companion 0.2.53 的实际行为。扩展没有开发者运营的后台服务器。
 
 ## 中文
 
 ### 本地优先
 
-关键词搜索、同域名整理建议、重复项比对和空文件夹判断都在你的浏览器里完成，不会因此上传书签。扩展不自带账号，也不向扩展作者发送使用统计。
+关键词搜索、同域名整理建议、重复项比对和空文件夹判断都在你的浏览器里完成，不会因此上传书签。复制一条书签的链接或标题只写进这台电脑的剪贴板，不改书签，也不发送。扩展不自带账号，也不向扩展作者发送使用统计。
 
 ### 书签数据留在本机
 
@@ -44,7 +44,7 @@
 
 ### Local first
 
-Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. The extension has no account and sends no usage statistics to its author.
+Keyword search, same-site organization suggestions, duplicate comparison, and empty-folder detection run in your browser. They do not upload bookmarks. Copying a bookmark link or title writes only to the clipboard on this device. It does not change the bookmark and does not send it. The extension has no account and sends no usage statistics to its author.
 
 ### Bookmark data stays on this device
 

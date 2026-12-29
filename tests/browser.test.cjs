@@ -32637,3 +32637,88 @@ test('shortcut controls copy the address, open the shortcuts page, and keep the 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('library rows copy a bookmark link and title, and say so when the clipboard is denied, in both languages and widths', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 3 },
+        { id: 'script', title: 'Script page', url: 'javascript:alert(1)', parentId: 'shelf', index: 1, dateAdded: 2 },
+        { id: 'blank', title: '   ', url: 'https://sample.test/blank', parentId: 'shelf', index: 2, dateAdded: 1 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const overflow = async () => page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth));
+    const row = label => page.locator('#library-list .bookmark-row', { hasText: label });
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await row('Guide page').locator('[data-copy-bookmark="link"]').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Copied'));
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://sample.test/guide');
+    assert.match(await page.locator('#toast').innerText(), /bookmark was not changed/);
+    await row('Guide page').locator('[data-copy-bookmark="title"]').click();
+    await page.waitForFunction(() => navigator.clipboard.readText().then(value => value === 'Guide page'));
+    assert.match(await page.locator('#toast').innerText(), /Copied/);
+    assert.match(await page.locator('#toast').innerText(), /bookmark was not changed/);
+    const scriptRow = row('Script page');
+    assert.equal(await scriptRow.locator('[data-copy-bookmark="link"]').isEnabled(), false);
+    assert.equal(await scriptRow.locator('[data-copy-bookmark="title"]').isEnabled(), true);
+    await scriptRow.locator('[data-copy-bookmark="title"]').click();
+    await page.waitForFunction(() => navigator.clipboard.readText().then(value => value === 'Script page'));
+    const blankRow = row('https://sample.test/blank');
+    assert.equal(await blankRow.locator('[data-copy-bookmark="title"]').isEnabled(), false);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('clipboard denied'); }; });
+    await row('Guide page').locator('[data-copy-bookmark="link"]').click();
+    await page.waitForFunction(() => /Could not copy/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Clipboard access was denied/);
+    assert.match(await page.locator('#toast').innerText(), /bookmark was not changed/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /没能复制/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /剪贴板没有允许/);
+    assert.match(await page.locator('#toast').innerText(), /书签没有改动/);
+    assert.equal(await row('Guide page').locator('[data-copy-bookmark="link"]').innerText(), '复制链接');
+    assert.equal(await row('Guide page').locator('[data-copy-bookmark="title"]').innerText(), '复制标题');
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.ok(await overflow() <= 1);
+    await row('Guide page').locator('[data-copy-bookmark="title"]').click();
+    await page.waitForFunction(() => /没能复制/.test(document.querySelector('#toast')?.textContent || '') && (document.querySelector('#toast')?.dataset.toastArgs || '').includes('title'));
+    assert.match(await page.locator('#toast').innerText(), /书签没有改动/);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    assert.equal(await page.evaluate(() => window.testRequests?.length || 0), 0);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
