@@ -34102,6 +34102,108 @@ test('two pages editing one note and tags name the last save and meet after relo
   await run(390, 'en');
 });
 
+test('external bookmark changes keep the search and drop a deleted selection', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+      { id: 'elm', title: 'Elm page', url: 'https://sample.test/elm', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const removeName = zh ? '删除书签' : 'Remove bookmark';
+    const row = title => page.locator('#library-list .bookmark-row').filter({ hasText: title });
+    const titles = () => page.locator('#library-list .bookmark-row .bookmark-title').allTextContents();
+    const selectedTitle = () => page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText();
+    const count = () => page.locator('#library-count').innerText();
+    const query = () => page.locator('#search-input').inputValue();
+    const places = () => page.evaluate(() => {
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = { parentId: node.parentId, title: node.title };
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found;
+    });
+    const outside = () => page.evaluate(async () => {
+      const bar = window.testTree[0].children[0];
+      const shelf = bar.children.find(item => item.id === 'shelf');
+      const drawer = bar.children.find(item => item.id === 'drawer');
+      await window.chrome.bookmarks.create({ parentId: 'shelf', title: 'Pine page', url: 'https://sample.test/pine' });
+      window.emitBookmark('created');
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const elm = drawer.children.find(item => item.id === 'elm');
+      elm.title = 'Elm renamed';
+      window.emitBookmark('changed');
+      await new Promise(resolve => setTimeout(resolve, 700));
+      drawer.children = drawer.children.filter(item => item.id !== 'elm');
+      elm.parentId = 'shelf';
+      shelf.children.push(elm);
+      shelf.children.forEach((item, index) => { item.index = index; });
+      window.emitBookmark('moved');
+      await new Promise(resolve => setTimeout(resolve, 700));
+      shelf.children = shelf.children.filter(item => item.id !== 'oak');
+      shelf.children.forEach((item, index) => { item.index = index; });
+      window.emitBookmark('removed');
+      await new Promise(resolve => setTimeout(resolve, 700));
+    });
+    try {
+      await page.locator('#scope-select').selectOption('all');
+      await page.locator('#library-select-page').click();
+      await page.waitForFunction(zh => (document.querySelector('#library-selection')?.textContent || '').includes(zh ? '已选 3' : '3 selected'), zh);
+      await page.locator('#library-list input[data-library-pick="oak"]').uncheck();
+      await page.waitForFunction(zh => (document.querySelector('#library-selection')?.textContent || '').includes(zh ? '已选 2' : '2 selected'), zh);
+      assert.equal(await page.locator('#library-list input[data-library-pick="oak"]').isChecked(), false);
+      assert.equal(await page.locator('#library-list input[data-library-pick="reed"]').isChecked(), true);
+      assert.equal(await page.locator('#library-list input[data-library-pick="elm"]').isChecked(), true);
+      await page.locator('#search-input').fill('sample.test');
+      await row('Oak page').waitFor();
+      await page.locator('#search-input').press('ArrowDown');
+      for (let step = 0; step < 4 && (await page.locator('#library-list [aria-selected="true"]').count()) && (await selectedTitle()) !== 'Oak page'; step += 1) {
+        await page.locator('#search-input').press('ArrowDown');
+      }
+      assert.equal(await selectedTitle(), 'Oak page');
+      assert.match(await count(), zh ? /显示 3 \/ 共 3/ : /Showing 3 of 3/);
+      await outside();
+      await page.waitForFunction(() => {
+        const names = [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent);
+        return names.length === 3 && names.includes('Elm renamed') && names.includes('Pine page') && !names.includes('Oak page');
+      });
+      assert.equal(await query(), 'sample.test');
+      assert.deepEqual((await titles()).sort(), ['Elm renamed', 'Pine page', 'Reed page']);
+      assert.match(await count(), zh ? /显示 3 \/ 共 3/ : /Showing 3 of 3/);
+      assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+      assert.match(await row('Elm renamed').locator('.bookmark-path').innerText(), /Shelf/);
+      assert.equal(await page.locator('#library-list [data-bookmark-id="oak"]').count(), 0);
+      assert.equal(await page.locator('#library-list').getByRole('button', { name: removeName }).count(), 3);
+      assert.equal(await page.locator('#library-list input[data-library-pick="oak"]').count(), 0);
+      assert.equal(await page.locator('#library-list input[data-library-pick="reed"]').isChecked(), true);
+      assert.equal(await page.locator('#library-list input[data-library-pick="elm"]').isChecked(), true);
+      const selection = await page.evaluate(() => {
+        const picked = [...document.querySelectorAll('#library-list input[data-library-pick]')].filter(node => node.checked).map(node => node.dataset.libraryPick);
+        return picked.sort();
+      });
+      assert.deepEqual(selection, ['elm', 'reed']);
+      const placed = await places();
+      assert.equal(placed.elm.parentId, 'shelf');
+      assert.equal(placed.elm.title, 'Elm renamed');
+      assert.equal(placed.reed.parentId, 'shelf');
+      assert.equal(placed.oak, undefined);
+      assert.equal(Object.values(placed).some(item => item.title === 'Pine page' && item.parentId === 'shelf'), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 1), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
 test('closing a confirm returns focus to the control that opened it, and keyboard undo lands on the restored row', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', children: [

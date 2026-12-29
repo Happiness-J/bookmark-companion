@@ -4111,11 +4111,14 @@ function renderLibrary() {
   } else {
     list = sortLibraryBookmarks(list, librarySortValue());
   }
+  const keptSelectionId = query && selectionState.index >= 0 ? libraryWindowList[selectionState.index]?.id : '';
   libraryRows = [];
-  const keptSelection = selectionState.index;
   selectionState.reset(query ? list.length : 0);
-  if (query && keptSelection >= 0 && keptSelection < selectionState.count) {
-    for (let step = 0; step <= keptSelection; step += 1) selectionState.move('ArrowDown');
+  if (keptSelectionId) {
+    const nextIndex = list.findIndex(item => item.id === keptSelectionId);
+    if (nextIndex >= 0) {
+      for (let step = 0; step <= nextIndex; step += 1) selectionState.move('ArrowDown');
+    }
   }
   const matchedFolders = query ? searchFolders(query, searchAll ? allFolders : scopedFolders) : [];
   const scopeId = $('#scope-select')?.value || 'all';
