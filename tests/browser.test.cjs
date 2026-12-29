@@ -34862,3 +34862,106 @@ test('a move into the current folder or one of its children changes nothing, the
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+
+test('added-since keeps the cutoff inclusive and leaves future and undated bookmarks out of that count', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const cutoff = 1700000000000;
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+        { id: 'inside', title: 'Inside page', url: 'https://boundary.example/inside', parentId: 'shelf', index: 0, dateAdded: cutoff + 1 },
+        { id: 'edge', title: 'Edge page', url: 'https://boundary.example/edge', parentId: 'shelf', index: 1, dateAdded: cutoff },
+        { id: 'outside', title: 'Outside page', url: 'https://boundary.example/outside', parentId: 'shelf', index: 2, dateAdded: cutoff - 1 },
+        { id: 'future', title: 'Future page', url: 'https://boundary.example/future', parentId: 'shelf', index: 3, dateAdded: cutoff + 86400000 * 400 },
+        { id: 'missing', title: 'Missing page', url: 'https://boundary.example/missing', parentId: 'shelf', index: 4 },
+        { id: 'zero', title: 'Zero page', url: 'https://boundary.example/zero', parentId: 'shelf', index: 5, dateAdded: 0 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+        { id: 'aside', title: 'Aside page', url: 'https://boundary.example/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 1 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(cutoffValue => { window.testGrantDefault = true; window.testData = { newBookmarksSince: cutoffValue, language: 'en' }; }, cutoff);
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    const titles = async () => (await page.locator('#library-list .bookmark-title').allTextContents()).map(item => item.trim());
+    const recentStat = () => page.locator('#summary .stat').filter({ hasText: /Added since access|授权后新添加/ }).locator('.stat-number').textContent();
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 7'));
+    assert.deepEqual(await titles(), ['Future page', 'Aside page', 'Inside page', 'Edge page']);
+    assert.equal(await recentStat(), '4');
+    assert.match(await page.locator('#library-count').textContent(), /Added since access/);
+    assert.match(await page.locator('#library-count').textContent(), /not the same as sorting by recently added/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 7') && (document.querySelector('#library-list')?.innerText || '').includes('Edge page') && !(document.querySelector('#library-list')?.innerText || '').includes('Outside page'));
+    assert.deepEqual(await titles(), ['Future page', 'Inside page', 'Edge page']);
+    assert.equal(await recentStat(), '3');
+    assert.equal((await page.locator('#library-list').innerText()).includes('Aside page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Outside page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Missing page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Zero page'), false);
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 4'));
+    const searched = await page.locator('#library-count').textContent();
+    assert.equal(searched.includes('In “Shelf”'), false);
+    assert.match(await page.locator('#search-scope-hint').textContent(), /added since access/i);
+    assert.deepEqual((await titles()).slice().sort(), ['Aside page', 'Edge page', 'Future page', 'Inside page']);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, true);
+    const again = await context.newPage();
+    again.on('pageerror', error => errors.push(String(error)));
+    again.on('request', request => requests.push(request.url()));
+    await again.goto(`http://127.0.0.1:${port}/index.html`);
+    await again.locator('#workspace').waitFor({ state: 'visible' });
+    await again.waitForFunction(() => document.querySelector('#new-only')?.checked === true && document.querySelector('#scope-select')?.value === 'shelf' && (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 7'));
+    assert.equal(await again.locator('#search-input').inputValue(), '');
+    assert.deepEqual(await again.locator('#library-list .bookmark-title').allTextContents(), ['Future page', 'Inside page', 'Edge page']);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Outside page'), false);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Missing page'), false);
+    assert.equal((await again.locator('#library-list').innerText()).includes('Zero page'), false);
+    assert.equal(await again.locator('#summary .stat').filter({ hasText: 'Added since access' }).locator('.stat-number').textContent(), '3');
+    await page.bringToFront();
+    await page.locator('#search-input').fill('');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 3 / 共 7'));
+    assert.deepEqual(await titles(), ['Future page', 'Inside page', 'Edge page']);
+    assert.equal(await recentStat(), '3');
+    assert.match(await page.locator('#library-count').textContent(), /授权后新添加/);
+    assert.match(await page.locator('#library-count').textContent(), /不是同一件事/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Outside page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Missing page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Zero page'), false);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, true);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    assert.equal(requests.some(url => !url.startsWith(`http://127.0.0.1:${port}/`)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
