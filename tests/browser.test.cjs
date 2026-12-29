@@ -34746,3 +34746,119 @@ test('importing the same netscape file again names only the new copies', { skip:
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('a move into the current folder or one of its children changes nothing, then a normal move still works', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0 },
+      { id: 'inner', title: 'Inner', parentId: 'shelf', index: 1, children: [
+        { id: 'elm', title: 'Elm page', url: 'https://sample.test/elm', parentId: 'inner', index: 0 },
+      ] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'drawer', index: 0 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const shape = () => page.evaluate(() => {
+      const folders = [];
+      const links = [];
+      const walk = node => {
+        for (const child of node.children || []) {
+          if (child.url) links.push({ id: child.id, parentId: child.parentId, index: child.index });
+          else if (child.id !== '0' && child.id !== '1') folders.push({ id: child.id, parentId: child.parentId, index: child.index });
+          walk(child);
+        }
+      };
+      walk(window.testTree[0]);
+      return {
+        folders,
+        links,
+        scope: document.querySelector('#scope-select')?.value || '',
+        history: (window.testData.history || []).length,
+      };
+    });
+    const forceMove = async (bookmarkId, folderId) => {
+      await page.evaluate(({ bookmarkId, folderId }) => {
+        const select = document.querySelector(`#library-list .bookmark-row[data-bookmark-id="${bookmarkId}"] .move-select`);
+        const option = document.createElement('option');
+        option.value = folderId;
+        option.dataset.added = '1';
+        option.textContent = folderId;
+        select.append(option);
+        select.value = folderId;
+        select.dispatchEvent(new Event('change'));
+      }, { bookmarkId, folderId });
+    };
+    try {
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('#search-input').fill('Oak');
+      await page.locator('#library-list .bookmark-row', { hasText: 'Oak page' }).waitFor();
+      const before = await shape();
+      await forceMove('oak', 'shelf');
+      await page.locator('#toast', { hasText: zh ? '已经在这个目录里' : 'already in that folder' }).waitFor();
+      const same = await page.locator('#toast').innerText();
+      assert.match(same, zh ? /没有移动/ : /Nothing was moved/);
+      assert.equal(await page.locator('#action-confirm').count(), 0);
+      assert.deepEqual(await shape(), before);
+      await page.locator('[data-view="activity"]').click();
+      assert.match(await page.locator('#activity-list').innerText(), zh ? /还没有确认过的操作/ : /Nothing confirmed yet/);
+      assert.equal(await page.locator('#activity-list button').count(), 0);
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#search-input').fill('Oak');
+      await page.locator('#library-list .bookmark-row', { hasText: 'Oak page' }).waitFor();
+      await forceMove('oak', 'inner');
+      await page.locator('#action-confirm').waitFor();
+      const ask = await page.locator('#action-confirm').innerText();
+      assert.match(ask, zh ? /子目录/ : /inside the current one/);
+      assert.match(ask, /Bookmarks bar \/ Shelf/);
+      await page.clickConfirm(false);
+      await page.locator('#toast', { hasText: zh ? '没有进行任何修改' : 'Nothing was changed' }).waitFor();
+      assert.deepEqual(await shape(), before);
+      await page.locator('#search-input').fill('Oak');
+      await page.locator('#library-list .bookmark-row', { hasText: 'Oak page' }).waitFor();
+      await forceMove('oak', 'inner');
+      await page.locator('#action-confirm').waitFor();
+      await page.clickConfirm(true);
+      await page.locator('#toast', { hasText: zh ? '书签已移动' : 'Bookmark moved' }).waitFor();
+      const moved = await shape();
+      assert.equal(moved.links.find(item => item.id === 'oak').parentId, 'inner');
+      assert.equal(moved.folders.find(item => item.id === 'inner').parentId, 'shelf');
+      assert.equal(moved.scope, 'shelf');
+      assert.equal(moved.history, before.history + 1);
+      await page.locator('[data-view="activity"]').click();
+      const activity = await page.locator('#activity-list').innerText();
+      assert.match(activity, /Oak page/);
+      assert.match(activity, zh ? /可以撤销/ : /Undo/);
+      assert.equal(await page.locator('#activity-list button').count(), 1);
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#search-input').fill('Elm');
+      await page.locator('#library-list .bookmark-row', { hasText: 'Elm page' }).waitFor();
+      const elmBefore = await shape();
+      await forceMove('elm', 'inner');
+      await page.locator('#toast', { hasText: zh ? '已经在这个目录里' : 'already in that folder' }).waitFor();
+      assert.deepEqual(await shape(), elmBefore);
+      await page.locator('#search-input').fill('Elm');
+      await page.locator('#library-list .bookmark-row', { hasText: 'Elm page' }).waitFor();
+      const row = page.locator('#library-list .bookmark-row', { hasText: 'Elm page' });
+      await row.locator('.move-select').focus();
+      await row.locator('.move-select').selectOption('drawer');
+      await page.locator('#action-confirm').waitFor();
+      assert.doesNotMatch(await page.locator('#action-confirm').innerText(), zh ? /子目录/ : /inside the current one/);
+      await page.clickConfirm(true);
+      await page.locator('#toast', { hasText: zh ? '书签已移动' : 'Bookmark moved' }).waitFor();
+      const after = await shape();
+      assert.equal(after.links.find(item => item.id === 'elm').parentId, 'drawer');
+      assert.equal(after.links.find(item => item.id === 'reed').parentId, 'drawer');
+      assert.equal(after.scope, 'shelf');
+      assert.equal(session.requests.every(url => url.startsWith('http://127.0.0.1')), true);
+      assert.deepEqual(session.errors, []);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2), true);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
