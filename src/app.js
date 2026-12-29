@@ -1606,8 +1606,8 @@ async function updateScope({reset = true} = {}) {
     catch { /* keep the line already shown */ }
   }
   document.querySelectorAll('.confirm-dialog').forEach(rewriteLiveConfirm);
-  if (view === 'organize') {
-    if (suggestionJourney) showBatchResult();
+  if (view === 'organize' || view === 'inbox') {
+    if (view === 'inbox' || suggestionJourney) showBatchResult();
     const journeyToast = $('#toast');
     if (journeyToast && !journeyToast.hidden && ['batchSkipShownDone', 'batchSuggestionTags', 'batchUndoDone'].includes(journeyToast.dataset.toastKey)) {
       const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
@@ -4558,7 +4558,7 @@ function rememberBatchResult(result, moves, leftSelected = 0) {
   };
 }
 function showBatchResult() {
-  const node = $('#organize-result');
+  const node = view === 'inbox' ? $('#inbox-result') : $('#organize-result');
   if (!node || !batchMoveResult) return;
   if (batchMoveResult.placements) batchMoveResult.duplicateFacts = batchDuplicateFacts(batchMoveResult.placements);
   const summary = batchMoveResult.uncertain
@@ -8091,7 +8091,7 @@ async function undoBatchMoves(button) {
     if (done) suggestionJourney = { kind: 'undone', acted: done, scopeId: undoScopeId };
     const undoLine = done ? [suggestionJourneyCopy(), batchTagKeepCopy(suggestionTagFacts(undoKept))].filter(Boolean).join(' ') : t('batchUndoNone');
     toast(undoLine, done ? { key: 'batchUndoDone', args: undoCounts } : undefined);
-    if (view === 'organize') showBatchResult();
+    if (view === 'organize' || view === 'inbox') showBatchResult();
   } finally { operationActive = false; }
 }
 
@@ -8102,9 +8102,14 @@ function selectInboxSuggestions() {
 async function applyInboxSuggestions() {
   if (!inboxSelection.size) return toast(language === 'zh' ? '请选择要移动的建议。' : 'Select suggestions to move.');
   const previous = new Set(batchSelection);
-  batchSelection = new Set(inboxSelection);
+  const chosen = new Set(inboxSelection);
+  batchSelection = chosen;
   try { await applySelectedSuggestions(); }
-  finally { inboxSelection.clear(); batchSelection = previous; }
+  finally {
+    batchSelection = previous;
+    inboxSelection = chosen;
+    if (view === 'inbox') renderInbox();
+  }
 }
 async function applySelectedSuggestions() {
   if (operationActive) return;
@@ -11153,7 +11158,9 @@ $('#restore-defaults').addEventListener('click', async () => {
 });
 $('#inbox-template-select').addEventListener('change',()=>{
   const drafts = editorDrafts().filter(draft => (draft.value || '').trim());
-  activeReviewTemplateId = $('#inbox-template-select').value;
+  const select = $('#inbox-template-select');
+  if (select) delete select.dataset.keepFilters;
+  activeReviewTemplateId = select.value;
   inboxLimit = 100;
   renderInbox();
   const still = new Set([...document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]')].map(editor => editor.dataset.noteEditor || editor.dataset.tagEditor || editor.dataset.summaryEditor));
@@ -11325,7 +11332,7 @@ function switchLanguage() {
       summaryFailure.textContent = summarySavedCopy({ ...saved, scopeId: current.scopeId, scope: current.scope });
     }
   }
-  if (view === 'organize') showBatchResult();
+  if (view === 'organize' || view === 'inbox') showBatchResult();
   if (view === 'inbox') {
     const inboxSelect = $('#inbox-template-select');
     if (inboxSelect) inboxSelect.dataset.keepFilters = '1';
@@ -11393,7 +11400,7 @@ function switchLanguage() {
     else if (statusNode?.dataset.state === 'saved' || statusNode?.dataset.state === 'cleared' || statusNode?.dataset.state === 'all') showProtectionStatus(statusNode.dataset.state === 'all' ? 'all' : statusNode.dataset.state === 'saved', { folderId: statusNode.dataset.folderId || '' });
     else restoreProtectionStatus();
     if (languageChoice === next) noteLanguageChoice('');
-    if (view === 'organize') showBatchResult();
+    if (view === 'organize' || view === 'inbox') showBatchResult();
   }).catch(error => {
     if (languageChoice !== next) return;
     noteLanguageChoice('');

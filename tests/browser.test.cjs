@@ -32180,6 +32180,167 @@ test('folder and added-since filters together name the library total, not the fo
   }
 });
 
+test('review inbox select and move stay with the folder and show undo', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'loose', title: 'Loose page', url: 'https://example.com/loose', parentId: 'shelf', index: 0 },
+      ] },
+      { id: 'bin', title: 'Bin', parentId: '1', children: [
+        { id: 'parked', title: 'Parked page', url: 'https://example.com/parked', parentId: 'bin', index: 0 },
+        { id: 'twin', title: 'Twin page', url: 'https://example.com/twin', parentId: 'bin', index: 1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const checkedIds = () => page.evaluate(() => [...document.querySelectorAll('#inbox-list input[type="checkbox"]:checked')].map(box => box.dataset.bookmarkId));
+    const parents = () => page.evaluate(() => {
+      const found = {};
+      const walk = node => {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      };
+      walk(window.testTree[0]);
+      return found;
+    });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('Loose page', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list input[type="checkbox"]').count(), 1);
+    assert.equal(await page.locator('#select-inbox').isDisabled(), false);
+    assert.equal(await page.locator('#apply-inbox').isDisabled(), false);
+    const beforeMove = await parents();
+    await page.locator('#apply-inbox').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Select suggestions to move.'));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(await parents(), beforeMove);
+    await page.locator('#select-inbox').click();
+    assert.deepEqual(await checkedIds(), ['loose']);
+    await page.locator('#inbox-list input[type="checkbox"]').uncheck();
+    assert.deepEqual(await checkedIds(), []);
+    await page.locator('#select-inbox').click();
+    assert.deepEqual(await checkedIds(), ['loose']);
+    await page.locator('#scope-select').selectOption('bin');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0 to review'));
+    assert.equal(await page.locator('#inbox-list input[type="checkbox"]').count(), 0);
+    assert.equal(await page.locator('#select-inbox').isEnabled(), true);
+    assert.equal(await page.locator('#apply-inbox').isEnabled(), true);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#inbox-list').getByText('Loose page', { exact: true }).waitFor();
+    assert.deepEqual(await checkedIds(), []);
+    await page.locator('#select-inbox').click();
+    await page.locator('#apply-inbox').click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /Loose page/);
+    assert.match(confirmText, /Shelf/);
+    assert.match(confirmText, /Bin/);
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('Loose page') && (document.querySelector('#action-confirm')?.textContent || '').includes('继续'));
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有移动'));
+    assert.deepEqual(await parents(), beforeMove);
+    assert.deepEqual(await checkedIds(), ['loose']);
+    await page.locator('#apply-inbox').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const walk = node => {
+        if (node.id === 'loose') return node;
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(window.testTree[0])?.parentId === 'bin';
+    });
+    assert.equal((await parents()).loose, 'bin');
+    assert.equal((await parents()).parked, 'bin');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0 条待处理'));
+    assert.equal(await page.locator('#inbox-list').getByText('Loose page', { exact: true }).count(), 0);
+    const undo = page.locator('#inbox-result button');
+    await undo.waitFor();
+    assert.match(await undo.innerText(), /撤销这一批/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0 条待处理'));
+    assert.equal(await page.locator('#inbox-result button').count(), 1);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#inbox-result button').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#action-confirm').getByRole('button', { name: 'EN' }).click();
+    await page.waitForFunction(() => (document.querySelector('#action-confirm')?.textContent || '').includes('Undo this batch'));
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const walk = node => {
+        if (node.id === 'loose') return node;
+        for (const child of node.children || []) {
+          const found = walk(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(window.testTree[0])?.parentId === 'shelf';
+    });
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Put 1 bookmark back'));
+    await page.waitForFunction(() => [...document.querySelectorAll('#inbox-list .bookmark-title')].some(node => node.textContent === 'Loose page'));
+    assert.match(await page.locator('#inbox-count').innerText(), /1 item to review/);
+    assert.deepEqual(await checkedIds(), []);
+    assert.match(await page.locator('#inbox-result').innerText(), /Put 1 bookmark back/);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => (document.querySelector('#select-inbox')?.textContent || '').includes('选择显示中的建议'));
+    assert.ok(await overflow() <= 1);
+    await page.locator('#inbox-template-select').selectOption('builtin-dead-links');
+    await page.waitForFunction(() => (document.querySelector('#inbox-count')?.textContent || '').includes('0 条待处理'));
+    assert.equal(await page.locator('#inbox-list input[type="checkbox"]').count(), 0);
+    assert.equal(await page.locator('#select-inbox').isEnabled(), true);
+    assert.equal(await page.locator('#apply-inbox').isEnabled(), true);
+    assert.ok(await overflow() <= 1);
+    const hosts = await page.evaluate(() => {
+      const found = [];
+      const walk = node => {
+        if (node.url) found.push(new URL(node.url).hostname);
+        for (const child of node.children || []) walk(child);
+      };
+      walk(window.testTree[0]);
+      return found;
+    });
+    assert.deepEqual([...new Set(hosts)], ['example.com']);
+    assert.equal(requests.some(url => !url.startsWith(`http://127.0.0.1:${port}/`)), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('shortcut controls copy the address, open the shortcuts page, and keep the assigned key across languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
