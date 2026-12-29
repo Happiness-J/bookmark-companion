@@ -11437,6 +11437,11 @@ function switchLanguage() {
         : [];
     journeyToast.textContent = [suggestionJourneyCopy(), tags, ...decision].filter(Boolean).join(' ');
   }
+  if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'exportSaved' || journeyToast.dataset.toastKey === 'exportUnconfirmed')) {
+    const stamp = journeyToast.dataset.toastStamp;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { if (journeyToast.dataset.toastStamp === stamp) { journeyToast.hidden = true; toastAction = null; } }, 4000);
+  }
   document.documentElement.dataset.languageSave = '1';
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
     if (heldSettingsLine) {

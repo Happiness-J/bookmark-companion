@@ -30593,7 +30593,7 @@ test('search then Enter opens the selected fake bookmark on desktop and a phone 
     assert.equal(await zhLink.getAttribute('target'), '_blank');
     assert.equal(await page.locator('#library-list .bookmark-row', { hasText: 'Script page' }).locator('.bookmark-title').evaluate(node => node.tagName), 'SPAN');
     assert.match(await page.locator('#search-scope-hint').innerText(), /书签搜索/);
-    assert.equal(await page.evaluate(() => window.testRequests?.length || 0), 0);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
     assert.deepEqual(errors, []);
     await context.close();
@@ -30602,7 +30602,6 @@ test('search then Enter opens the selected fake bookmark on desktop and a phone 
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
-
 
 test('link check cancel then rerun keeps the stopped scope in both languages and widths', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
@@ -32707,11 +32706,107 @@ test('library rows copy a bookmark link and title, and say so when the clipboard
     assert.match(await page.locator('#toast').innerText(), /书签没有改动/);
     assert.equal(await row('Guide page').locator('[data-copy-bookmark="link"]').innerText(), '复制链接');
     assert.equal(await row('Guide page').locator('[data-copy-bookmark="title"]').innerText(), '复制标题');
+        const covers = async selector => page.evaluate(target => {
+      const toastNode = document.querySelector('#toast');
+      const control = document.querySelector(target);
+      if (!toastNode || toastNode.hidden || !control) return false;
+      const toastBox = toastNode.getBoundingClientRect();
+      const controlBox = control.getBoundingClientRect();
+      return toastBox.left < controlBox.right && toastBox.right > controlBox.left && toastBox.top < controlBox.bottom && toastBox.bottom > controlBox.top + 8;
+    }, selector);
+    const armFastClipboard = () => page.evaluate(() => {
+      navigator.clipboard.writeText = async value => { window.__copied = value; };
+    });
+    await armFastClipboard();
+    const replacedStamp = await page.evaluate(() => document.querySelector('#toast')?.dataset.toastStamp || '');
+    await row('Guide page').locator('[data-copy-bookmark="link"]').click();
+    await page.waitForFunction(previous => {
+      const node = document.querySelector('#toast');
+      return node && !node.hidden && node.dataset.toastKey === 'bookmarkCopied' && node.dataset.toastStamp !== previous;
+    }, replacedStamp);
+    assert.match(await page.locator('#toast').innerText(), /已复制/);
+    assert.equal(await page.locator('#toast .toast-action').count(), 0);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      document.documentElement.dataset.languageSave = '1';
+      window.testDownloads = [];
+    });
+    await page.locator('#export-bookmarks').click();
+    await page.waitForFunction(() => /如果下载列表里没有这个名字/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => { delete document.documentElement.dataset.languageSave; });
+    const exportStamp = await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp);
+    assert.notEqual(exportStamp, replacedStamp);
+    assert.equal(await page.locator('#toast').count(), 1);
+    assert.doesNotMatch(await page.locator('#toast').innerText(), /已复制/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.waitForFunction(() => /download list does not show/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp), exportStamp);
+    assert.equal(await page.evaluate(() => document.querySelector('#toast').hidden), false);
+    await page.waitForFunction(stamp => {
+      const node = document.querySelector('#toast');
+      return node?.dataset.toastStamp === stamp && node.hidden === true;
+    }, exportStamp, { timeout: 6000 });
+    await page.locator('[data-view="library"]').click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(() => { document.documentElement.dataset.languageSave = '1'; });
+    await row('Guide page').locator('[data-copy-bookmark="title"]').click();
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'bookmarkCopied' && /Copied/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => { delete document.documentElement.dataset.languageSave; });
+    const desktopStamp = await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /已复制/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp), desktopStamp);
+    await page.waitForFunction(stamp => {
+      const node = document.querySelector('#toast');
+      return node?.dataset.toastStamp === stamp && node.hidden === true;
+    }, desktopStamp, { timeout: 6000 });
     await page.setViewportSize({ width: 390, height: 800 });
     assert.ok(await overflow() <= 1);
-    await row('Guide page').locator('[data-copy-bookmark="title"]').click();
-    await page.waitForFunction(() => /没能复制/.test(document.querySelector('#toast')?.textContent || '') && (document.querySelector('#toast')?.dataset.toastArgs || '').includes('title'));
-    assert.match(await page.locator('#toast').innerText(), /书签没有改动/);
+    await row('Guide page').locator('[data-copy-bookmark="link"]').click();
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'bookmarkCopied' && !document.querySelector('#toast').hidden);
+    const narrowBox = await page.evaluate(() => {
+      const box = document.querySelector('#toast').getBoundingClientRect();
+      return { left: box.left, right: box.right, width: document.documentElement.clientWidth };
+    });
+    assert.ok(narrowBox.left >= 8 && narrowBox.right <= narrowBox.width - 8);
+    const narrowStamp = await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.waitForFunction(() => /Copied/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp), narrowStamp);
+    await page.waitForFunction(stamp => {
+      const node = document.querySelector('#toast');
+      return node?.dataset.toastStamp === stamp && node.hidden === true;
+    }, narrowStamp, { timeout: 6000 });
+    assert.equal(await covers('[data-view="library"]'), false);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    await page.evaluate(() => { document.documentElement.dataset.languageSave = '1'; });
+    await page.locator('#export-data').click();
+    await page.waitForFunction(() => /cannot read that file back in/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => { delete document.documentElement.dataset.languageSave; });
+    const savedStamp = await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /不能把该文件再读回来/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => document.querySelector('#toast').dataset.toastStamp), savedStamp);
+    await page.waitForFunction(stamp => {
+      const node = document.querySelector('#toast');
+      return node?.dataset.toastStamp === stamp && node.hidden === true;
+    }, savedStamp, { timeout: 6000 });
+    assert.equal(await covers('#export-bookmarks'), false);
     assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
     assert.equal(await page.evaluate(() => window.testRequests?.length || 0), 0);
     assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
