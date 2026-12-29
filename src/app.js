@@ -11135,7 +11135,7 @@ for (const id of ['google','bing','ddg','baidu']) {
     }
   });
 }
-const DEFAULT_VIEW = { language: 'zh', librarySort: 'recent', newOnly: false, libraryScope: 'all', searchEngines: ['google', 'bing'], analysisPageContent: false, theme: 'system' };
+const DEFAULT_VIEW = { language: 'zh', librarySort: 'recent', newOnly: false, searchEngines: ['google', 'bing'], analysisPageContent: false, theme: 'system' };
 function applyViewDefaults() {
   language = DEFAULT_VIEW.language;
   applyTheme(DEFAULT_VIEW.theme);
