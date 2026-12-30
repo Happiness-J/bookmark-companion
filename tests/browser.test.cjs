@@ -34265,9 +34265,9 @@ test('semantic index staleness drops a renamed title, a changed address and a de
       await page.locator('#semantic-query').fill('saved page');
       await page.locator('#build-index').click();
       await page.clickConfirm(true);
-      await page.waitForFunction(text => (document.querySelector('#semantic-status')?.textContent || '').includes(text), zh ? '索引建完' : 'Index finished');
+      await page.waitForFunction(text => (document.querySelector('#semantic-status')?.textContent || '').includes(text), zh ? '实际保存 4 条' : '4 saved rows');
       const built = await page.locator('#semantic-status').innerText();
-      assert.match(built, zh ? /新写入 4/ : /Newly saved 4/);
+      assert.match(built, zh ? /索引建完[\s\S]*累计新写入 4 条/ : /Index finished[\s\S]*Newly saved 4 in total/);
       assert.match(built, zh ? /实际保存 4 条/ : /4 saved rows/);
       await page.locator('#semantic-query').fill('saved page');
       await page.locator('#semantic-search').click();
