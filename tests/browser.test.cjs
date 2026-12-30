@@ -987,7 +987,7 @@ function chromeMock(tree) {
   const bookmarkListeners = new Map();
   let keptTree = null;
   try { keptTree = JSON.parse(localStorage.getItem('bookmark-companion-test-tree') || 'null'); } catch { keptTree = null; }
-  window.testTree = Array.isArray(keptTree) ? keptTree : tree; window.testData = Object.assign(data, window.testData || {}); window.testRequests = [];
+  window.testTree = Array.isArray(keptTree) ? keptTree : tree; const seeded = { ...(window.testData || {}) }; const savedLanguage = data.language; window.testData = Object.assign(data, seeded); if (typeof savedLanguage === 'string' && savedLanguage) data.language = savedLanguage; window.testRequests = [];
   try { window.testActiveTab = JSON.parse(sessionStorage.getItem('bookmark-companion-test-tab') || 'null'); } catch { window.testActiveTab = null; }
   window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
   const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
@@ -38533,4 +38533,167 @@ test('folder boundaries refuse a blank or duplicate name, follow a rename, and r
   };
   await run(1280, 'zh');
   await run(390, 'en');
+});
+
+test('language switch journey rewrites the library, search, filters, settings and confirms, then keeps the choice', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Maple shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://pond.example/oak', parentId: 'shelf', index: 0, dateAdded: Date.parse('2024-03-02T08:00:00Z') },
+      { id: 'reed', title: 'Reed page', url: 'https://pond.example/reed', parentId: 'shelf', index: 1, dateAdded: Date.parse('2024-06-11T08:00:00Z') },
+    ] },
+    { id: 'drawer', title: 'Cedar drawer', parentId: '1', index: 1, children: [
+      { id: 'birch', title: 'Birch page', url: 'https://pond.example/birch', parentId: 'drawer', index: 0, dateAdded: Date.parse('2024-01-09T08:00:00Z') },
+    ] },
+    { id: 'empty', title: 'Empty bin', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const han = /[\u4e00-\u9fff]/;
+  const userBits = ['Oak page', 'Reed page', 'Birch page', 'Maple shelf', 'Cedar drawer', 'Empty bin', 'Bookmarks bar', '松针笔记', '松针', '芦苇笔记', '芦苇', 'oak-note-kept', 'https://pond.example/oak', 'https://pond.example/reed', 'https://pond.example/birch'];
+  const places = () => page.evaluate(() => {
+    const found = [];
+    (function walk(node) {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const countPair = () => page.locator('#library-count').innerText().then(text => {
+    const shown = text.match(/Showing\s+(\d+)\s+of\s+(\d+)/) || text.match(/(\d+)\s*\/\s*(\d+)/) || text.match(/(\d+)\s*条/);
+    return { text, shown: shown ? Number(shown[1]) : null, total: shown && shown[2] ? Number(shown[2]) : null };
+  });
+  const chromeCopy = () => page.evaluate(() => {
+    const skip = node => node.closest('#language-toggle, #library-list .bookmark-title, #library-list .bookmark-url, #library-list .bookmark-path, #library-list .tag, #library-list .bookmark-description, #scope-select option, #activity-list .bookmark-title, #action-confirm .confirm-row');
+    const bits = [];
+    const walk = node => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const value = node.textContent || '';
+        if (value.trim() && !skip(node.parentElement)) bits.push(value);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || node.hidden) return;
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(document.body);
+    return bits.join('\n');
+  });
+  try {
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /条/.test(document.querySelector('#library-count')?.textContent || ''));
+    const before = await places();
+    assert.deepEqual(before.map(item => item.id), ['oak', 'reed', 'birch']);
+    const saveNote = async (title, note) => {
+      const card = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+      await card.getByRole('button', { name: '加笔记' }).click();
+      await card.locator('[data-note-editor] textarea').fill(note);
+      await card.locator('[data-note-editor]').getByRole('button', { name: '保存笔记' }).click();
+      await page.waitForFunction(expected => (document.querySelector('#toast')?.textContent || '').includes(expected), '笔记已保存');
+    };
+    const saveTag = async (title, tag) => {
+      const card = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+      await card.getByRole('button', { name: '加标签' }).click();
+      await card.locator('[data-tag-editor] input').fill(tag);
+      await card.locator('[data-tag-editor]').getByRole('button', { name: '保存标签' }).click();
+      await page.waitForFunction(expected => (document.querySelector('#toast')?.textContent || '').includes(expected), '标签已保存');
+    };
+    await saveNote('Oak page', '松针笔记');
+    await saveTag('Oak page', '松针');
+    await saveNote('Reed page', '芦苇笔记');
+    await saveTag('Reed page', '芦苇');
+    await page.evaluate(() => chrome.storage.local.set({ newBookmarksSince: Date.parse('2024-02-01T00:00:00Z') }));
+    const chineseCount = await page.locator('#library-count').innerText();
+    assert.match(chineseCount, /3/);
+    assert.match(await page.locator('h1').innerText(), /书签/);
+    assert.match(await page.locator('#library-list').innerText(), /松针笔记/);
+    assert.match(await page.locator('#library-list').innerText(), /松针/);
+    const narrow = session.page;
+    await page.setViewportSize({ width: 390, height: 800 });
+    const toggle = page.locator('#language-toggle');
+    await toggle.scrollIntoViewIfNeeded();
+    const box = await toggle.boundingBox();
+    assert.ok(box && box.width > 0 && box.y >= 0 && box.y < 800);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await toggle.click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && window.testData.language === 'en');
+    const englishUi = await chromeCopy();
+    const englishChrome = userBits.reduce((copy, bit) => copy.split(bit).join(''), englishUi);
+    assert.equal(han.test(englishChrome), false, englishChrome.slice(0, 500));
+    assert.match(await page.locator('h1').innerText(), /bookmarks/i);
+    const allCount = await countPair();
+    assert.match(allCount.text, /3 bookmarks/);
+    assert.doesNotMatch(allCount.text, /条|共|已列出/);
+    await page.locator('#search-input').fill('pond.example/oak');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    const searchCount = await countPair();
+    assert.equal(searchCount.shown, 1);
+    assert.match(searchCount.text, /Showing 1 of 1/);
+    const searchCopy = await chromeCopy();
+    assert.equal(han.test(userBits.reduce((copy, bit) => copy.split(bit).join(''), searchCopy)), false, searchCopy.slice(0, 500));
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => {
+      const rows = document.querySelectorAll('#library-list .bookmark-row').length;
+      const count = document.querySelector('#library-count')?.textContent || '';
+      return rows === 1 && /Showing 1 of 1/.test(count) && !/条|共|已列出/.test(count);
+    });
+    const filtered = await page.locator('#library-count').innerText();
+    assert.match(filtered, /Showing 1 of 1/);
+    assert.doesNotMatch(filtered, /条|共|已列出/);
+    assert.match(await page.locator('#library-list').innerText(), /Oak page/);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Reed page|Birch page/);
+    assert.match(await page.locator('label[for="library-sort"], .library-sort').innerText(), /Sort/);
+    await page.locator('[data-view="settings"]').click();
+    const settings = await page.locator('[data-panel="settings"]').innerText();
+    assert.equal(han.test(settings), false, settings.slice(0, 400));
+    assert.match(settings, /Settings/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#new-only').uncheck();
+    await page.locator('#search-input').fill('pond.example/oak');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    const row = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Oak page' }) });
+    await row.getByRole('button', { name: 'Edit note' }).click();
+    await row.locator('[data-note-editor] textarea').fill('oak-note-kept');
+    await row.locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.oak?.note === 'oak-note-kept');
+    assert.match(await page.locator('#toast').innerText(), /Note saved/);
+    assert.equal(han.test(await page.locator('#toast').innerText()), false);
+    await page.locator('#search-delete-listed').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const dialogText = await dialog.innerText();
+    assert.match(dialogText, /Delete the listed results/);
+    assert.match(dialogText, /1/);
+    assert.doesNotMatch(dialogText, /3 bookmarks can|3 条/);
+    assert.equal(han.test(dialogText.replace('中文 / EN', '').replace('中文', '')), false, dialogText.slice(0, 400));
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const afterCancel = await places();
+    assert.deepEqual(afterCancel.map(item => item.id), ['oak', 'reed', 'birch']);
+    await page.locator('#search-input').fill('');
+    await page.locator('[data-view="organize"]').click();
+    const organize = await page.locator('[data-panel="organize"]').innerText();
+    assert.equal(han.test(organize), false, organize.slice(0, 300));
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('[data-panel="activity"]').innerText();
+    assert.match(activity, /Activity|No activity|nothing/);
+    assert.equal(han.test(activity), false, activity.slice(0, 300));
+    await toggle.click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && window.testData.language === 'zh');
+    await page.locator('[data-view="library"]').click();
+    assert.match(await page.locator('h1').innerText(), /书签/);
+    assert.match(await page.locator('#library-count').innerText(), /3/);
+    assert.match(await page.locator('#library-list').innerText(), /oak-note-kept/);
+    assert.match(await page.locator('#library-list').innerText(), /松针/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && window.testData.language === 'zh');
+    assert.match(await page.locator('h1').innerText(), /书签/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && window.testData.language === 'en');
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && window.testData.language === 'en');
+    assert.match(await page.locator('h1').innerText(), /bookmarks/i);
+    assert.equal(han.test(await page.locator('h1').innerText()), false);
+    assert.deepEqual((await places()).map(item => [item.id, item.title]), before.map(item => [item.id, item.title]));
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+    void narrow;
+  } finally { await session.close(); }
 });
