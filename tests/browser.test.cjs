@@ -38230,3 +38230,175 @@ test('search marks stay literal, an empty search clears back to the full count, 
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('folder boundaries refuse a blank or duplicate name, follow a rename, and restore a counted delete', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0 },
+      { id: 'inner', title: 'Inner', parentId: 'shelf', index: 1, children: [
+        { id: 'deep', title: 'Deep', parentId: 'inner', index: 0, children: [
+          { id: 'elm', title: 'Elm page', url: 'https://sample.test/elm', parentId: 'deep', index: 0 },
+        ] },
+      ] },
+      { id: 'blank', title: 'Blank', parentId: 'shelf', index: 2, children: [
+        { id: 'void', title: 'Void', parentId: 'blank', index: 0, children: [] },
+      ] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'drawer', index: 0 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const shape = () => page.evaluate(() => {
+      const folders = [];
+      const links = [];
+      const walk = node => {
+        for (const child of node.children || []) {
+          if (child.url) links.push({ id: child.id, parentId: child.parentId });
+          else if (child.id !== '0' && child.id !== '1') folders.push({ id: child.id, parentId: child.parentId, title: child.title || '' });
+          walk(child);
+        }
+      };
+      walk(window.testTree[0]);
+      return { folders, links, history: (window.testData.history || []).map(entry => entry.action) };
+    });
+    const scopeLabels = () => page.locator('#scope-select option').allInnerTexts();
+    try {
+      const before = await shape();
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('#search-input').fill('page');
+      const field = page.locator('#search-new-folder');
+      await field.waitFor();
+      await field.fill('   ');
+      await page.locator('#search-make-folder').click();
+      await page.locator('#toast', { hasText: zh ? '先写下目录名' : 'Type a folder name first' }).waitFor();
+      assert.equal(await page.locator('#action-confirm').count(), 0);
+      assert.deepEqual(await shape(), before);
+      await field.fill('  Drawer  ');
+      await page.locator('#search-make-folder').click();
+      await page.locator('#action-confirm').waitFor();
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => {
+        let count = 0;
+        const walk = node => {
+          if (!node.url && node.parentId === 'shelf' && node.title === 'Drawer') count += 1;
+          for (const child of node.children || []) walk(child);
+        };
+        walk(window.testTree[0]);
+        return count === 1;
+      });
+      await page.locator('#toast', { hasText: zh ? '已移动' : 'Moved' }).waitFor();
+      assert.equal((await shape()).folders.filter(item => item.parentId === 'shelf' && item.title === 'Drawer').length, 1);
+      await field.fill('Drawer');
+      await page.locator('#search-make-folder').click();
+      await page.locator('#toast', { hasText: zh ? '已经有这个名字' : 'already here' }).waitFor();
+      assert.equal((await shape()).folders.filter(item => item.parentId === 'shelf' && item.title === 'Drawer').length, 1);
+      const longName = zh ? '长'.repeat(90) : 'L'.repeat(90);
+      const keptName = longName.slice(0, 80);
+      await field.fill(longName);
+      await page.locator('#search-make-folder').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(title => {
+        let found = false;
+        const walk = node => {
+          if (!node.url && node.parentId === 'shelf' && node.title === title) found = true;
+          for (const child of node.children || []) walk(child);
+        };
+        walk(window.testTree[0]);
+        return found;
+      }, keptName);
+      await page.locator('#toast', { hasText: zh ? '已移动' : 'Moved' }).waitFor();
+      const made = await shape();
+      const created = made.folders.find(item => item.parentId === 'shelf' && item.title === keptName);
+      assert.ok(created);
+      assert.equal(made.folders.some(item => item.title === longName), false);
+      await page.locator('#search-input').fill('');
+      await page.locator('#scope-select').selectOption(created.id);
+      await page.evaluate(id => {
+        const walk = node => {
+          if (node.id === id) node.title = 'Renamed shelf';
+          for (const child of node.children || []) walk(child);
+        };
+        walk(window.testTree[0]);
+        window.emitBookmark('changed');
+      }, created.id);
+      await page.waitForFunction(id => [...document.querySelectorAll('#scope-select option')].some(option => option.value === id && option.textContent.includes('Renamed shelf')), created.id, { timeout: 3000 });
+      const renamedOptions = await scopeLabels();
+      assert.equal(renamedOptions.some(label => label.includes('Renamed shelf')), true);
+      assert.equal(renamedOptions.some(label => label.includes(keptName)), false);
+      await page.locator('#search-input').fill('Renamed');
+      await page.locator('#library-list .bookmark-row .bookmark-title', { hasText: 'Renamed shelf' }).waitFor();
+      const row = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Renamed shelf' }) });
+      assert.match(await row.innerText(), /Bookmarks bar \/ Shelf \/ Renamed shelf/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /1 目录/ : /1 folder/);
+      const settled = await shape();
+      assert.equal(settled.folders.filter(item => item.parentId === 'shelf' && item.title === 'Renamed shelf').length, 1);
+      assert.equal(settled.links.length, before.links.length);
+      await page.locator('#search-input').evaluate(node => { node.value = ''; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      const renamedId = (await shape()).folders.find(item => item.parentId === 'shelf' && item.title === 'Renamed shelf').id;
+      await page.locator('#scope-select').selectOption(renamedId);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-title').length === 3);
+      const shelfCount = await page.locator('#library-count').innerText();
+      assert.match(shelfCount, zh ? /3 条书签/ : /3 bookmarks/);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Reed page'), true);
+      const shelfHint = await page.locator('#search-scope-hint').innerText();
+      assert.match(shelfHint, /Renamed shelf/);
+      await page.locator('#search-input').evaluate(node => { node.value = 'Deep'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      const foundDeep = await page.evaluate(() => document.querySelector('#library-list')?.innerText?.slice(0, 400) || '');
+      if (!foundDeep.includes('Deep')) throw new Error(foundDeep);
+      await page.locator('#library-list .bookmark-title', { hasText: 'Deep' }).waitFor();
+      if (await page.locator('#action-confirm').count()) await page.clickConfirm(false);
+      await page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Deep' }) }).getByRole('button', { name: zh ? '打开目录' : 'Open folder' }).click();
+      await page.waitForFunction(() => document.querySelector('#scope-select')?.value === 'deep');
+      await page.locator('#search-input').evaluate(node => { node.value = ''; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.locator('#scope-select').selectOption('deep');
+      const deepNow = await page.evaluate(() => ({
+        scope: document.querySelector('#scope-select')?.value || '',
+        count: document.querySelector('#library-count')?.textContent || '',
+        titles: [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent),
+      }));
+      if (deepNow.titles.length) throw new Error(JSON.stringify(deepNow));
+      const deepCount = await page.locator('#library-count').innerText();
+      assert.match(deepCount, zh ? /显示 0 \/ 共 3/ : /Showing 0 of 3/);
+      assert.match(await page.locator('#search-scope-hint').innerText(), /Deep/);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Elm page'), false);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Oak page'), false);
+      await page.locator('[data-view="organize"]').click();
+      await page.locator('#scope-select').selectOption('shelf');
+      const emptyList = page.locator('#empty-folder-list');
+      const blankRow = emptyList.locator('.bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: /^Blank$/ }) });
+      await blankRow.waitFor();
+      await blankRow.getByRole('button', { name: zh ? '删除空目录' : 'Delete empty folder' }).click();
+      await page.locator('#action-confirm').waitFor();
+      const ask = await page.locator('#action-confirm').innerText();
+      assert.match(ask, /Blank/);
+      assert.match(ask, zh ? /里面没有书签/ : /no bookmark to delete/);
+      assert.doesNotMatch(ask, /Oak page|Elm page|Reed page/);
+      await page.clickConfirm(true);
+      await page.locator('#toast', { hasText: zh ? '已删除 2 个空目录' : 'Deleted 2 empty folders' }).waitFor();
+      const deletedToast = await page.locator('#toast').innerText();
+      assert.match(deletedToast, zh ? /里面 1 个一起删了/ : /1 empty folder inside/);
+      assert.match(deletedToast, zh ? /还列出 3 个空目录/ : /still lists 3 empty folders/);
+      const gone = await shape();
+      assert.equal(gone.folders.some(item => item.id === 'blank' || item.id === 'void'), false);
+      assert.equal(gone.links.length, before.links.length);
+      await page.locator('[data-view="activity"]').click();
+      const activity = page.locator('#activity-list .bookmark-row', { hasText: 'Blank' });
+      await activity.getByRole('button', { name: zh ? '放回目录' : 'Put folder back' }).click();
+      await page.locator('#toast', { hasText: zh ? '空目录已放回' : 'Empty folder restored' }).waitFor();
+      const back = await shape();
+      assert.equal(back.folders.filter(item => item.parentId === 'shelf' && item.title === 'Blank').length, 1);
+      const restoredBlank = back.folders.find(item => item.parentId === 'shelf' && item.title === 'Blank');
+      assert.equal(back.folders.filter(item => item.parentId === restoredBlank.id && item.title === 'Void').length, 1);
+      assert.equal(back.links.length, before.links.length);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
