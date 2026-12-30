@@ -35902,3 +35902,177 @@ test('settings persist across reload, a mid-search language switch keeps rows an
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('three copies of one address stay distinct and the chosen copy is the one that stays', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'pantry', title:'Pantry', parentId:'1', index:0, children:[
+        { id:'copy-old', title:'Old recipe', url:'https://copies.example/stew#first', parentId:'pantry', index:0, dateAdded:1000 },
+      ]},
+      { id:'kitchen', title:'Kitchen', parentId:'1', index:1, children:[
+        { id:'copy-mid', title:'Weeknight stew', url:'https://copies.example/stew', parentId:'kitchen', index:0, dateAdded:2000 },
+      ]},
+      { id:'archive', title:'Archive', parentId:'1', index:2, children:[
+        { id:'copy-new', title:'Newest stew', url:'https://copies.example/stew#later', parentId:'archive', index:0, dateAdded:3000 },
+      ]},
+      { id:'other', title:'Other', parentId:'1', index:3, children:[
+        { id:'solo', title:'Unrelated', url:'https://copies.example/other', parentId:'other', index:0, dateAdded:1500 },
+      ]},
+    ]}] }];
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.chrome.storage.local.set({
+        metadata: {
+          'copy-old': { note: 'Old pantry note', tags: ['pantry'] },
+          'copy-mid': { note: 'Keep this stew note', tags: ['weeknight'] },
+          'copy-new': { note: 'Archive note', tags: ['newest'] },
+        },
+      });
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#summary').innerText(), /4/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const group = page.locator('.duplicate-group');
+    assert.equal(await group.count(), 1);
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    const before = await group.innerText();
+    assert.match(before, /Exact duplicate · 3/);
+    assert.match(before, /Old recipe/);
+    assert.match(before, /Weeknight stew/);
+    assert.match(before, /Newest stew/);
+    assert.match(before, /Bookmarks bar \/ Pantry/);
+    assert.match(before, /Bookmarks bar \/ Kitchen/);
+    assert.match(before, /Bookmarks bar \/ Archive/);
+    assert.match(before, /Keep this stew note/);
+    assert.match(before, /weeknight/);
+    assert.equal(before.includes('Unrelated'), false);
+    const rows = group.locator('.bookmark-row');
+    assert.equal(await rows.count(), 3);
+    const titled = async title => {
+      const count = await rows.count();
+      for (let index = 0; index < count; index += 1) {
+        const row = rows.nth(index);
+        if ((await row.locator('.bookmark-title').innerText()).trim() === title) return row;
+      }
+      throw new Error(`missing copy ${title}`);
+    };
+    assert.match(await (await titled('Old recipe')).innerText(), /Bookmarks bar \/ Pantry/);
+    assert.match(await (await titled('Weeknight stew')).innerText(), /Bookmarks bar \/ Kitchen/);
+    assert.match(await (await titled('Newest stew')).innerText(), /Bookmarks bar \/ Archive/);
+    const checkedTitle = async () => {
+      const count = await rows.count();
+      for (let index = 0; index < count; index += 1) {
+        const row = rows.nth(index);
+        if (await row.getByRole('radio', { name: 'Keep this one' }).isChecked()) return (await row.locator('.bookmark-title').innerText()).trim();
+      }
+      return '';
+    };
+    assert.equal(await checkedTitle(), 'Old recipe');
+    await (await titled('Weeknight stew')).getByRole('radio', { name: 'Keep this one' }).check();
+    assert.equal(await checkedTitle(), 'Weeknight stew');
+    await group.getByRole('button', { name: 'Remove the other 2 bookmarks' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /Weeknight stew/);
+    assert.match(confirmText, /Keep/);
+    assert.match(confirmText, /Old recipe/);
+    assert.match(confirmText, /Newest stew/);
+    assert.match(confirmText, /Remove/);
+    assert.match(confirmText, /Has a note/);
+    assert.match(confirmText, /Has tags: weeknight/);
+    assert.match(confirmText, /does not remove that note/);
+    assert.match(confirmText, /does not remove those tags/);
+    await confirm.getByRole('button', { name: 'Not now' }).click();
+    assert.equal(await page.evaluate(() => {
+      const ids = [];
+      const walk = node => { if (node.url) ids.push(node.id); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return ids.sort().join(',');
+    }), 'copy-mid,copy-new,copy-old,solo');
+    await group.getByRole('button', { name: 'Remove the other 2 bookmarks' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 2'));
+    const after = await page.locator('#toast').innerText();
+    assert.match(after, /This scope now has 2/);
+    assert.match(after, /counted again: 0/);
+    assert.match(await page.locator('#summary').innerText(), /2/);
+    assert.match(await page.locator('#duplicates-list').innerText(), /No duplicate groups in this scope/);
+    const left = await page.evaluate(() => {
+      const found = [];
+      const walk = node => { if (node.url) found.push({ id: node.id, title: node.title, parentId: node.parentId }); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return found;
+    });
+    assert.deepEqual(left.map(item => item.id).sort(), ['copy-mid', 'solo']);
+    assert.equal(left.find(item => item.id === 'copy-mid').title, 'Weeknight stew');
+    assert.equal(left.find(item => item.id === 'copy-mid').parentId, 'kitchen');
+    const keptMeta = await page.evaluate(() => window.testData.metadata['copy-mid']);
+    assert.match(keptMeta.note, /Keep this stew note/);
+    assert.ok(keptMeta.tags.includes('weeknight'));
+    assert.deepEqual(keptMeta.tags, ['weeknight', 'pantry', 'newest']);
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    await activity.getByRole('button', { name: 'Restore' }).first().waitFor();
+    assert.match(await activity.innerText(), /Removed “Old recipe”/);
+    assert.match(await activity.innerText(), /Removed “Newest stew”/);
+    assert.match(await activity.innerText(), /Bookmarks bar \/ Pantry/);
+    assert.match(await activity.innerText(), /Bookmarks bar \/ Archive/);
+    const newest = activity.locator('.bookmark-row', { hasText: 'Removed “Newest stew”' });
+    await newest.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    const restored = await page.evaluate(() => {
+      const found = [];
+      const walk = node => { if (node.url) found.push(node); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return found.filter(item => item.title === 'Newest stew').map(item => ({ id: item.id, parentId: item.parentId, title: item.title }));
+    });
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].parentId, 'archive');
+    assert.notEqual(restored[0].id, 'copy-mid');
+    const midStill = await page.evaluate(() => window.testData.metadata['copy-mid']);
+    assert.match(midStill.note, /Keep this stew note/);
+    assert.ok(midStill.tags.includes('weeknight'));
+    await page.locator('[data-view="library"]').click();
+    assert.match(await page.locator('#summary').innerText(), /3/);
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const again = await page.locator('#duplicates-list').innerText();
+    assert.match(again, /Exact duplicate · 2/);
+    assert.match(again, /Showing 1 of 1 group/);
+    assert.match(again, /Weeknight stew/);
+    assert.match(again, /Newest stew/);
+    assert.equal(again.includes('Old recipe'), false);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
