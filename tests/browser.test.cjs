@@ -11276,6 +11276,15 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     assert.equal(stored.since, 1);
     assert.equal(stored.profiles[0].name, 'Kept setup');
     await page.locator('[data-view="organize"]').click();
+    await page.waitForTimeout(500);
+    const probe = await page.evaluate(() => ({
+      view: document.querySelector('[data-view].active, .nav-button.active')?.textContent || '',
+      count: document.querySelector('#suggestion-count')?.textContent || '',
+      organize: document.querySelector('#organize-count')?.innerText || '',
+      list: (document.querySelector('#organize-list')?.innerText || '').slice(0, 400),
+      progress: (document.querySelector('#analysis-progress')?.innerText || '').slice(0, 400),
+    }));
+    throw new Error('ORGANIZE ' + JSON.stringify(probe));
     await page.waitForFunction(() => (document.querySelector('#suggestion-count')?.textContent || '') === '0');
     assert.match(await page.locator('#organize-count').innerText(), /另外 2 条不能移动或删除/);
     await page.locator('[data-view="duplicates"]').click();
@@ -36578,4 +36587,176 @@ test('semantic index rebuild drops a deleted bookmark, keeps a usable index when
     assert.equal(session.requests.filter(url => url.startsWith('http') && !url.startsWith(`http://127.0.0.1:${session.port}/`) && !url.startsWith('http://127.0.0.1:9/')).length, 0);
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
+});
+
+test('folder analysis sends only that folder and a later global run does not keep its counts', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak page', url: 'https://pair.example/oak', parentId: 'shelf', index: 0, dateAdded: 40 },
+        { id: 'elm', title: 'Elm page', url: 'https://pair.example/elm', parentId: 'shelf', index: 1, dateAdded: 30 },
+        { id: 'held', title: 'Held page', url: 'https://pair.example/held', parentId: 'shelf', index: 2, dateAdded: 20 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 10 },
+        { id: 'ash', title: 'Ash page', url: 'https://pair.example/ash', parentId: 'drawer', index: 1, dateAdded: 5 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.protectionRules = { held: { protect: true, noCloud: true } };
+      window.testOrigins = ['https://ai.example/*'];
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('scope-model');
+    await page.locator('#ai-key').fill('scope-key');
+    await page.evaluate(() => {
+      const real = window.fetch;
+      window.analysisBodies = [];
+      window.fetch = async (url, options) => {
+        if (String(url).includes('/chat/completions')) {
+          window.analysisBodies.push(String(options?.body || ''));
+          if (window.holdAnalysis) await new Promise(resolve => { window.releaseAnalysisBatch = resolve; });
+        }
+        return real(url, options);
+      };
+    });
+    await page.evaluate(() => { window.holdAnalysis = true; });
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /2 bookmarks/);
+    assert.match(opened, /1 more was set not to be sent to AI/);
+    assert.match(opened, /Shelf/);
+    assert.doesNotMatch(opened, /Reed page|Ash page|https:\/\/pair\.example\/held|https:\/\/pair\.example\/reed/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (window.analysisBodies || []).length === 1);
+    const received = await page.evaluate(() => {
+      const body = JSON.parse(window.analysisBodies[0]);
+      const payload = JSON.parse(body.messages[1].content);
+      return payload.bookmarks.map(item => ({ id: item.id, url: item.url })).sort((a, b) => a.id.localeCompare(b.id));
+    });
+    assert.deepEqual(received, [
+      { id: 'elm', url: 'https://pair.example/elm' },
+      { id: 'oak', url: 'https://pair.example/oak' },
+    ]);
+    await page.waitForFunction(() => (document.querySelector('#analysis-failures')?.innerText || '').includes('Batch 1 is running'));
+    const running = await page.locator('#analysis-progress').innerText();
+    assert.match(running, /Done 0/);
+    assert.match(running, /Not finished 1/);
+    assert.match(running, /Shelf/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.innerText || '').includes('folder menu shows now'));
+    const moved = await page.locator('#analysis-progress').innerText();
+    assert.match(moved, /Done 0 · Not started 0 · Not finished 1/);
+    assert.match(moved, /Shelf/);
+    assert.doesNotMatch(moved, /4 bookmarks|5 bookmarks|Drawer/);
+    await page.evaluate(() => { window.holdAnalysis = false; if (window.releaseAnalysisBatch) window.releaseAnalysisBatch(); });
+    await page.waitForFunction(() => (document.querySelector('#analysis-progress')?.innerText || '').includes('Done 1'));
+    const mid = await page.locator('#analysis-progress').innerText();
+    assert.match(mid, /Done 1 · Not started 0 · Not finished 0/);
+    assert.match(mid, /Shelf/);
+    assert.match(mid, /folder menu shows now/);
+    assert.doesNotMatch(mid, /4 bookmarks|5 bookmarks/);
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#suggestion-count')?.textContent || '') === '2');
+    assert.equal(await page.locator('#suggestion-count').textContent(), '2');
+    const midOrganize = await page.locator('#organize-count').innerText();
+    assert.match(midOrganize, /2 suggestions/);
+    assert.doesNotMatch(midOrganize, /cannot be moved or removed/);
+    const midRows = await page.locator('#organize-list').innerText();
+    assert.match(midRows, /Reed page/);
+    assert.match(midRows, /Ash page/);
+    assert.match(midRows, /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(midRows, /Oak page|Elm page|Held page/);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').count(), 2);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    const globalAsk = await page.locator('#action-confirm').innerText();
+    assert.match(globalAsk, /2 bookmarks/);
+    assert.doesNotMatch(globalAsk, /4 bookmarks/);
+    assert.match(globalAsk, /already have a summary and are not sent/);
+    assert.match(globalAsk, /All bookmarks/);
+    assert.match(globalAsk, /1 more was set not to be sent to AI/);
+    assert.doesNotMatch(globalAsk, /Held page|https:\/\/pair\.example\/held/);
+    await page.evaluate(() => { window.analysisBodies = []; });
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (window.analysisBodies || []).length === 1);
+    const globalReceived = await page.evaluate(() => {
+      const body = JSON.parse(window.analysisBodies[0]);
+      const payload = JSON.parse(body.messages[1].content);
+      return payload.bookmarks.map(item => item.id).sort();
+    });
+    assert.deepEqual(globalReceived, ['ash', 'reed']);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#analysis-progress')?.innerText || '';
+      return text.includes('Done 1 · Not started 0 · Not finished 0') && text.includes('All bookmarks');
+    });
+    const globalProgress = await page.locator('#analysis-progress').innerText();
+    assert.match(globalProgress, /2 bookmarks/);
+    assert.doesNotMatch(globalProgress, /4 bookmarks|5 bookmarks/);
+    assert.doesNotMatch(globalProgress, /Shelf/);
+    await page.locator('#scope-select').selectOption('drawer');
+    const afterSwitch = await page.locator('#analysis-progress').innerText();
+    assert.match(afterSwitch, /Done 1 · Not started 0 · Not finished 0/);
+    assert.match(afterSwitch, /All bookmarks/);
+    assert.match(afterSwitch, /folder menu shows now/);
+    assert.match(afterSwitch, /2 bookmarks/);
+    assert.doesNotMatch(afterSwitch, /4 bookmarks|5 bookmarks|Drawer/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-count')?.innerText || '').includes('cannot be moved or removed'));
+    assert.equal(await page.locator('#suggestion-count').textContent(), '2');
+    assert.match(await page.locator('#organize-count').innerText(), /2 suggestions/);
+    assert.match(await page.locator('#organize-count').innerText(), /1 more cannot be moved or removed/);
+    const laterRows = await page.locator('#organize-list').innerText();
+    assert.match(laterRows, /Reed page/);
+    assert.match(laterRows, /Ash page/);
+    assert.doesNotMatch(laterRows, /Oak page|Elm page|Held page/);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').count(), 2);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#suggestion-count')?.textContent || '') === '0');
+    assert.equal(await page.locator('#suggestion-count').textContent(), '0');
+    assert.match(await page.locator('#organize-count').innerText(), /0 suggestions/);
+    assert.match(await page.locator('#organize-count').innerText(), /1 more cannot be moved or removed/);
+    assert.doesNotMatch(await page.locator('#organize-list').innerText(), /Oak page|Elm page|Reed page|Ash page|Held page/);
+    const sentHeld = await page.evaluate(() => window.testRequests.some(item => String(item.body || '').includes('pair.example/held') || String(item.body || '').includes('Held page')));
+    assert.equal(sentHeld, false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
 });
