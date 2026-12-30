@@ -988,6 +988,7 @@ function chromeMock(tree) {
   let keptTree = null;
   try { keptTree = JSON.parse(localStorage.getItem('bookmark-companion-test-tree') || 'null'); } catch { keptTree = null; }
   window.testTree = Array.isArray(keptTree) ? keptTree : tree; window.testData = Object.assign(data, window.testData || {}); window.testRequests = [];
+  try { window.testActiveTab = JSON.parse(sessionStorage.getItem('bookmark-companion-test-tab') || 'null'); } catch { window.testActiveTab = null; }
   window.emitBookmark = type => { for (const listener of bookmarkListeners.get(type) || []) listener(); };
   const event = type => ({addListener(listener){if(!bookmarkListeners.has(type))bookmarkListeners.set(type,[]);bookmarkListeners.get(type).push(listener);},hasListener(listener){return (bookmarkListeners.get(type)||[]).includes(listener);}});
   window.fetch = async (url, options) => {
@@ -38031,6 +38032,93 @@ test('duplicate and organize boundaries keep near matches, the chosen copy, and 
     assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
+});
+
+test('quick add names the current page, keeps a repeat, and refuses a page that cannot be saved', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://sample.test/kept', parentId: 'shelf', index: 0, dateAdded: 1700000000000 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const panel = () => page.locator('#quick-add');
+    const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent));
+    const places = () => page.evaluate(() => {
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.url] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found;
+    });
+    const setTab = tab => page.evaluate(next => { window.testActiveTab = next; sessionStorage.setItem('bookmark-companion-test-tab', JSON.stringify(next)); }, tab);
+    try {
+      await setTab({ title: 'Pond page', url: 'https://sample.test/pond' });
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await panel().waitFor({ state: 'visible' });
+      assert.match(await panel().innerText(), /Pond page/);
+      assert.match(await panel().innerText(), /https:\/\/sample\.test\/pond/);
+      assert.match(await panel().innerText(), zh ? /还没收藏/ : /Not saved/);
+      assert.equal(await page.locator('#quick-add-title').inputValue(), 'Pond page');
+      const folders = await page.locator('#quick-add-folder option').evaluateAll(nodes => nodes.map(node => node.value));
+      assert.equal(folders.includes('shelf'), true);
+      assert.equal(folders.includes('drawer'), true);
+      await page.locator('#quick-add-title').fill('  Pond note  ');
+      await page.locator('#quick-add-folder').selectOption('drawer');
+      await page.locator('#quick-add-save').click();
+      await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Pond note'));
+      assert.equal((await places())['https://sample.test/pond'], 'drawer');
+      assert.match(await page.locator('#library-count').innerText(), zh ? /2 条书签/ : /2 bookmarks/);
+      assert.match(await panel().innerText(), zh ? /已收藏/ : /Saved/);
+      const before = await page.evaluate(() => {
+        const urls = [];
+        (function walk(node) { if (node.url) urls.push(node.url); for (const child of node.children || []) walk(child); })(window.testTree[0]);
+        return urls.filter(url => url === 'https://sample.test/pond').length;
+      });
+      assert.equal(before, 1);
+      await page.locator('#quick-add-save').click();
+      await page.waitForFunction(zhNow => (document.querySelector('#toast')?.textContent || '').includes(zhNow ? '已经收藏' : 'Already saved'), zh);
+      const after = await page.evaluate(() => {
+        const urls = [];
+        (function walk(node) { if (node.url) urls.push(node.url); for (const child of node.children || []) walk(child); })(window.testTree[0]);
+        return urls.filter(url => url === 'https://sample.test/pond').length;
+      });
+      assert.equal(after, 1);
+      assert.deepEqual(await titles(), (await titles()).filter((title, index, all) => all.indexOf(title) === index));
+      await setTab({ title: 'Cedar page', url: 'https://sample.test/cedar' });
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.waitForFunction(() => (document.querySelector('#quick-add-title')?.value || '') === 'Cedar page');
+      assert.match(await panel().innerText(), zh ? /还没收藏/ : /Not saved/);
+      assert.equal((await panel().innerText()).includes('Pond page'), false);
+      await page.locator('#quick-add-title').fill('Cedar draft');
+      await page.locator('#quick-add-cancel').click();
+      await page.waitForFunction(() => (document.querySelector('#quick-add-title')?.value || '') === 'Cedar page');
+      assert.equal((await titles()).includes('Cedar draft'), false);
+      assert.equal((await titles()).includes('Cedar page'), false);
+      await setTab({ title: 'Settings', url: 'chrome://settings/' });
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await panel().waitFor({ state: 'visible' });
+      assert.match(await panel().innerText(), zh ? /不能收藏/ : /cannot be saved/);
+      assert.equal(await page.locator('#quick-add-save').isDisabled(), true);
+      const count = await page.evaluate(() => {
+        let total = 0;
+        (function walk(node) { if (node.url) total += 1; for (const child of node.children || []) walk(child); })(window.testTree[0]);
+        return total;
+      });
+      assert.equal(count, 2);
+      assert.equal(session.errors.length, 0);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
 });
 
 test('search marks stay literal, an empty search clears back to the full count, and filters recount', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
