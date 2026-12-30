@@ -37335,3 +37335,132 @@ test('link check journey names a healthy page, a missing page, a redirect, a tim
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+
+test('settings stay after refresh, follow the language, and go back to defaults after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'maple', title: 'Maple page', url: 'https://sample.test/maple', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'cedar', title: 'Cedar page', url: 'https://sample.test/cedar', parentId: 'shelf', index: 1, dateAdded: 1 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'birch', title: 'Birch page', url: 'https://sample.test/birch', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [node.id] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const viewState = () => page.evaluate(() => ({
+    lang: document.documentElement.lang,
+    theme: document.querySelector('#theme-choice')?.value || '',
+    themeAttr: document.documentElement.dataset.theme || 'system',
+    sort: document.querySelector('#library-sort')?.value || '',
+    scope: document.querySelector('#scope-select')?.value || '',
+    pageContent: document.querySelector('#analysis-page-content')?.checked === true,
+    newOnly: document.querySelector('#new-only')?.checked === true,
+    count: document.querySelector('#library-count')?.textContent || '',
+    hint: document.querySelector('#search-scope-hint')?.textContent || '',
+    stored: {
+      language: window.testData.language,
+      theme: window.testData.theme,
+      librarySort: window.testData.librarySort,
+      libraryScope: window.testData.libraryScope,
+      analysisPageContent: window.testData.analysisPageContent,
+      newOnly: window.testData.newOnly,
+    },
+  }));
+  try {
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    const before = await places();
+    assert.deepEqual(before, ['maple', 'cedar', 'birch']);
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#analysis-page-content').check();
+    await page.waitForFunction(() => window.testData.theme === 'dark' && window.testData.librarySort === 'title' && window.testData.libraryScope === 'shelf' && window.testData.analysisPageContent === true);
+    await page.locator('[data-view="library"]').click();
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && document.querySelector('#theme-choice')?.value === 'dark' && document.querySelector('#library-sort')?.value === 'title' && document.querySelector('#scope-select')?.value === 'shelf' && document.querySelector('#analysis-page-content')?.checked === true);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const kept = await viewState();
+    assert.equal(kept.theme, 'dark');
+    assert.equal(kept.themeAttr, 'dark');
+    assert.equal(kept.sort, 'title');
+    assert.equal(kept.scope, 'shelf');
+    assert.equal(kept.pageContent, true);
+    assert.equal(kept.newOnly, false);
+    assert.equal(kept.stored.theme, 'dark');
+    assert.equal(kept.stored.analysisPageContent, true);
+    assert.match(kept.count, /Showing 2 of 3/);
+    assert.match(kept.hint, /Showing “.*Shelf/);
+    assert.doesNotMatch(kept.count, /显示|条书签|共/);
+    assert.doesNotMatch(kept.hint, /正在看|书签/);
+    const titles = await page.locator('#library-list').innerText();
+    assert.match(titles, /Cedar page/);
+    assert.match(titles, /Maple page/);
+    assert.doesNotMatch(titles, /Birch page/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1' && window.testData.language === 'zh');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const chinese = await viewState();
+    assert.equal(chinese.theme, 'dark');
+    assert.equal(chinese.sort, 'title');
+    assert.equal(chinese.scope, 'shelf');
+    assert.equal(chinese.pageContent, true);
+    assert.equal(await page.locator('#theme-choice option:checked').innerText(), '深色');
+    assert.equal(await page.locator('#library-sort option:checked').innerText(), '按标题');
+    assert.match(await page.locator('#analysis-page-content').locator('xpath=..').innerText(), /抓取网页正文/);
+    assert.match(chinese.count, /显示 2 \/ 共 3/);
+    assert.match(chinese.hint, /正在看「.*Shelf/);
+    assert.doesNotMatch(chinese.count, /Showing|bookmarks/);
+    assert.doesNotMatch(chinese.hint, /Showing “/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#scope-select')?.value === 'shelf' && document.querySelector('#analysis-page-content')?.checked === true && document.querySelector('#theme-choice')?.value === 'dark' && document.querySelector('#library-sort')?.value === 'title');
+    const afterReload = await viewState();
+    assert.match(afterReload.count, /显示 2 \/ 共 3/);
+    assert.match(afterReload.hint, /正在看「.*Shelf/);
+    assert.doesNotMatch(afterReload.count, /Showing|bookmarks/);
+    assert.equal(afterReload.stored.language, 'zh');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#restore-defaults').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /中文/);
+    assert.match(await dialog.innerText(), /跟随这台设备/);
+    assert.match(await dialog.innerText(), /抓取网页正文/);
+    await dialog.getByRole('button', { name: '继续', exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#theme-choice')?.value === 'system' && document.querySelector('#library-sort')?.value === 'recent' && document.querySelector('#analysis-page-content')?.checked === false && window.testData.libraryScope === 'shelf' && window.testData.theme === 'system' && window.testData.analysisPageContent === false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort')?.value === 'recent' && document.querySelector('#theme-choice')?.value === 'system' && document.querySelector('#scope-select')?.value === 'shelf' && document.querySelector('#analysis-page-content')?.checked === false);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    const defaults = await viewState();
+    assert.equal(defaults.theme, 'system');
+    assert.equal(defaults.themeAttr, 'system');
+    assert.equal(defaults.sort, 'recent');
+    assert.equal(defaults.scope, 'shelf');
+    assert.equal(defaults.pageContent, false);
+    assert.equal(defaults.newOnly, false);
+    assert.equal(defaults.stored.language, 'zh');
+    assert.equal(defaults.stored.theme, 'system');
+    assert.equal(defaults.stored.librarySort, 'recent');
+    assert.equal(defaults.stored.analysisPageContent, false);
+    assert.match(defaults.count, /显示 2 \/ 共 3/);
+    assert.match(defaults.hint, /正在看「.*Shelf/);
+    assert.doesNotMatch(defaults.count, /Showing|bookmarks/);
+    assert.doesNotMatch(defaults.hint, /Showing “/);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => !url.startsWith(`http://127.0.0.1:${session.port}/`)), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
