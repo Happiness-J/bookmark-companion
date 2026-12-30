@@ -1565,7 +1565,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Tutorial');
     await page.getByText('Tutorial',{exact:true}).first().waitFor();
     assert.match(await page.locator('#search-scope-hint').textContent(), /This is bookmark search, not search by meaning/);
-    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 1/);
     assert.match(await page.locator('#library-count').textContent(), /closest match/);
     assert.equal(await page.locator('#library-sort').isDisabled(), true);
     assert.match(await page.locator('#library-list .bookmark-why').first().textContent(), /Matched title/);
@@ -1575,7 +1575,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Tutorial');
     await page.locator('#search-input').press('ArrowDown');
     assert.equal(await page.locator('#library-list .bookmark-row.selected').count(), 1);
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 1'));
     // (b) Switching folder with no query in progress, then typing a keyword,
     // still searches globally: the switch alone does not pin later searches.
     await page.locator('#search-input').fill('');
@@ -1590,7 +1590,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.locator('#search-input').fill('Guide');
     await page.getByText('Guide',{exact:true}).first().waitFor();
     await page.locator('#scope-select').selectOption('3');
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 0 of'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 0 of 0'));
     assert.equal(await page.getByText('Guide', {exact:true}).count(),0);
     assert.match(await page.locator('#search-scope-hint').textContent(), /Only “Bookmarks bar \/ Test B” and the folders inside it/);
     // (c) Re-entering a keyword restores the global scope even though the
@@ -1599,7 +1599,7 @@ test('scope behavior: default global, folder switch is per-operation, new keywor
     await page.getByText('Guide',{exact:true}).first().waitFor();
     assert.equal(await page.locator('#scope-select').inputValue(),'3');
     assert.match(await page.locator('#search-scope-hint').textContent(), /This is bookmark search, not search by meaning/);
-    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 3'));
+    await page.waitForFunction(()=>document.querySelector('#library-count').textContent.includes('Showing 1 of 1'));
     // Clearing the search returns to browsing the selected folder (1 item),
     // which is the only lasting effect of the folder switch.
     await page.locator('#search-input').fill('');
@@ -4480,7 +4480,7 @@ test('damaged storage degrades in place and a large library counts what is liste
     assert.equal((await page.locator('#library-list').innerText()).includes('secret-value'), false);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
     await page.locator('#search-input').fill('Bulk sample 500');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 1 / 共 521'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 1 / 共 1'));
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
     await page.evaluate(() => { document.querySelector('#search-input').value = ''; });
     await page.locator('[data-view="health"]').click();
@@ -6381,7 +6381,7 @@ test('large counts name what is listed, checked, selected and kept', { skip: (!p
     assert.match(library, /显示 1027 \/ 共 1027/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
     await page.locator('#search-input').fill('Bulk sample 500');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 2 / 共 1027'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('显示 2 / 共 2'));
     assert.match(await page.locator('#search-scope-hint').textContent(), /正在搜索全部书签/);
     assert.match(await page.locator('#search-scope-hint').textContent(), /摘要和标签都会比对/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
@@ -13748,7 +13748,7 @@ test('search results mark duplicate groups, and removing one recounts the search
     await page.goto(`http://127.0.0.1:${port}/index.html`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('#search-input').fill('solo');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 5'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
     assert.doesNotMatch(await page.locator('#library-count').innerText(), /duplicate group/);
     await page.locator('#search-input').fill('missing-word');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('No bookmarks match'));
@@ -16089,8 +16089,8 @@ test('a search batch move recounts the results, and undo recounts them again in 
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('#scope-select').selectOption('shelf');
     await page.locator('#search-input').fill('pair.example');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 4'));
-    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 4/);
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 3/);
     await page.locator('#search-move-listed').click();
     await page.locator('#search-move-folder').waitFor();
     await page.locator('#search-move-folder').selectOption('bin');
@@ -18175,10 +18175,10 @@ test('library search and folder changes recount the scope and rewrite both langu
     await page.waitForFunction(() => /^4 bookmarks/.test(document.querySelector('#library-count')?.textContent || ''));
 
     await page.locator('#search-input').fill('Kept');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 4'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
     assert.match(await page.locator('#library-list').innerText(), /Matched title/);
     await page.locator('#search-input').fill('notes.example');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 4'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
     assert.match(await page.locator('#library-list').innerText(), /Matched address/);
     await page.locator('#search-input').fill('Inner');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('1 folder'));
@@ -18190,7 +18190,7 @@ test('library search and folder changes recount the scope and rewrite both langu
     await page.locator('#search-input').fill('amber');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Matched summary'));
     await page.locator('#search-input').fill('zzzz-none');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 4'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 0'));
     assert.match(await page.locator('#library-list').innerText(), /No bookmarks match that search/);
     await page.locator('#library-list').getByRole('button', { name: 'Clear search' }).click();
     await page.waitForFunction(() => /^4 bookmarks/.test(document.querySelector('#library-count')?.textContent || ''));
@@ -18694,17 +18694,17 @@ test('search ranks an exact title above a typo, and folder sort stays', { skip: 
     await page.waitForFunction(() => document.documentElement.lang === 'en');
 
     await page.locator('#search-input').fill('Alpha');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
     assert.match(await page.locator('#library-list').innerText(), /Matched title/);
     await page.locator('#search-input').fill('Alph');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
     await page.locator('#search-input').fill('Zlpha');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Alpha page') && (document.querySelector('#library-list')?.innerText || '').includes('Library only'));
-    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 3/);
+    assert.match(await page.locator('#library-count').textContent(), /Showing 1 of 1/);
     assert.match(await page.locator('#library-count').textContent(), /one letter wrong/);
     await page.locator('#search-input').fill('Axxha');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('No bookmarks match that search'));
-    assert.match(await page.locator('#library-count').textContent(), /Showing 0 of 3/);
+    assert.match(await page.locator('#library-count').textContent(), /Showing 0 of 0/);
     await page.locator('#search-input').fill('example.com');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
     assert.match(await page.locator('#library-list').innerText(), /Matched address/);
@@ -18714,7 +18714,7 @@ test('search ranks an exact title above a typo, and folder sort stays', { skip: 
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('No bookmarks match that search'));
     assert.match(await page.locator('#search-scope-hint').textContent(), /Shelf/);
     await page.locator('#search-input').fill('zeta');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
     await page.locator('#search-input').fill('page');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
     await page.locator('#scope-select').selectOption('all');
@@ -19716,7 +19716,7 @@ test('settings stay, search recounts, and import names a valid file, a bad file,
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
     assert.equal(await page.locator('#search-input').inputValue(), 'page');
     await page.locator('#search-input').fill('zzzz-none');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 3'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 0'));
     await page.locator('#library-list').getByRole('button', { name: 'Clear search' }).click();
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 3'));
     assert.equal(await page.locator('#search-input').inputValue(), '');
@@ -20224,10 +20224,10 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     assert.match(await page.locator('#library-count').innerText(), /listed 100 of 5200/);
     const exactStarted = Date.now();
     await page.locator('#search-input').fill('qqquniquealpha');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 2 of 5200'), null, { timeout: 20000 });
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 2 of 2'), null, { timeout: 20000 });
     const exactMs = Date.now() - exactStarted;
     const exact = await page.locator('#library-count').innerText();
-    assert.match(exact, /Showing 2 of 5200/);
+    assert.match(exact, /Showing 2 of 2/);
     assert.match(exact, /1 duplicate group on this page/);
     assert.match(exact, /not in this sentence/);
     assert.doesNotMatch(exact, /did not open/);
@@ -20235,12 +20235,14 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     await page.locator('#search-input').fill('Stackk page');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Listed 50 of'));
     const fuzzy = await page.locator('#library-count').innerText();
-    assert.match(fuzzy, /Showing \d+ of 5200/);
+    assert.match(fuzzy, /Showing \d+ of \d+/);
+    assert.ok(Number((fuzzy.match(/Showing (\d+) of (\d+)/) || [])[1]) > 50);
+    assert.equal((fuzzy.match(/Showing (\d+) of (\d+)/) || [])[1], (fuzzy.match(/Showing (\d+) of (\d+)/) || [])[2]);
     assert.match(fuzzy, /Listed 50 of/);
     assert.match(await page.locator('#library-list .bookmark-why').first().innerText(), /Library only/);
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 50);
     await page.locator('#search-input').fill('zzzz-no-such-page');
-    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 5200'));
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 0 of 0'));
     assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
     assert.match(await page.locator('#library-list').innerText(), /No bookmarks match/);
     await page.locator('#search-input').fill('');
@@ -20286,7 +20288,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     const langMs = Date.now() - langStarted;
     const chinese = await page.locator('#library-count').innerText();
     assert.match(chinese, /已列出 50 \/ 匹配 4800/);
-    assert.match(chinese, /显示 4800 \/ 共 5200/);
+    assert.match(chinese, /显示 4800 \/ 共 4800/);
     assert.match(chinese, /差一个字母仍只在书签库里匹配/);
     assert.match(await page.locator('#library-list .load-more').innerText(), /还有 4750 条没列出/);
     const nodes = await page.evaluate(() => document.querySelectorAll('#library-list *').length);
@@ -20405,7 +20407,7 @@ test('a large synthetic library pages fifty rows and keeps search counts on that
     }));
     assert.equal(afterMove.rows, 50);
     assert.match(afterMove.count, /Listed 50 of 4800/);
-    assert.match(afterMove.count, /Showing 4800 of 5200/);
+    assert.match(afterMove.count, /Showing 4800 of 4800/);
     assert.ok(afterMove.nodes < 2500, `after nodes ${afterMove.nodes}`);
     assert.equal(afterMove.options, afterMove.selects);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.length), 40);
@@ -21863,7 +21865,7 @@ test('analysis suggestions accept, reject, skip and recount, and a large library
     assert.equal(ceiling.options, ceiling.selects);
     assert.ok(ceiling.nodes < 2500, `nodes ${ceiling.nodes}`);
     await widePage.locator('#search-input').fill('Spot page');
-    await widePage.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 5200'), null, { timeout: 20000 });
+    await widePage.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'), null, { timeout: 20000 });
     assert.equal(await widePage.locator('#library-list .bookmark-row').count(), 1);
     await widePage.locator('#library-list select.move-select').first().focus();
     const opened = await widePage.evaluate(() => {
@@ -31818,7 +31820,7 @@ test('a thousand fake bookmarks stay searchable, scrollable and selectable', { s
     }));
     assert.equal(first.rows, 50);
     assert.equal(first.windowed, '');
-    assert.match(first.count, /Showing 1199 of 1200/);
+    assert.match(first.count, /Showing 1199 of 1199/);
     assert.ok(first.nodes < 2500, `first nodes ${first.nodes}`);
     await page.locator('#search-input').fill('Needle page');
     await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('Needle page'));
@@ -31880,7 +31882,7 @@ test('a thousand fake bookmarks stay searchable, scrollable and selectable', { s
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => /已列出 250/.test(document.querySelector('#library-count')?.textContent || ''));
     const chinese = await page.locator('#library-count').innerText();
-    assert.match(chinese, /显示 1199 \/ 共 1200/);
+    assert.match(chinese, /显示 1199 \/ 共 1199/);
     assert.match(chinese, /还有 \d+ 条没列出|方向键/);
     const chinesePhone = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
     assert.equal(chinesePhone, true);
@@ -34056,7 +34058,7 @@ test('note and tag editors drop blanks and case duplicates, and cancel keeps the
       await page.locator('#search-input').fill('MAPLE');
       for (let i = 0; i < 20 && await page.locator('#library-list .bookmark-row').count() !== 1; i += 1) await page.waitForTimeout(100);
       assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
-      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 2/ : /Showing 1 of 2/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 1/ : /Showing 1 of 1/);
       assert.match(await page.locator('#library-list .bookmark-why').innerText(), zh ? /标签/ : /tag/);
       assert.equal(await page.locator('#library-list .tag').count(), 2);
       await page.locator('#search-input').fill('');
@@ -34145,7 +34147,7 @@ test('a malformed netscape file adds the safe rows and skips the rest', { skip: 
       assert.equal(await row('& Kept <page>').locator('.bookmark-title').evaluate(node => node.tagName), 'A');
       await page.locator('#search-input').fill('script');
       await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 0);
-      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 0 \/ 共 5/ : /Showing 0 of 5/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 0 \/ 共 0/ : /Showing 0 of 0/);
       await page.locator('#search-input').fill('');
       await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length >= 1);
       await row(huge).locator('.bookmark-title').click();
@@ -34435,7 +34437,7 @@ test('a failed note and tag write keeps the draft, then one retry saves it', { s
       assert.equal((await stored()).note, 'kept note');
       await page.locator('#search-input').fill('fresh');
       await page.locator('#library-list').getByText(zh ? '没有找到匹配的书签' : 'No bookmarks match that search').waitFor();
-      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 0 \/ 共 2/ : /Showing 0 of 2/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 0 \/ 共 0/ : /Showing 0 of 0/);
       await page.locator('#search-input').fill('');
       await row('Oak page').waitFor();
       assert.equal(await page.locator('[data-note-editor="oak"] textarea').inputValue(), 'fresh note');
@@ -34457,7 +34459,7 @@ test('a failed note and tag write keeps the draft, then one retry saves it', { s
       assert.deepEqual((await stored()).tags, ['kept']);
       await page.locator('#search-input').fill('fresh');
       await page.waitForFunction(() => /1/.test(document.querySelector('#library-count')?.textContent || ''));
-      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 2/ : /Showing 1 of 2/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 1/ : /Showing 1 of 1/);
       assert.match(await page.locator('#library-list').innerText(), /fresh note/);
       assert.deepEqual(await page.locator('#library-list .bookmark-row .tag').allInnerTexts(), ['kept']);
       await page.locator('#toast').getByRole('button', { name: zh ? '重试这次写入' : 'Retry this write' }).click();
