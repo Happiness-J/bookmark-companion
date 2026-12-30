@@ -2685,7 +2685,12 @@ test('view choices persist across reload and restore defaults leaves bookmarks',
     assert.equal(await page.getByText('Alpha', {exact:true}).count(), 0);
     await page.locator('#search-input').fill('Alpha');
     await page.waitForFunction(() => document.querySelector('#library-list').textContent.includes('取消勾选'));
-    assert.match(await page.locator('#library-count').textContent(), /显示 0 \/ 共 1/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    // P429: 「共」is the bookmarks that pass every filter together, including the search word.
+    // Alpha is older than access, so the added-since pool has nothing named Alpha: 0 of 0, not 0 of 1.
+    assert.match(await page.locator('#library-count').textContent(), /显示 0 \/ 共 0/);
+    assert.match(await page.locator('#library-list').textContent(), /搜索词「Alpha」/);
+    assert.match(await page.locator('#library-list').textContent(), /授权后新添加/);
     await page.locator('#search-input').fill('');
     await page.locator('#new-only').uncheck();
     assert.equal(await page.locator('#engine-bing').isChecked(), true);
