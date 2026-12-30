@@ -8559,7 +8559,12 @@ function repaintSemanticHits() {
   });
 }
 function semanticProgressText(state) {
-  showSemanticStatus(semanticProgressLine(state, language));
+  showSemanticStatus(semanticProgressLine(state, language), {
+    kind: 'index',
+    state,
+    stored: null,
+    dimension: null,
+  });
 }
 async function semanticAction(build) {
   if (semanticActive || semanticActionOpen || analysisController || aiSingleActive) return;

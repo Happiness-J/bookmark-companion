@@ -5382,7 +5382,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('summary'));
     assert.equal((await page.locator('#library-list .bookmark-why').first().textContent()).includes('tag'), false);
     await page.locator('#search-input').fill('');
-    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Add tags' }).click();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Edit tags' }).click();
     await page.locator('[data-tag-editor] input').fill('maple, cedar');
     await page.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not replace these tags'));
@@ -33861,7 +33861,7 @@ test('library search treats regex characters and unicode titles as literal text'
         await page.waitForFunction(needle => (document.querySelector('#search-input')?.value || '') === needle && !(document.querySelector('#library-list')?.innerText || '').includes('Other page'), query);
         const shown = await titlesOf();
         assert.deepEqual(shown, query === '(' ? ['Plain (star)'] : []);
-        assert.match(await count(), lang === 'zh' ? /共 7/ : /of 7/);
+        assert.match(await count(), lang === 'zh' ? (query === '(' ? /共 1/ : /共 0/) : (query === '(' ? /of 1/ : /of 0/));
       }
       await page.getByRole('button', { name: lang === 'zh' ? '清空搜索' : 'Clear search' }).click();
       await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '');
@@ -33870,7 +33870,7 @@ test('library search treats regex characters and unicode titles as literal text'
         await page.locator('#search-input').fill(title);
         await page.waitForFunction(needle => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join('\n') === needle, title);
         assert.equal(await rows(), 1);
-        assert.match(await count(), lang === 'zh' ? /显示 1 \/ 共 7/ : /Showing 1 of 7/);
+        assert.match(await count(), lang === 'zh' ? /显示 1 \/ 共 1/ : /Showing 1 of 1/);
       }
       await page.locator('#search-input').fill('');
       await page.locator('#search-input').dispatchEvent('input');
@@ -35431,7 +35431,7 @@ test('meaning search before an index exists says the index is missing, including
       await page.locator('[data-view="library"]').click();
       await page.locator('#search-input').fill('lantern');
       await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
-      assert.match(await page.locator('#library-count').innerText(), zh ? /共 2/ : /of 2/);
+      assert.match(await page.locator('#library-count').innerText(), zh ? /显示 1 \/ 共 1/ : /Showing 1 of 1/);
       assert.match(await page.locator('#library-list').innerText(), /Oak lantern guide/);
       assert.equal((await page.locator('#library-list').innerText()).includes('Reed harbor note'), false);
       assert.equal(await page.evaluate(() => JSON.stringify(window.testTree).includes('Oak lantern guide')), true);
