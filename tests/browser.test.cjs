@@ -31525,6 +31525,8 @@ test('theme, language and advanced toggles stay after reload on desktop and a ph
     const before = await page.evaluate(() => JSON.stringify(window.testTree));
     await page.locator('#theme-choice').selectOption('dark');
     await page.waitForFunction(() => window.testData.theme === 'dark' && document.documentElement.dataset.theme === 'dark');
+    await page.evaluate(() => window.chrome.storage.local.set({ newBookmarksSince: 1 }));
+    await page.waitForFunction(() => window.testData.newBookmarksSince === 1);
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1' && window.testData.language === 'zh');
     await page.locator('#library-sort').selectOption('title');
@@ -35806,4 +35808,92 @@ test('three different actions undo newest first and a later action does not revi
   } finally {
     await session.close();
   }
+});
+
+test('settings persist across reload, a mid-search language switch keeps rows and selection, and restore defaults leaves notes, tags and scope', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'alpha', title: 'Alpha note', url: 'https://sample.test/alpha', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'maple', title: 'Maple page', url: 'https://sample.test/maple', parentId: 'shelf', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'beta', title: 'Beta note', url: 'https://sample.test/beta', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent.trim()));
+  const checked = () => page.evaluate(() => [...document.querySelectorAll('#library-list input[data-library-pick]:checked')].map(box => box.closest('.bookmark-row')?.dataset.bookmarkId));
+  try {
+    await page.evaluate(() => window.chrome.storage.local.set({ newBookmarksSince: 1 }));
+    await page.waitForFunction(() => window.testData.newBookmarksSince === 1);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.documentElement.dataset.languageSave !== '1' && window.testData.language === 'zh');
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => window.testData.librarySort === 'title' && window.testData.newOnly === true && window.testData.theme === 'dark' && window.testData.libraryScope === 'shelf' && window.testData.language === 'zh');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort')?.value === 'title' && document.querySelector('#new-only')?.checked === true && document.querySelector('#theme-choice')?.value === 'dark' && document.querySelector('#scope-select')?.value === 'shelf');
+    assert.equal(await page.locator('#library-list .load-more').count(), 0);
+    const alpha = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Alpha note' }) });
+    await alpha.getByRole('button', { name: '加笔记' }).click();
+    await page.locator('[data-note-editor] textarea').fill('kept shelf note');
+    await page.locator('[data-note-editor]').getByRole('button', { name: '保存笔记' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.alpha?.note === 'kept shelf note');
+    await alpha.getByRole('button', { name: '加标签' }).click();
+    await page.locator('[data-tag-editor] input').fill('kept-tag');
+    await page.locator('[data-tag-editor]').getByRole('button', { name: '保存标签' }).click();
+    await page.waitForFunction(() => (window.testData.metadata?.alpha?.tags || []).join(',') === 'kept-tag');
+    await page.locator('#new-only').uncheck();
+    await page.locator('#search-input').fill('note');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    const before = await titles();
+    assert.deepEqual(before, ['Alpha note', 'Beta note']);
+    const countBefore = await page.locator('#library-count').innerText();
+    assert.match(countBefore, /显示 2 \/ 共 2/);
+    await page.locator('#library-list input[data-library-pick="alpha"]').check();
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => document.querySelector('#library-list .bookmark-row.selected')?.dataset.bookmarkId === 'beta');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'en' && window.testData.language === 'en' && document.querySelector('#search-input')?.value === 'note' && document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    assert.equal(await page.locator('#search-input').inputValue(), 'note');
+    assert.deepEqual(await titles(), before);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), before.length);
+    const countAfter = await page.locator('#library-count').innerText();
+    assert.match(countAfter, /Showing 2 of 2/);
+    assert.equal((countAfter.match(/\d+/g) || []).join(','), (countBefore.match(/\d+/g) || []).join(','));
+    assert.deepEqual(await checked(), ['alpha']);
+    assert.equal(await page.evaluate(() => document.querySelector('#library-list .bookmark-row.selected')?.dataset.bookmarkId || ''), 'beta');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#restore-defaults').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Chinese/);
+    assert.match(await dialog.innerText(), /notes/);
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#library-sort')?.value === 'recent' && document.querySelector('#theme-choice')?.value === 'system' && document.querySelector('#new-only')?.checked === false);
+    const kept = await page.evaluate(() => ({
+      note: window.testData.metadata?.alpha?.note || '',
+      tags: window.testData.metadata?.alpha?.tags || [],
+      scope: window.testData.libraryScope,
+      tree: JSON.stringify(window.testTree),
+    }));
+    assert.equal(kept.note, 'kept shelf note');
+    assert.deepEqual(kept.tags, ['kept-tag']);
+    assert.equal(kept.scope, 'shelf');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#library-list .bookmark-row')?.textContent.includes('kept shelf note'));
+    assert.match(await page.locator('#library-list').innerText(), /kept-tag/);
+    assert.equal(session.requests.some(url => !url.startsWith(`http://127.0.0.1:${session.port}/`)), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
 });
