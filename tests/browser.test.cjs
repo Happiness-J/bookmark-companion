@@ -11276,15 +11276,6 @@ test('clearing data keeps protection and recounts duplicates and suggestions', {
     assert.equal(stored.since, 1);
     assert.equal(stored.profiles[0].name, 'Kept setup');
     await page.locator('[data-view="organize"]').click();
-    await page.waitForTimeout(500);
-    const probe = await page.evaluate(() => ({
-      view: document.querySelector('[data-view].active, .nav-button.active')?.textContent || '',
-      count: document.querySelector('#suggestion-count')?.textContent || '',
-      organize: document.querySelector('#organize-count')?.innerText || '',
-      list: (document.querySelector('#organize-list')?.innerText || '').slice(0, 400),
-      progress: (document.querySelector('#analysis-progress')?.innerText || '').slice(0, 400),
-    }));
-    throw new Error('ORGANIZE ' + JSON.stringify(probe));
     await page.waitForFunction(() => (document.querySelector('#suggestion-count')?.textContent || '') === '0');
     assert.match(await page.locator('#organize-count').innerText(), /另外 2 条不能移动或删除/);
     await page.locator('[data-view="duplicates"]').click();
@@ -36515,13 +36506,24 @@ test('semantic index rebuild drops a deleted bookmark, keeps a usable index when
     await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
     await page.locator('#library-semantic').click();
     await page.locator('#build-index').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
     await page.clickConfirm(true);
-    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#semantic-status')?.textContent || '';
+      return text.includes('Index finished.')
+        && text.includes('Looked at 2 of 2.')
+        && text.includes('Newly saved 0 in total.')
+        && text.includes('Kept 2 already saved in total.')
+        && text.includes('This model has 3 saved rows.');
+    });
     const rebuilt = await status();
     const rowsAfterDelete = await storedRows();
-    const claimed = rebuilt.match(/(\d+) saved rows/);
-    assert.ok(claimed, rebuilt);
-    assert.equal(Number(claimed[1]), rowsAfterDelete, rebuilt);
+    assert.equal(rowsAfterDelete, 3);
+    assert.match(rebuilt, /Index finished\./);
+    assert.match(rebuilt, /Looked at 2 of 2\./);
+    assert.match(rebuilt, /Newly saved 0 in total\./);
+    assert.match(rebuilt, /Kept 2 already saved in total\./);
+    assert.match(rebuilt, /This model has 3 saved rows/);
     await page.locator('#semantic-query').fill('harbor');
     await page.locator('#semantic-search').click();
     await page.clickConfirm(true);
@@ -36551,32 +36553,77 @@ test('semantic index rebuild drops a deleted bookmark, keeps a usable index when
     assert.doesNotMatch(failed, /no matches/i);
     const rowsDuringFailure = await storedRows();
     assert.equal(rowsDuringFailure, rowsAfterDelete);
+    // Search sends the query again. Leave the failed endpoint before that request.
+    await page.evaluate(() => { window.testFailAfter = 0; });
     await page.locator('#semantic-query').fill('lantern');
     await page.locator('#semantic-search').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
     await page.clickConfirm(true);
-    await page.waitForFunction(() => (document.querySelector('#semantic-results')?.innerText || '').includes('Kept lantern'));
-    assert.equal((await titles()).includes('Kept lantern'), true);
-    assert.equal((await titles()).includes('Gone harbor'), false);
+    await page.waitForFunction(rows => {
+      const text = document.querySelector('#semantic-status')?.textContent || '';
+      const listed = [...document.querySelectorAll('#semantic-results .bookmark-title')].map(node => node.textContent);
+      return listed.length === 2
+        && listed[0] === 'Kept lantern'
+        && listed[1] === 'Other reed'
+        && text.includes('The index is not finished.')
+        && text.includes('The index did not finish.')
+        && text.includes('Looked at 0 of 3.')
+        && text.includes('Showing 2.')
+        && text.includes('2 of 3 indexable bookmarks still match')
+        && text.includes('The search text was sent to this service.')
+        && text.includes(`This model has ${rows} saved rows`);
+    }, rowsAfterDelete);
+    assert.deepEqual(await titles(), ['Kept lantern', 'Other reed']);
     const during = await status();
-    assert.match(during, /not finished|did not finish|incomplete/);
-    assert.doesNotMatch(during, /no matches/i);
-    await page.evaluate(() => { window.testFailAfter = 0; });
+    assert.match(during, /The index is not finished\./);
+    assert.match(during, /The index did not finish\./);
+    assert.match(during, /Looked at 0 of 3\./);
+    assert.match(during, /Showing 2\./);
+    assert.match(during, /2 of 3 indexable bookmarks still match/);
+    assert.match(during, /The search text was sent to this service/);
+    assert.match(during, new RegExp(`This model has ${rowsAfterDelete} saved rows`));
+    assert.doesNotMatch(during, /no matches|nothing matches|Nothing is listed/i);
     const beforeResume = await embedCount();
     await page.locator('#build-index').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
     await page.clickConfirm(true);
-    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#semantic-status')?.textContent || '';
+      return text.includes('Index finished.')
+        && text.includes('Looked at 3 of 3.')
+        && text.includes('Newly saved 1 in total.')
+        && text.includes('Kept 2 already saved in total.')
+        && text.includes('This model has 4 saved rows.');
+    });
     const resumedRows = await storedRows();
     const resumed = await status();
-    assert.match(resumed, new RegExp(`${resumedRows} saved rows`));
-    assert.ok(resumedRows >= rowsAfterDelete);
+    assert.equal(resumedRows, rowsAfterDelete + 1);
+    assert.match(resumed, /Index finished\./);
+    assert.match(resumed, /Looked at 3 of 3\./);
+    assert.match(resumed, /Newly saved 1 in total\./);
+    assert.match(resumed, /Kept 2 already saved in total\./);
+    assert.match(resumed, /This model has 4 saved rows/);
     const sentForNew = (await embedCount()) - beforeResume;
+    assert.equal(sentForNew, 1);
     await page.locator('#build-index').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
     await page.clickConfirm(true);
-    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#semantic-status')?.textContent || '';
+      return text.includes('Index finished.')
+        && text.includes('Newly saved 0 in total.')
+        && text.includes('Kept 3 already saved in total.')
+        && text.includes('Looked at 3 of 3.')
+        && text.includes('This model has 4 saved rows.');
+    });
     const again = await status();
     const againRows = await storedRows();
     assert.equal(againRows, resumedRows);
-    assert.match(again, new RegExp(`${againRows} saved rows`));
+    assert.match(again, /Index finished\./);
+    assert.match(again, /Newly saved 0 in total\./);
+    assert.match(again, /Kept 3 already saved in total\./);
+    assert.match(again, /Looked at 3 of 3\./);
+    assert.match(again, /This model has 4 saved rows/);
     assert.equal((await embedCount()) - beforeResume - sentForNew, 0);
     await page.locator('#semantic-query').fill('lantern');
     await page.locator('#semantic-search').click();
@@ -36755,6 +36802,165 @@ test('folder analysis sends only that folder and a later global run does not kee
     assert.equal(sentHeld, false);
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('a data backup cannot be imported back: the backup file and a truncated copy say not a bookmark file, the wiped state and changed settings stay untouched, and a cut HTML file only appends', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, [{ id: '0', title: '', children: [
+      { id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+        { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+          { id: 'kept', title: 'Kept page', url: 'https://p448.example/kept', parentId: 'shelf', index: 0, dateAdded: 1767225600000 },
+          { id: 'inner', title: 'Inner page', url: 'https://p448.example/inner', parentId: 'shelf', index: 1, dateAdded: 1767225601000 },
+        ] },
+        { id: 'loose', title: 'Loose page', url: 'https://p448.example/loose', parentId: '1', index: 0, dateAdded: 1767225602000 },
+      ] },
+    ] }]);
+    await context.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => chrome.storage.local.set({
+      metadata: {
+        kept: { note: 'pond note', tags: ['maple', 'cedar'] },
+        loose: { note: 'loose note', tags: ['loose'] },
+      },
+      librarySort: 'title',
+      searchEngines: ['bing'],
+      analysisPageContent: true,
+    }));
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.equal(await page.locator('#engine-bing').isChecked(), true);
+    assert.equal(await page.locator('#engine-google').isChecked(), false);
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
+    assert.match(await page.locator('#library-count').innerText(), /3/);
+    const stateNow = () => page.evaluate(() => {
+      const walk = node => node.url ? [{ id: node.id, title: node.title, url: node.url, parent: node.parentId }] : (node.children || []).flatMap(walk);
+      const data = window.testData;
+      return {
+        bookmarks: walk(window.testTree[0]),
+        metadata: structuredClone(data.metadata || {}),
+        librarySort: data.librarySort,
+        searchEngines: structuredClone(data.searchEngines || []),
+        analysisPageContent: data.analysisPageContent,
+        importReportAt: (data.importReport && data.importReport.at) || 0,
+      };
+    });
+    // A failed import is recorded as the import notice the page shows;
+    // the persistent state that must stay untouched is everything else.
+    const persistentState = state => { const { importReportAt, ...rest } = state; return rest; }
+    // The only backup surface: exporting the extension data. The file is
+    // honest about what it carries: notes and tags yes, settings no.
+    await page.locator('[data-view="settings"]').click();
+    const dataDownload = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const downloaded = await dataDownload;
+    await page.evaluate(filename => {
+      window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }];
+    }, downloaded.suggestedFilename());
+    const dataFile = await downloaded.createReadStream();
+    const chunks = [];
+    for await (const chunk of dataFile) chunks.push(chunk);
+    const backup = Buffer.concat(chunks).toString('utf8');
+    const payload = JSON.parse(backup);
+    assert.equal(payload.metadata.kept.note, 'pond note');
+    assert.deepEqual(payload.metadata.kept.tags, ['maple', 'cedar']);
+    assert.equal(payload.metadata.loose.note, 'loose note');
+    for (const key of ['language', 'librarySort', 'searchEngines', 'analysisPageContent', 'theme']) {
+      assert.equal(key in payload, false, `the backup must not carry ${key}`);
+    }
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('This JSON file has'));
+    assert.match(await page.locator('#toast').innerText(), /This JSON file has 2 with a note, 0 with a summary and 2 with tags/);
+    // A user then wipes the state the same way the settings page does.
+    await page.locator('#clear-data').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#action-confirm .button.primary').click();
+    await page.waitForFunction(() => window.testData.metadata && Object.keys(window.testData.metadata).length === 0);
+    const wiped = await stateNow();
+    assert.equal(wiped.bookmarks.length, 3);
+    assert.deepEqual(wiped.metadata, {});
+    assert.equal(wiped.librarySort, 'title');
+    assert.deepEqual(wiped.searchEngines, ['bing']);
+    assert.equal(wiped.analysisPageContent, true);
+    const offerImport = async text => {
+      const before = await stateNow();
+      await page.locator('[data-view="settings"]').click();
+      await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, text);
+      await page.locator('#import-bookmarks').click();
+      await page.waitForFunction(stamp => {
+        const report = window.testData.importReport;
+        return report && report.at > stamp;
+      }, before.importReportAt);
+      return stateNow();
+    };
+    // The backup file has no import back: through the only import surface it
+    // is named not a bookmark file, and the wiped state stays untouched.
+    const afterBackup = await offerImport(backup);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('not a bookmark file'));
+    const backupToast = await page.locator('#toast').innerText();
+    assert.match(backupToast, /This file is not a bookmark file, so nothing was imported/);
+    assert.match(backupToast, /The library count stays 3 bookmarks/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    assert.match(await page.locator('#import-notice').innerText(), /not a bookmark file/);
+    assert.match(await page.locator('#import-notice').innerText(), /Folder rules were not changed/);
+    assert.deepEqual(persistentState(afterBackup), persistentState(wiped));
+    // The corrupted case: the same backup truncated in half.
+    const afterTruncated = await offerImport(backup.slice(0, Math.floor(backup.length / 2)));
+    const truncatedToast = await page.locator('#toast').innerText();
+    assert.match(truncatedToast, /This file is not a bookmark file, so nothing was imported/);
+    assert.match(truncatedToast, /The library count stays 3 bookmarks/);
+    assert.deepEqual(persistentState(afterTruncated), persistentState(wiped));
+    // A netscape file cut before its header is also not a bookmark file.
+    const cutNoHeader = ['<TITLE>Bookmarks</TITLE>', '<H1>Bookmarks</H1>', '<DL><p>', '    <DT><A HREF="https://p448.example/alpha">Alpha</A>', '</DL><p>'].join('\n');
+    const afterCut = await offerImport(cutNoHeader);
+    assert.match(await page.locator('#toast').innerText(), /This file is not a bookmark file, so nothing was imported/);
+    assert.deepEqual(persistentState(afterCut), persistentState(wiped));
+    // A netscape file cut after a clean boundary only appends: the wiped
+    // notes, the changed settings and the three bookmarks stay as they are.
+    const cutAfterEntries = ['<!DOCTYPE NETSCAPE-Bookmark-file-1>', '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">', '<TITLE>Bookmarks</TITLE>', '<H1>Bookmarks</H1>', '<DL><p>', '    <DT><H3>Shelf</H3>', '    <DL><p>', '        <DT><A HREF="https://p448.example/alpha">Alpha</A>', '        <DT><A HREF="https://p448.example/beta">Beta</A>'].join('\n');
+    const afterAppend = await offerImport(cutAfterEntries);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Import finished'));
+    const appendToast = await page.locator('#toast').innerText();
+    assert.match(appendToast, /Import finished\. 2 added/);
+    assert.match(appendToast, /The library now has 5 bookmarks/);
+    assert.equal(afterAppend.bookmarks.length, 5);
+    for (const id of ['kept', 'inner', 'loose']) {
+      assert.ok(afterAppend.bookmarks.some(item => item.id === id), `bookmark ${id} must stay`);
+    }
+    assert.deepEqual(afterAppend.metadata, {});
+    assert.equal(afterAppend.librarySort, 'title');
+    assert.deepEqual(afterAppend.searchEngines, ['bing']);
+    assert.equal(afterAppend.analysisPageContent, true);
+    await page.locator('[data-view="library"]').click();
+    assert.match(await page.locator('#library-count').innerText(), /5/);
+    assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
