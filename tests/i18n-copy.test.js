@@ -761,6 +761,9 @@ test('plugin data export names history titles and says it is not the whole libra
     assert.match(copy, language === 'zh' ? /再导入 HTML 书签也不会改/ : /importing an HTML bookmark file does not change/);
     assert.match(shown(language, 'exportUnconfirmed'), /\{file\}/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /读不回来/ : /cannot be read back/);
+    assert.match(shown(language, 'exportUnconfirmed'), /\{bookmarks\}/);
+    assert.match(shown(language, 'exportUnconfirmed'), /\{folders\}/);
+    assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /这次书签导出有 \{bookmarks\} 条书签、\{folders\} 个目录/ : /This bookmark export has \{bookmarks\} and \{folders\}/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /书签 HTML 里有标题、网址、目录和日期，没有笔记、摘要和标签/ : /bookmark HTML file has titles, addresses, folders and dates, not notes, summaries or tags/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /插件数据文件里有这些笔记、摘要和标签/ : /extension data file has those notes, summaries and tags/);
     assert.match(shown(language, 'exportUnconfirmed'), language === 'zh' ? /重复网址按每条书签各写一次/ : /repeated address is written once for each bookmark/);

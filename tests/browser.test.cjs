@@ -38311,7 +38311,8 @@ test('empty library first open stays honest, keeps the first bookmark, and retur
       await page.locator('#toast', { hasText: zh ? '如果下载列表里没有这个名字' : 'download list does not show' }).waitFor();
       const saved = await page.locator('#toast').innerText();
       assert.match(saved, /bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.html/);
-      assert.doesNotMatch(saved, zh ? /0 条书签、0 个目录|已导入|新增了/ : /0 bookmarks and 0 folders|imported|added \d+ bookmark/);
+      assert.match(saved, zh ? /这次书签导出有 0 条书签、0 个目录/ : /This bookmark export has 0 bookmarks and 0 folders/);
+      assert.doesNotMatch(saved, zh ? /已导入|新增了/ : /imported|added \d+ bookmark/);
       const afterEmptyActions = await counts();
       assert.equal(afterEmptyActions.bookmarks, 0);
       assert.equal(afterEmptyActions.folders, 0);
