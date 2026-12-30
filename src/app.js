@@ -4131,8 +4131,9 @@ function renderLibrary() {
   const keptStillSaved = keptSelectionId && allBookmarks.some(item => item.id === keptSelectionId);
   if (query && list.length && keptStillSaved) {
     const nextIndex = list.findIndex(item => item.id === keptSelectionId);
-    const anchor = nextIndex >= 0 ? nextIndex : Math.min(Math.max(previousIndex, 0), list.length - 1);
-    for (let step = 0; step <= anchor; step += 1) selectionState.move('ArrowDown');
+    if (nextIndex >= 0) {
+      for (let step = 0; step <= nextIndex; step += 1) selectionState.move('ArrowDown');
+    }
   }
   libraryHighlightId = query && selectionState.index >= 0 ? list[selectionState.index]?.id || '' : '';
   const matchedFolders = query ? searchFolders(query, searchAll ? allFolders : scopedFolders) : [];

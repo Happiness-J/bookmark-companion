@@ -37464,3 +37464,70 @@ test('settings stay after refresh, follow the language, and go back to defaults 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('keyboard selection stays on the same bookmark when the list redraws, and typing in another field does not move it', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'oak', title: 'Oak maple', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'reed', title: 'Reed maple', url: 'https://sample.test/reed', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'elm', title: 'Elm cedar', url: 'https://sample.test/elm', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+      { id: 'pine', title: 'Pine maple', url: 'https://sample.test/pine', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const selectedId = () => page.evaluate(() => document.querySelector('#library-list [aria-selected="true"]')?.dataset.bookmarkId || '');
+  const rowIds = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-row')].map(row => row.dataset.bookmarkId));
+  const choose = async id => {
+    await page.locator('#search-input').focus();
+    for (let step = 0; step < 6 && await selectedId() !== id; step += 1) await page.keyboard.press('ArrowDown');
+    assert.equal(await selectedId(), id);
+  };
+  try {
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('maple');
+    await page.locator('#library-list .bookmark-row').nth(2).waitFor();
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    assert.deepEqual(await rowIds(), ['oak', 'pine', 'reed']);
+    await choose('pine');
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('cedar');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-row')].map(row => row.dataset.bookmarkId).join() === 'elm');
+    assert.equal(await selectedId(), '');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await selectedId(), 'elm');
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('maple');
+    await page.locator('#library-list .bookmark-row').nth(2).waitFor();
+    await choose('reed');
+    const order = await rowIds();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.deepEqual(await rowIds(), order);
+    assert.equal(await selectedId(), 'reed');
+    const noteButton = page.locator('#library-list .bookmark-row[data-bookmark-id="oak"]').getByRole('button', { name: '加笔记' });
+    await noteButton.focus();
+    await page.keyboard.press('Enter');
+    const note = page.locator('[data-note-editor="oak"] textarea');
+    await note.waitFor();
+    await page.keyboard.type('ArrowDown still a note');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    assert.equal(await note.inputValue(), 'ArrowDown still a note\n');
+    assert.equal(await selectedId(), 'reed');
+    assert.equal(await note.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('[data-note-editor="oak"]').count(), 1);
+    assert.equal(await page.evaluate(() => document.querySelector('#action-confirm') == null), true);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#search-input').inputValue(), 'maple');
+    assert.equal(await selectedId(), '');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
