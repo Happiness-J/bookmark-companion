@@ -9702,8 +9702,9 @@ async function checkLinks() {
     rememberRunningHealth(progressDetail(stopped));
   };
   paintProgress();
+  let settled = false;
   const settle = async bookmark => {
-    if (run.signal.aborted) return;
+    if (settled || run.signal.aborted) return;
     try { await verifyLiveBookmarks([bookmark],{noCheck:true,noCloud:false}); }
     catch (error) {
       if (run.signal.aborted) return;
@@ -9720,8 +9721,14 @@ async function checkLinks() {
     inFlight += 1;
     openIds.add(bookmark.id);
     paintProgress();
-    const result = await checkLink(bookmark,{signal:run.signal,history:checks[bookmark.id] && checks[bookmark.id].status !== 'not-checked' ? checks[bookmark.id] : undefined});
-    if (result.reason === 'aborted' || run.signal.aborted) { paintProgress(); return; }
+    let result;
+    try {
+      result = await checkLink(bookmark,{signal:run.signal,history:checks[bookmark.id] && checks[bookmark.id].status !== 'not-checked' ? checks[bookmark.id] : undefined});
+    } catch (error) {
+      if (settled || run.signal.aborted) return;
+      throw error;
+    }
+    if (settled || result.reason === 'aborted' || run.signal.aborted) { if (!settled) paintProgress(); return; }
     inFlight = Math.max(0, inFlight - 1);
     openIds.delete(bookmark.id);
     counts = tallyHealthCheck(counts, healthCheckOutcome(result));
@@ -9739,8 +9746,11 @@ async function checkLinks() {
       await settle(items[index]);
     }
   });
-  await Promise.all(workers);
-  const stopped = run.signal.aborted;
+  const stopped = await new Promise(resolve => {
+    run.signal.addEventListener('abort', () => resolve(true), { once: true });
+    Promise.all(workers).then(() => resolve(run.signal.aborted));
+  });
+  settled = true;
   const progressHold = $('#check-progress');
   const finishScope = runScopeId;
   if (progressHold) {

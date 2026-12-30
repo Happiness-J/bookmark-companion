@@ -35533,3 +35533,158 @@ test('combined folder, tag, added-since and text filters stay AND and name an em
   }
 });
 
+test('a stopped link check stays partial when a late answer arrives, and the next run finishes the whole set', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const total = 24;
+    const children = [];
+    for (let index = 0; index < total; index += 1) {
+      children.push({ id: `late${index}`, title: `Late ${index}`, url: `https://late.example/${index}`, parentId: '1', index });
+    }
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(chromeMock, [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children }] }]);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.evaluate(count => {
+      window.permissionDecision = true;
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      window.testLate = [];
+      window.testHeld = [];
+      window.testHold = true;
+      window.testFinishedAfterStop = 0;
+      const real = window.fetch;
+      window.fetch = (url, options) => {
+        const href = String(url);
+        if (href.startsWith('http://127.0.0.1') || href.startsWith('http://localhost')) return real(url, options);
+        window.testRequests.push({ url: href });
+        return new Promise(resolveFetch => {
+          const finish = () => {
+            if (options?.signal?.aborted) window.testFinishedAfterStop += 1;
+            else resolveFetch(new Response('', { status: 200, headers: { 'content-type': 'text/plain' } }));
+          };
+          if (window.testHold) window.testHeld.push(finish);
+          else finish();
+        });
+      };
+    }, total);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), new RegExp(`${total} bookmarks`));
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => (window.testHeld || []).length >= 4);
+    await page.evaluate(() => { window.testHeld.splice(0, 4).forEach(finish => finish()); });
+    await page.waitForFunction(() => (window.testHeld || []).length >= 4);
+    await page.evaluate(() => { window.testHeld.splice(0, 4).forEach(finish => finish()); });
+    await page.waitForFunction(count => {
+      const text = document.querySelector('#check-progress')?.textContent || '';
+      const match = text.match(/Checking (\d+) \/ (\d+)/);
+      return match && Number(match[2]) === count && Number(match[1]) >= 8 && Number(match[1]) < count && /still waiting/.test(text);
+    }, total);
+    const mid = await page.locator('#check-progress').innerText();
+    const checked = Number(mid.match(/Checking (\d+) \/ (\d+)/)[1]);
+    assert.ok(checked >= 8 && checked < total, mid);
+    assert.match(mid, /still waiting/);
+    assert.doesNotMatch(mid, /Check stopped|Check finished/);
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => (document.querySelector('#check-progress')?.textContent || '').includes('Check stopped'));
+    const released = await page.evaluate(() => {
+      const waiting = window.testHeld.splice(0);
+      window.testHold = false;
+      waiting.forEach(finish => finish());
+      return waiting.length;
+    });
+    assert.ok(released >= 1);
+    await page.waitForTimeout(400);
+    const stopped = await page.locator('#check-progress').innerText();
+    const savedNow = await page.evaluate(() => {
+      const values = Object.values(window.testData.checks || {});
+      return {
+        online: values.filter(item => item && item.status === 'online').length,
+        waiting: values.filter(item => item && item.status === 'not-checked').length,
+        other: values.filter(item => item && item.status && item.status !== 'online' && item.status !== 'not-checked').map(item => item.status),
+      };
+    });
+    assert.deepEqual(savedNow.other, []);
+    assert.equal(savedNow.online, checked);
+    assert.match(stopped, /Check stopped/);
+    assert.match(stopped, /partial/i);
+    const stoppedCounts = stopped.match(/Checked (\d+) \/ (\d+)/);
+    assert.ok(stoppedCounts, stopped);
+    assert.equal(Number(stoppedCounts[2]), total);
+    assert.equal(Number(stoppedCounts[1]), checked);
+    assert.match(stopped, new RegExp(`${total - checked} bookmarks were not checked this time`));
+    assert.match(stopped, /Finished results stay/);
+    assert.match(stopped, /This check did not delete a bookmark/);
+    assert.match(stopped, new RegExp(`Looked at ${checked} bookmarks, and every one answered`));
+    const saved = await page.evaluate(() => window.testData.checks);
+    const finished = Object.values(saved).filter(item => item && item.status && item.status !== 'not-checked');
+    const waiting = Object.values(saved).filter(item => item && item.status === 'not-checked');
+    assert.equal(finished.length, checked);
+    assert.equal(waiting.length, total - checked);
+    assert.equal(finished.length + waiting.length, total);
+    assert.equal(finished.filter(item => item.status === 'online').length, checked);
+    const lateWrites = await page.evaluate(() => window.testFinishedAfterStop);
+    assert.ok(lateWrites >= 1);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('[data-view="health"]').click();
+    const returned = await page.locator('#check-progress').innerText();
+    assert.match(returned, /Check stopped/);
+    assert.match(returned, /partial/i);
+    assert.match(returned, new RegExp(`Checked ${checked} / ${total}`));
+    const afterLeave = await page.evaluate(() => Object.values(window.testData.checks).filter(item => item && item.status === 'online').length);
+    assert.equal(afterLeave, checked);
+    const beforeRerun = await page.evaluate(() => {
+      window.testLate = [];
+      window.testHeld = [];
+      window.testHold = false;
+      window.testFinishedAfterStop = 0;
+      return window.testRequests.filter(item => String(item.url).includes('late.example')).length;
+    });
+    await page.locator('#check-links').click();
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), new RegExp(`${total} bookmarks`));
+    assert.match(await dialog.innerText(), new RegExp(`${total - checked} older bookmarks in the same scope have no result yet and are opened too`));
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(count => /Check finished/.test(document.querySelector('#check-progress')?.textContent || '') && new RegExp(`Looked at ${count} bookmarks`).test(document.querySelector('#check-progress')?.textContent || ''), total - checked, { timeout: 20000 });
+    const again = await page.locator('#check-progress').innerText();
+    assert.match(again, /Check finished/);
+    assert.doesNotMatch(again, /Check stopped|partial/i);
+    assert.match(again, new RegExp(`This scope has ${total} bookmarks`));
+    assert.match(again, new RegExp(`Looked at ${total - checked} bookmarks, skipped ${checked} bookmarks, could not check 0`));
+    const complete = await page.evaluate(() => Object.values(window.testData.checks).filter(item => item && item.status === 'online').length);
+    assert.equal(complete, total);
+    const opened = await page.evaluate(before => window.testRequests.filter(item => String(item.url).includes('late.example')).length - before, beforeRerun);
+    assert.equal(opened, total - checked);
+    const tallies = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
+    assert.equal(tallies.reduce((sum, value) => sum + value, 0), total);
+    assert.equal(tallies[0], total);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+

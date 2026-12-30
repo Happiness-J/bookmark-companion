@@ -132,10 +132,14 @@ export async function checkLink(bookmark, { signal, history } = {}) {
       method: 'HEAD', credentials: 'omit', redirect: 'manual', cache: 'no-store',
       referrer: '', referrerPolicy: 'no-referrer', signal: controller.signal
     });
-    const response = await Promise.race([request, interrupted]);
-    if (signal?.aborted) return skipped(previous, 'aborted');
+    const response = await Promise.race([
+      request.then(value => ({ kind: 'response', value }), error => ({ kind: 'error', error })),
+      interrupted.then(() => ({ kind: 'stopped' }))
+    ]);
     if (timedOut) return record(previous, { status: 'unreachable', reason: 'timeout' });
-    return record(previous, classify(response));
+    if (signal?.aborted || response.kind === 'stopped') return skipped(previous, 'aborted');
+    if (response.kind === 'error') throw response.error;
+    return record(previous, classify(response.value));
   } catch (error) {
     if (signal?.aborted) return skipped(previous, 'aborted');
     if (timedOut) return record(previous, { status: 'unreachable', reason: 'timeout' });
@@ -354,13 +358,15 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     ? (zh ? `这句是「${named}」的检查。` : `This line is for “${named}”. `)
     : '';
   if (stopped === true) {
+    const progress = `${zh ? '已查' : 'Checked'} ${handled} / ${planned}. `;
+    const partial = notChecked ? (zh ? '这次是部分结果。' : 'This result is partial. ') : '';
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
       : (notChecked ? `${englishHealthCount(notChecked, 'bookmark')} ${notChecked === 1 ? 'was' : 'were'} not checked this time. Finished results stay.` : 'Finished results stay.');
     const again = zh
       ? '再点一次会重新检查这个范围，不会接着这次没查完的请求。这次检查没有删除书签。'
       : 'Checking again starts this scope over. It does not continue the requests that were still open. This check did not delete a bookmark.';
-    return zh ? `${namedLine}检查已停下。${counts}。${waiting}${again}` : `${namedLine}Check stopped. ${counts}. ${waiting} ${again}`;
+    return zh ? `${namedLine}检查已停下。${partial}${progress}${counts}。${waiting}${again}` : `${namedLine}Check stopped. ${partial}${progress}${counts}. ${waiting} ${again}`;
   }
   if (stopped === false) {
     const rest = beyondLimit
