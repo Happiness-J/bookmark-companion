@@ -36431,3 +36431,151 @@ test('csv export of fake titles with commas, quotes, newlines and formula marks 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('semantic index rebuild drops a deleted bookmark, keeps a usable index when the endpoint fails, and stays the same when rebuilt again', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [{ id: 'shelf', title: 'Shelf', parentId: '1', children: [
+    { id: 'kept', title: 'Kept lantern', url: 'https://sample.test/kept', parentId: 'shelf', index: 0, dateAdded: 3 },
+    { id: 'gone', title: 'Gone harbor', url: 'https://sample.test/gone', parentId: 'shelf', index: 1, dateAdded: 2 },
+    { id: 'other', title: 'Other reed', url: 'https://sample.test/other', parentId: 'shelf', index: 2, dateAdded: 1 },
+  ] }] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.locator('#semantic-results .bookmark-title').allTextContents();
+  const status = () => page.locator('#semantic-status').innerText();
+  const embedCount = () => page.evaluate(() => window.testEmbeds);
+  const storedRows = () => page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('bookmark-companion-semantic-index');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('records', 'readonly');
+        const request = tx.objectStore('records').count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally { db.close(); }
+  });
+  try {
+    await page.evaluate(() => {
+      window.testEmbeds = 0;
+      window.testFailAfter = 0;
+      const native = window.__nativeFetch;
+      window.fetch = async (url, options) => {
+        const href = String(url);
+        window.testRequests.push({ url: href, body: options?.body || '' });
+        if (!href.startsWith('http://127.0.0.1:9/v1/embeddings')) return native(url, options);
+        const input = JSON.parse(options.body).input;
+        window.testEmbeds += input.length;
+        if (window.testFailAfter && window.testEmbeds > window.testFailAfter) {
+          return new Response(JSON.stringify({ error: { message: 'midway' } }), { status: 500, headers: { 'content-type': 'application/json' } });
+        }
+        const vector = text => text.includes('lantern') ? [1, 0, 0] : text.includes('harbor') ? [0, 1, 0] : [0, 0, 1];
+        return new Response(JSON.stringify({ data: input.map((item, index) => ({ index, embedding: vector(String(item)) })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#embedding-model').fill('local-fake');
+    await page.locator('#ai-key').fill('local-fake-key');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#library-semantic').click();
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const built = await status();
+    assert.match(built, /3 saved rows/);
+    assert.equal(await storedRows(), 3);
+    await page.locator('#semantic-query').fill('lantern');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#semantic-results')?.innerText || '').includes('Kept lantern'));
+    assert.equal((await titles()).includes('Kept lantern'), true);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      const gone = shelf.children.find(item => item.id === 'gone');
+      gone.title = 'Renamed harbor';
+      window.emitBookmark('changed');
+      shelf.children = shelf.children.filter(item => item.id !== 'gone');
+      window.emitBookmark('removed');
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    await page.locator('#library-semantic').click();
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const rebuilt = await status();
+    const rowsAfterDelete = await storedRows();
+    const claimed = rebuilt.match(/(\d+) saved rows/);
+    assert.ok(claimed, rebuilt);
+    assert.equal(Number(claimed[1]), rowsAfterDelete, rebuilt);
+    await page.locator('#semantic-query').fill('harbor');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /The search text was sent|was not sent/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const found = await titles();
+    assert.equal(found.includes('Gone harbor'), false);
+    assert.equal(found.includes('Renamed harbor'), false);
+    const dropped = await status();
+    assert.doesNotMatch(dropped, /no matches|nothing matches/i);
+    assert.match(dropped, new RegExp(`${rowsAfterDelete} saved rows`));
+    assert.match(dropped, /The search text was sent|Showing /);
+    await page.evaluate(() => {
+      const shelf = window.testTree[0].children[0].children.find(item => item.id === 'shelf');
+      shelf.children.push({ id: 'added', title: 'Added pine', url: 'https://sample.test/added', parentId: 'shelf', index: 2, dateAdded: 9 });
+      window.emitBookmark('created');
+      window.testFailAfter = window.testEmbeds;
+    });
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
+    await page.locator('#library-semantic').click();
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /did not finish|incomplete/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const failed = await status();
+    assert.match(failed, /did not finish|incomplete/);
+    assert.match(failed, /can still be searched/);
+    assert.doesNotMatch(failed, /no matches/i);
+    const rowsDuringFailure = await storedRows();
+    assert.equal(rowsDuringFailure, rowsAfterDelete);
+    await page.locator('#semantic-query').fill('lantern');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#semantic-results')?.innerText || '').includes('Kept lantern'));
+    assert.equal((await titles()).includes('Kept lantern'), true);
+    assert.equal((await titles()).includes('Gone harbor'), false);
+    const during = await status();
+    assert.match(during, /not finished|did not finish|incomplete/);
+    assert.doesNotMatch(during, /no matches/i);
+    await page.evaluate(() => { window.testFailAfter = 0; });
+    const beforeResume = await embedCount();
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const resumedRows = await storedRows();
+    const resumed = await status();
+    assert.match(resumed, new RegExp(`${resumedRows} saved rows`));
+    assert.ok(resumedRows >= rowsAfterDelete);
+    const sentForNew = (await embedCount()) - beforeResume;
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const again = await status();
+    const againRows = await storedRows();
+    assert.equal(againRows, resumedRows);
+    assert.match(again, new RegExp(`${againRows} saved rows`));
+    assert.equal((await embedCount()) - beforeResume - sentForNew, 0);
+    await page.locator('#semantic-query').fill('lantern');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#semantic-results')?.innerText || '').includes('Kept lantern'));
+    assert.equal((await titles()).includes('Gone harbor'), false);
+    assert.equal((await titles()).includes('Renamed harbor'), false);
+    assert.equal(session.requests.filter(url => url.startsWith('http') && !url.startsWith(`http://127.0.0.1:${session.port}/`) && !url.startsWith('http://127.0.0.1:9/')).length, 0);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});

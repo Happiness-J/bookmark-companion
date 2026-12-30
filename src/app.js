@@ -8692,7 +8692,10 @@ async function runSemanticAction(build) {
       const indexState = await getSemanticIndexState({store,baseUrl,model});
       const records = [];
       for await (const page of listSemanticIndex({store,baseUrl,model,bookmarks:indexItems,checkBatch})) records.push(...page);
-      if (!indexState.dimension || !indexState.state?.indexed) {
+      const savedRows = Number.isSafeInteger(indexState.records) ? indexState.records : null;
+      const keptFromEarlier = (indexState.state?.indexed || 0) + (indexState.state?.skipped || 0);
+      const hasSavedVectors = savedRows == null ? keptFromEarlier > 0 : savedRows > 0;
+      if (!indexState.dimension || !hasSavedVectors) {
         showSemanticStatus(language === 'zh'
           ? '这个模型还没有可搜索的索引，所以这次不搜索，也没有发送搜索词。先点「建立或继续索引」。书签没有改动。'
           : 'This model has no searchable index yet, so this search did not run and the search text was not sent. Choose “Build or resume index” first. Bookmarks were not changed.');
