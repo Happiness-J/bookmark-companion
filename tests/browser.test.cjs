@@ -37894,3 +37894,141 @@ test('analysis queue cancel leaves finished results restartable, and a mid-run f
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('duplicate and organize boundaries keep near matches, the chosen copy, and an honest partial tidy', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'loose', title: 'Loose', parentId: '1', children: [
+      { id: 'plain', title: 'Plain page', url: 'https://pair.example/same', parentId: 'loose', index: 0 },
+      { id: 'noted', title: 'Noted page', url: 'https://pair.example/same', parentId: 'loose', index: 1 },
+      { id: 'tagged', title: 'Tagged page', url: 'https://pair.example/same?b=1&a=2', parentId: 'loose', index: 2 },
+      { id: 'briefed', title: 'Briefed page', url: 'https://pair.example/same/', parentId: 'loose', index: 3 },
+      { id: 'same-words', title: 'Plain page', url: 'https://pair.example/other', parentId: 'loose', index: 4 },
+      { id: 'cloud', title: 'Cloud page', url: 'https://guide.example/cloud', parentId: 'loose', index: 5 },
+      { id: 'first', title: 'First page', url: 'https://guide.example/one', parentId: 'loose', index: 6 },
+      { id: 'second', title: 'Second page', url: 'https://guide.example/two', parentId: 'loose', index: 7 },
+      { id: 'third', title: 'Third page', url: 'https://guide.example/three', parentId: 'loose', index: 8 },
+      { id: 'held', title: 'Held page', url: 'https://guide.example/held', parentId: 'loose', index: 9 },
+    ] },
+    { id: 'home', title: 'Home', parentId: '1', children: [
+      { id: 'anchor', title: 'Anchor page', url: 'https://guide.example/home', parentId: 'home', index: 0 },
+    ] },
+    { id: 'gone', title: 'Gone', parentId: '1', children: [] },
+    { id: 'vault', title: 'Vault', parentId: '1', children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { lang: 'en', language: 'en' });
+  const page = session.page;
+  const place = () => page.evaluate(() => {
+    const found = {};
+    const walk = node => {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        noted: { note: 'keep this note' },
+        tagged: { tags: ['maple'] },
+        briefed: { summary: 'kept brief' },
+        cloud: { suggestedFolderId: 'home' },
+        first: { suggestedFolderId: 'home' },
+        second: { suggestedFolderId: 'gone' },
+        third: { suggestedFolderId: 'home' },
+      };
+      window.testData.protectionRules = {
+        vault: { protect: false, noCloud: true, noCheck: false, noSearch: false },
+        held: { protect: true, noCloud: false, noCheck: false, noSearch: false },
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const groups = await page.locator('#duplicates-list').innerText();
+    assert.match(groups, /Exact duplicate · 2/);
+    assert.match(groups, /Plain page/);
+    assert.match(groups, /Noted page/);
+    assert.equal(groups.includes('Tagged page'), false);
+    assert.equal(groups.includes('Briefed page'), false);
+    assert.equal(groups.includes('https://pair.example/other'), false);
+    assert.match(groups, /Showing 1 of 1 group/);
+    const exact = page.locator('.duplicate-group').filter({ hasText: 'Noted page' });
+    assert.equal(await exact.getByRole('radio', { name: 'Keep this one' }).first().isChecked(), true);
+    await exact.getByRole('radio', { name: 'Keep this one' }).nth(1).check();
+    await exact.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 1'));
+    const removed = await page.locator('#toast').innerText();
+    assert.match(removed, /This scope now has 10/);
+    assert.match(removed, /Duplicate groups were counted again: 0/);
+    assert.match(removed, /1 bookmark still has a note/);
+    assert.equal(await page.evaluate(() => {
+      const ids = [];
+      const walk = node => { if (node.url) ids.push(node.id); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return ids.includes('plain') || !ids.includes('noted');
+    }), false);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Duplicate groups were counted again: 1'));
+    const undone = await page.locator('#toast').innerText();
+    assert.match(undone, /This scope now has 11/);
+    assert.match(undone, /no note, summary or tags/);
+    const restored = await place();
+    const returned = Object.keys(restored).filter(id => id.startsWith('created-'));
+    assert.equal(returned.length, 1);
+    assert.equal(restored[returned[0]], 'loose');
+    assert.equal(restored.noted, 'loose');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Cloud page').waitFor();
+    const tidy = await page.locator('#organize-list').innerText();
+    assert.match(tidy, /Cloud page/);
+    assert.match(tidy, /First page/);
+    assert.match(tidy, /Second page/);
+    assert.match(tidy, /Third page/);
+    assert.equal(tidy.includes('Held page'), false);
+    assert.match(await page.locator('#organize-count').innerText(), /5 suggestions/);
+    assert.match(await page.locator('#organize-count').innerText(), /1 more cannot be moved or removed/);
+    await page.locator('#select-suggestions').click();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.evaluate(() => {
+      const bar = window.testTree[0].children[0];
+      bar.children = bar.children.filter(item => item.id !== 'gone');
+      const loose = bar.children.find(item => item.id === 'loose');
+      const first = loose.children.find(item => item.id === 'first');
+      const home = bar.children.find(item => item.id === 'home');
+      loose.children = loose.children.filter(item => item.id !== 'first');
+      first.parentId = 'home';
+      home.children.push(first);
+      home.children.forEach((item, index) => { item.index = index; });
+      loose.children.forEach((item, index) => { item.index = index; });
+    });
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#organize-result')?.innerText || '').includes('Moved 3. Skipped 2.'));
+    const result = await page.locator('#organize-result').innerText();
+    assert.match(result, /First page: This bookmark was deleted or moved before this batch reached it/);
+    assert.match(result, /Second page: That folder is no longer here, so this one stayed put/);
+    assert.match(result, /Accepted ones were moved\. Skipped ones stay where they are/);
+    assert.doesNotMatch(result, /Moved 5/);
+    assert.doesNotMatch(result, /One move still needs a look/);
+    const after = await place();
+    assert.equal(after.first, 'home');
+    assert.equal(after.second, 'loose');
+    assert.equal(after.held, 'loose');
+    assert.equal(after.cloud, 'home');
+    assert.equal(after.third, 'home');
+    assert.equal(after[returned[0]], 'loose');
+    await page.locator('#skip-shown-suggestions').click();
+    await page.waitForFunction(() => /Skipped/.test(document.querySelector('#toast')?.textContent || ''));
+    const skipped = await page.locator('#toast').innerText();
+    assert.match(skipped, /Skipped/);
+    assert.match(skipped, /stay where they are/);
+    assert.match(skipped, /Nothing was moved/);
+    await page.waitForFunction(() => /Nothing to tidy/.test(document.querySelector('#organize-list')?.innerText || ''));
+    assert.deepEqual(await place(), after);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
