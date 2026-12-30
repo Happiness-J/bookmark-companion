@@ -4191,7 +4191,7 @@ function renderLibrary() {
     : '';
   const countExtra = `${folderCount ? ` · ${folderCount}` : ''}${protectedCount}${protectedTargets}${failedCount}${duplicateCount}${recentOnly ? ` · ${t('recentHint')}` : ''}${query ? ` · ${t('librarySortPaused')} · ${t('libraryKeyboardHint')}` : ''}`;
   const listed = Math.min(list.length, displayLimit);
-  const counted = resultPopulationTotal(query, recentOnly, pool, newBookmarkSet, countTotal);
+  const counted = query ? list.length : resultPopulationTotal(query, recentOnly, pool, newBookmarkSet, countTotal);
   const base = listed < list.length
     ? (searchAll
       ? `${t('libraryListed', { listed, matched: list.length })} · ${t('libraryCountShown', { shown: list.length, total: counted })}`
@@ -4228,7 +4228,16 @@ function renderLibrary() {
         ? (language === 'zh' ? '搜索页提醒开着，和设置里一致。' : 'Search-page reminders are on, matching Settings.')
         : (language === 'zh' ? '搜索页提醒关着，和设置里一致。这里仍按标题、网址、目录、笔记、摘要和标签来找。' : 'Search-page reminders are off, matching Settings. This search still looks through titles, addresses, folders, notes, summaries and tags.');
       const startedEmpty = searchStartedLine(language === 'zh');
-      container.append(el('div', 'empty', `${recentOnly ? t('libraryEmptySearchRecent') : t('libraryEmptySearch')} ${reminderLine}${startedEmpty ? ` ${startedEmpty}` : ''}`));
+      const folderNamed = libraryScopeFolder();
+      const activeFilters = [
+        language === 'zh' ? `搜索词「${query}」` : `the search word “${query}”`,
+        ...(recentOnly ? [language === 'zh' ? '授权后新添加' : 'added since access'] : []),
+        ...(!searchAll && folderNamed ? [language === 'zh' ? `目录「${libraryScopePath()}」` : `the folder “${libraryScopePath()}”`] : []),
+      ];
+      const activeLine = language === 'zh'
+        ? `现在还开着：${activeFilters.join('、')}。`
+        : `Still on: ${activeFilters.join(', ')}.`;
+      container.append(el('div', 'empty', `${recentOnly ? t('libraryEmptySearchRecent') : t('libraryEmptySearch')} ${activeLine} ${reminderLine}${startedEmpty ? ` ${startedEmpty}` : ''}`));
       const actions = el('div', 'button-row');
       const clearSearch = el('button', 'button subtle small-button', language === 'zh' ? '清空搜索' : 'Clear search');
       clearSearch.type = 'button';

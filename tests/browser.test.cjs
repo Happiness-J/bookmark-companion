@@ -35433,3 +35433,103 @@ test('meaning search before an index exists says the index is missing, including
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+test('combined folder, tag, added-since and text filters stay AND and name an empty result', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const cutoff = 1700000000000;
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+        { id: 'atlas', title: 'Atlas notes', url: 'https://filters.example/atlas', parentId: 'shelf', index: 0, dateAdded: cutoff + 2 },
+        { id: 'old-atlas', title: 'Atlas archive', url: 'https://filters.example/old-atlas', parentId: 'shelf', index: 1, dateAdded: cutoff - 5 },
+        { id: 'plain', title: 'Plain shelf', url: 'https://filters.example/plain', parentId: 'shelf', index: 2, dateAdded: cutoff + 3 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+        { id: 'aside', title: 'Atlas drawer', url: 'https://filters.example/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 4 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(cutoffValue => { window.testGrantDefault = true; window.testData = { newBookmarksSince: cutoffValue, language: 'en', metadata: {
+      atlas: { tags: ['cedar'] },
+      'old-atlas': { tags: ['cedar'] },
+      aside: { tags: ['cedar'] },
+      plain: { tags: ['maple'] },
+    } }; }, cutoff);
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    const port = server.address().port;
+    const titles = async () => (await page.locator('#library-list .bookmark-title').allTextContents()).map(item => item.trim());
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('atlas');
+    await page.locator('#new-only').check();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-title').length === 1 && document.querySelector('#library-list .bookmark-title')?.textContent === 'Atlas notes');
+    assert.deepEqual(await titles(), ['Atlas notes']);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    const counted = await page.locator('#library-count').innerText();
+    assert.match(counted, /Showing 1 of 1/);
+    assert.match(counted, /Added since access/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Only “Bookmarks bar \/ Shelf”/);
+    assert.match(await page.locator('#library-list').innerText(), /tag/i);
+    assert.equal(await page.locator('#search-input').inputValue(), 'atlas');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    await page.locator('#new-only').uncheck();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).sort().join('|') === 'Atlas archive|Atlas notes');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 2 of 2/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Atlas drawer'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain shelf'), false);
+    assert.equal(await page.locator('#new-only').isChecked(), false);
+    assert.equal(await page.locator('#search-input').inputValue(), 'atlas');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Only “Bookmarks bar \/ Shelf”/);
+    await page.locator('#new-only').check();
+    await page.locator('#search-input').fill('missing-word');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelector('#library-list .empty'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    const empty = await page.locator('#library-list .empty').innerText();
+    assert.match(empty, /missing-word/);
+    assert.match(empty, /Bookmarks bar \/ Shelf/);
+    assert.match(empty, /added since access/i);
+    assert.match(empty, /Still on/);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 0 of 0/);
+    await page.locator('#new-only').uncheck();
+    await page.waitForFunction(() => document.querySelector('#new-only')?.checked === false && document.querySelector('#library-list .empty'));
+    const afterRecent = await page.locator('#library-list .empty').innerText();
+    assert.match(afterRecent, /missing-word/);
+    assert.match(afterRecent, /Bookmarks bar \/ Shelf/);
+    assert.match(afterRecent, /Still on/);
+    assert.doesNotMatch(afterRecent, /added since access/i);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 0 of 0/);
+    assert.equal(await page.locator('#search-input').inputValue(), 'missing-word');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+  } finally {
+    if (browser) await browser.close();
+    server.close();
+  }
+});
+
