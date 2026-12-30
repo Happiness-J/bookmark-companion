@@ -37531,3 +37531,164 @@ test('keyboard selection stays on the same bookmark when the list redraws, and t
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('html import and export boundaries keep duplicates apart, refuse a bad file, stop a half-written import, and round-trip an empty library', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'oak', title: 'Oak page', url: 'https://pond.example/oak', parentId: '1', index: 0, dateAdded: 20 },
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 1, dateAdded: 10, children: [] },
+  ] }] }];
+  const places = page => page.evaluate(() => {
+    const links = [];
+    const folders = [];
+    const walk = node => {
+      for (const child of node.children || []) {
+        if (child.url) links.push({ id: child.id, title: child.title, url: child.url, parentId: child.parentId });
+        else if (child.id !== '0' && child.id !== '1') folders.push({ id: child.id, title: child.title || '', parentId: child.parentId });
+        walk(child);
+      }
+    };
+    walk(window.testTree[0]);
+    return { links, folders };
+  });
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const offer = async text => {
+      await page.locator('[data-view="settings"]').click();
+      await page.evaluate(body => { window.__bookmarkImportOffer = { text: body, size: body.length }; }, text);
+      await page.locator('#import-bookmarks').click();
+    };
+    try {
+      const before = await places(page);
+      await offer('');
+      await page.waitForFunction(() => /empty|空的/.test(document.querySelector('#toast')?.textContent || ''));
+      assert.match(await page.locator('#toast').innerText(), zh ? /这个文件是空的，所以没有导入/ : /This file is empty, so nothing was imported/);
+      assert.match(await page.locator('#toast').innerText(), zh ? /还是 1 条/ : /stays 1 bookmark/);
+      await offer('<!DOCTYPE html><title>Notes</title><p>not bookmarks</p>');
+      await page.waitForFunction(() => /不是书签文件|not a bookmark file/.test(document.querySelector('#toast')?.textContent || ''));
+      assert.deepEqual(await places(page), before);
+      const nested = [
+        '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+        '<DL><p>',
+        '<DT><H3>Shelf</H3>',
+        '<DL><p>',
+        '<DT><A HREF="https://pond.example/oak">Oak again</A>',
+        '<DT><H3>Inner</H3>',
+        '<DL><p>',
+        '<DT><A HREF="https://pond.example/inner">Inner page</A>',
+        '</DL><p>',
+        '</DL><p>',
+        '<DT><A HREF="https://pond.example/loose">Loose page</A>',
+        '</DL><p>',
+      ].join('\n');
+      await offer(nested);
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#import-notice').waitFor();
+      const notice = await page.locator('#import-notice').innerText();
+      assert.match(notice, zh ? /新增 3 条/ : /3 added/);
+      assert.match(notice, zh ? /现在一共 4 条/ : /The library now has 4 bookmarks/);
+      assert.match(notice, zh ? /同名目录有 1 个，会并排留下/ : /1 folder name now sits side by side/);
+      assert.match(notice, zh ? /其中 1 个网址原来就有/ : /1 address already existed/);
+      const added = await places(page);
+      assert.equal(added.links.length, 4);
+      const shelves = added.folders.filter(folder => folder.title === 'Shelf' && folder.parentId === '1');
+      assert.equal(shelves.length, 2);
+      assert.equal(shelves.some(folder => folder.id === 'shelf'), true);
+      const freshShelf = shelves.find(folder => folder.id !== 'shelf');
+      const inner = added.folders.find(folder => folder.title === 'Inner');
+      assert.equal(inner?.parentId, freshShelf.id);
+      assert.equal(added.links.find(item => item.url === 'https://pond.example/inner')?.parentId, inner.id);
+      assert.equal(added.links.find(item => item.url === 'https://pond.example/oak' && item.id === 'oak')?.parentId, '1');
+      assert.equal(added.links.filter(item => item.url === 'https://pond.example/oak').length, 2);
+      const broken = [
+        '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+        '<DL><p>',
+        '<DT><A HREF="https://pond.example/first">First extra</A>',
+        '<DT><A HREF="https://pond.example/second">Second extra</A>',
+        '<DT><A HREF="https://pond.example/third">Third extra</A>',
+        '</DL><p>',
+      ].join('\n');
+      await page.evaluate(() => {
+        const original = window.chrome.bookmarks.create;
+        window.__importCreate = original;
+        window.__importCreates = 0;
+        window.chrome.bookmarks.create = async props => {
+          window.__importCreates += 1;
+          if (props.url && window.__importCreates > 1) throw new Error('disk full');
+          return original(props);
+        };
+      });
+      const mid = await places(page);
+      await offer(broken);
+      await page.waitForFunction(() => /写到一半|stopped while writing/.test(document.querySelector('#toast')?.textContent || ''));
+      const stopped = await page.locator('#toast').innerText();
+      assert.match(stopped, zh ? /已经写入 1 条/ : /1 bookmark already added/);
+      assert.match(stopped, zh ? /后面的没有再写入/ : /nothing after that was added/);
+      assert.match(stopped, zh ? /现在一共 5 条/ : /The library now has 5 bookmarks/);
+      const afterStop = await places(page);
+      assert.equal(afterStop.links.length, 5);
+      assert.equal(afterStop.links.filter(item => item.title === 'First extra').length, 1);
+      assert.equal(afterStop.links.some(item => item.title === 'Second extra' || item.title === 'Third extra'), false);
+      assert.equal(mid.links.every(item => afterStop.links.some(next => next.id === item.id && next.parentId === item.parentId && next.url === item.url)), true);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+test('an empty library exports a header-only file and one bookmark round-trips to the same count', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const links = () => page.evaluate(() => {
+      const rows = [];
+      const walk = node => { for (const child of node.children || []) { if (child.url) rows.push(child.url); walk(child); } };
+      walk(window.testTree[0]);
+      return rows;
+    });
+    try {
+      await page.locator('[data-view="settings"]').click();
+      const emptyDownload = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('#export-bookmarks').click(),
+      ]).then(([file]) => file);
+      const emptyHtml = require('node:fs').readFileSync(await emptyDownload.path(), 'utf8');
+      assert.equal(emptyHtml.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
+      assert.equal(emptyHtml.includes('<DT>'), false);
+      assert.equal((emptyHtml.match(/<A /g) || []).length, 0);
+      assert.equal((emptyHtml.match(/<H3/g) || []).length, 0);
+      await page.evaluate(filename => { window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }]; }, emptyDownload.suggestedFilename());
+      await page.locator('#export-bookmarks').click();
+      await page.waitForFunction(pattern => new RegExp(pattern).test(document.querySelector('#toast')?.textContent || ''), zh ? '0 条书签、0 个目录' : '0 bookmarks and 0 folders');
+      const one = '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n<DT><A HREF="https://pond.example/only">Only page</A>\n</DL><p>\n';
+      await page.evaluate(body => { window.__bookmarkImportOffer = { text: body, size: body.length }; }, one);
+      await page.locator('#import-bookmarks').click();
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#import-notice').waitFor();
+      assert.match(await page.locator('#import-notice').innerText(), zh ? /新增 1 条/ : /1 added/);
+      assert.deepEqual(await links(), ['https://pond.example/only']);
+      await page.locator('[data-view="settings"]').click();
+      const round = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('#export-bookmarks').click(),
+      ]).then(([file]) => file);
+      const roundHtml = require('node:fs').readFileSync(await round.path(), 'utf8');
+      assert.equal((roundHtml.match(/<A /g) || []).length, 1);
+      await page.evaluate(body => { window.__bookmarkImportOffer = { text: body, size: body.length }; }, roundHtml);
+      await page.locator('#import-bookmarks').click();
+      await page.waitForFunction(() => /新增 1 条|1 added/.test(document.querySelector('#toast')?.textContent || ''));
+      const twice = await links();
+      assert.equal(twice.length, 2);
+      assert.deepEqual(twice, ['https://pond.example/only', 'https://pond.example/only']);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
