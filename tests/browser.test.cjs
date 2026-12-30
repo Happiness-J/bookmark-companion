@@ -37692,3 +37692,205 @@ test('an empty library exports a header-only file and one bookmark round-trips t
   await run(1280, 'zh');
   await run(390, 'en');
 });
+
+
+test('analysis queue cancel leaves finished results restartable, and a mid-run failure does not stick', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const shelf = [];
+  for (let index = 0; index < 21; index += 1) {
+    shelf.push({ id: `oak-${index}`, title: `Oak ${index}`, url: `https://pair.example/oak/${index}`, parentId: 'shelf', index, dateAdded: 100 - index });
+  }
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: shelf },
+    { id: 'empty', title: 'Empty', parentId: '1', children: [] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+      { id: 'reed', title: 'Reed page', url: 'https://pair.example/reed', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).filter(item => item.url).map(item => item.id)).sort());
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.analysisBodies = [];
+      window.analysisMode = 'hold-second';
+      window.fetch = (url, options) => {
+        const href = String(url);
+        if (!href.startsWith('http://127.0.0.1:9/v1/chat/completions')) return Promise.reject(new TypeError('unexpected'));
+        window.analysisBodies.push(String(options?.body || ''));
+        const mode = window.analysisMode;
+        if (mode === 'hold-second' && window.analysisBodies.length >= 2) {
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            if (options?.signal?.aborted) abort();
+            else options?.signal?.addEventListener('abort', abort, { once: true });
+            window.releaseHeldAnalysis = () => {
+              options?.signal?.removeEventListener('abort', abort);
+              resolve(new Response('', { status: 500 }));
+            };
+          });
+        }
+        if (mode === 'down') return Promise.reject(new TypeError('connect ECONNREFUSED'));
+        if (mode === 'slow') return new Promise(() => {});
+        if (mode === 'bad') return Promise.resolve(new Response('{', { status: 200, headers: { 'content-type': 'text/plain' } }));
+        if (mode === 'http') return Promise.resolve(new Response('no', { status: 500 }));
+        const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+        const content = JSON.stringify(input.bookmarks.map(item => ({ id: item.id, summary: `brief ${item.id}`, tags: ['kept'], suggestedFolderId: null })));
+        return Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#scope-select').selectOption('empty');
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('local-fake');
+    await page.locator('#ai-key').fill('local-fake-key');
+    const emptyBefore = await page.evaluate(() => window.analysisBodies.length);
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => /No eligible bookmarks in scope/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.analysisBodies.length), emptyBefore);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.evaluate(() => { window.analysisMode = 'hold-second'; });
+    await page.locator('#start-analysis').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => window.analysisBodies.length === 2 && /Batch 2 is running/.test(document.querySelector('#analysis-failures')?.textContent || ''));
+    const running = await page.evaluate(() => ({
+      complete: window.testData.analysisJob.complete.slice(),
+      pending: window.testData.analysisJob.pending.slice(),
+      processing: window.testData.analysisJob.processing.slice(),
+      failed: window.testData.analysisJob.failed.map(item => item.code),
+      first: window.testData.metadata['oak-0']?.summary || '',
+      held: window.testData.metadata['oak-20']?.summary || '',
+    }));
+    assert.deepEqual(running.complete, [0]);
+    assert.deepEqual(running.pending, []);
+    assert.deepEqual(running.processing, [1]);
+    assert.deepEqual(running.failed, []);
+    assert.equal(running.first, 'brief oak-0');
+    assert.equal(running.held, '');
+    const callsAtHold = await page.evaluate(() => window.analysisBodies.length);
+    await page.locator('#start-analysis').click({ force: true });
+    assert.equal(await page.evaluate(() => document.querySelector('#start-analysis').disabled), true);
+    assert.equal(await page.evaluate(() => window.analysisBodies.length), callsAtHold);
+    await page.locator('#scope-select').selectOption('drawer');
+    const crossed = await page.evaluate(() => ({
+      ids: window.testData.analysisJob.bookmarks.map(item => item.id),
+      progress: document.querySelector('#analysis-progress')?.innerText || '',
+    }));
+    assert.equal(crossed.ids.includes('reed'), false);
+    assert.match(crossed.progress, /Shelf/);
+    assert.doesNotMatch(crossed.progress, /Reed page/);
+    await page.locator('#pause-analysis').click();
+    await page.waitForFunction(() => !document.querySelector('#start-analysis')?.disabled && /You stopped this batch/.test(document.querySelector('#analysis-failures')?.textContent || ''));
+    const paused = await page.evaluate(() => ({
+      complete: window.testData.analysisJob.complete.slice(),
+      pending: window.testData.analysisJob.pending.slice(),
+      processing: window.testData.analysisJob.processing.slice(),
+      failed: window.testData.analysisJob.failed.map(item => item.code),
+      ids: window.testData.analysisJob.bookmarks.map(item => item.id),
+      first: window.testData.metadata['oak-0']?.summary || '',
+      held: window.testData.metadata['oak-20']?.summary || '',
+      calls: window.analysisBodies.length,
+      progress: document.querySelector('#analysis-progress')?.innerText || '',
+    }));
+    assert.deepEqual(paused.complete, [0]);
+    assert.deepEqual(paused.pending, []);
+    assert.deepEqual(paused.processing, []);
+    assert.deepEqual(paused.failed, ['cancelled']);
+    assert.equal(paused.ids.includes('reed'), false);
+    assert.equal(paused.first, 'brief oak-0');
+    assert.equal(paused.held, '');
+    assert.equal(paused.calls, callsAtHold);
+    assert.match(paused.progress, /Done 1 · Not started 0 · Not finished 1/);
+    assert.match(paused.progress, /Paused/);
+    assert.match(paused.progress, /Shelf/);
+    assert.doesNotMatch(paused.progress, /Drawer/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => /Replace the unfinished analysis/.test(document.querySelector('#action-confirm')?.innerText || ''));
+    const replace = await page.locator('#action-confirm').innerText();
+    assert.match(replace, /Done 1 batch/);
+    assert.match(replace, /not finished 1 batch/);
+    await page.clickConfirm(true);
+    await page.locator('#action-confirm').waitFor();
+    const restartAsk = await page.locator('#action-confirm').innerText();
+    assert.match(restartAsk, /1 bookmark/);
+    assert.doesNotMatch(restartAsk, /21 bookmarks/);
+    await page.evaluate(() => { window.analysisMode = 'hold-second'; });
+    await page.clickConfirm(true);
+    await page.waitForFunction(start => window.analysisBodies.length === start + 1 && /Batch 1 is running/.test(document.querySelector('#analysis-failures')?.innerText || ''), callsAtHold);
+    const restartedRunning = await page.evaluate(() => window.testData.analysisJob.bookmarks.map(item => item.id));
+    assert.deepEqual(restartedRunning, ['oak-20']);
+    await page.locator('#start-analysis').click({ force: true });
+    assert.equal(await page.evaluate(start => window.analysisBodies.length), callsAtHold + 1);
+    await page.locator('#pause-analysis').click();
+    await page.waitForFunction(() => !document.querySelector('#start-analysis')?.disabled && /You stopped this batch/.test(document.querySelector('#analysis-failures')?.innerText || ''));
+    const restarted = await page.evaluate(() => ({
+      complete: window.testData.analysisJob.complete.slice(),
+      pending: window.testData.analysisJob.pending.slice(),
+      failed: window.testData.analysisJob.failed.map(item => item.code),
+      first: window.testData.metadata['oak-0']?.summary || '',
+      kept: window.testData.metadata['oak-19']?.summary || '',
+    }));
+    assert.deepEqual(restarted.complete, []);
+    assert.deepEqual(restarted.pending, []);
+    assert.deepEqual(restarted.failed, ['cancelled']);
+    assert.equal(restarted.first, 'brief oak-0');
+    assert.equal(restarted.kept, 'brief oak-19');
+    const fail = async (mode, pattern) => {
+      await page.evaluate(next => {
+        window.analysisMode = next;
+        window.__providerTimeoutMs = next === 'slow' ? 300 : 30000;
+      }, mode);
+      const calls = await page.evaluate(() => window.analysisBodies.length);
+      await page.locator('#retry-analysis').click();
+      await page.clickConfirm(true);
+      await page.clickConfirm(true);
+      await page.waitForFunction(source => new RegExp(source).test(`${document.querySelector('#analysis-progress')?.innerText || ''} ${document.querySelector('#analysis-failures')?.innerText || ''}`) && !document.querySelector('#start-analysis')?.disabled, pattern.source);
+      const state = await page.evaluate(() => ({
+        complete: window.testData.analysisJob.complete.slice(),
+        pending: window.testData.analysisJob.pending.slice(),
+        processing: window.testData.analysisJob.processing.slice(),
+        failed: window.testData.analysisJob.failed.map(item => item.code),
+        first: window.testData.metadata['oak-0']?.summary || '',
+        kept: window.testData.metadata['oak-19']?.summary || '',
+        calls: window.analysisBodies.length,
+        text: `${document.querySelector('#analysis-progress')?.innerText || ''} ${document.querySelector('#analysis-failures')?.innerText || ''}`,
+      }));
+      assert.deepEqual(state.complete, []);
+      assert.deepEqual(state.pending, []);
+      assert.deepEqual(state.processing, []);
+      assert.deepEqual(state.failed, [mode === 'slow' ? 'timeout' : mode === 'down' ? 'network' : mode === 'bad' ? 'invalid-results' : 'http-error']);
+      assert.equal(state.first, 'brief oak-0');
+      assert.equal(state.kept, 'brief oak-19');
+      assert.equal(state.calls, calls + 1);
+      assert.match(state.text, pattern);
+      assert.match(state.text, /Not finished 1/);
+    };
+    await fail('http', /returned an error/);
+    await fail('down', /could not be reached/);
+    await fail('slow', /took too long/);
+    await fail('bad', /not usable/);
+    await page.evaluate(() => { window.analysisMode = 'ok'; window.__providerTimeoutMs = 30000; });
+    await page.locator('#retry-analysis').click();
+    await page.clickConfirm(true);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Done 1 · Not started 0 · Not finished 0/.test(document.querySelector('#analysis-progress')?.innerText || '') && !document.querySelector('#start-analysis')?.disabled);
+    const finished = await page.evaluate(() => ({
+      complete: [...window.testData.analysisJob.complete].sort(),
+      pending: window.testData.analysisJob.pending.slice(),
+      failed: window.testData.analysisJob.failed.slice(),
+      first: window.testData.metadata['oak-0']?.summary || '',
+      kept: window.testData.metadata['oak-19']?.summary || '',
+    }));
+    assert.deepEqual(finished.complete, [0]);
+    assert.deepEqual(finished.pending, []);
+    assert.deepEqual(finished.failed, []);
+    assert.equal(finished.first, 'brief oak-0');
+    assert.equal(finished.kept, 'brief oak-19');
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.evaluate(() => window.analysisBodies.some(body => body.includes('Reed page') || body.includes('pair.example/reed'))), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
