@@ -1229,6 +1229,152 @@ test('duplicates explain why they match and activity says if undo is possible', 
   }
 });
 
+test('html export then import into an empty library keeps three folder levels, an empty folder, and same titles apart', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const sourceTree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, dateAdded: 1700000001000, children: [
+      { id: 'inner', title: 'Inner shelf', parentId: 'shelf', index: 0, dateAdded: 1700000001100, children: [
+        { id: 'deep', title: 'Deep shelf', parentId: 'inner', index: 0, dateAdded: 1700000001200, children: [
+          { id: 'kept', title: 'Same title', url: 'https://pair.example/deep', parentId: 'deep', index: 0, dateAdded: 1700000002000 },
+        ] },
+      ] },
+      { id: 'hollow', title: 'Hollow', parentId: 'shelf', index: 1, dateAdded: 1700000001300, children: [] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, dateAdded: 1700000001400, children: [
+      { id: 'other', title: 'Same title', url: 'https://pair.example/drawer', parentId: 'drawer', index: 0, dateAdded: 1700000003000 },
+    ] },
+  ] }] }];
+  const emptyTree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [] }] }];
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const source = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await source.addInitScript(() => { window.testGrantDefault = true; });
+    await source.addInitScript(chromeMock, sourceTree);
+    await source.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { kept: { note: 'Deep note', summary: 'Deep brief', tags: ['deep-tag'] } };
+    });
+    const sourcePage = await source.newPage();
+    installPageDialog(sourcePage);
+    const sourceErrors = [];
+    const sourceRequests = [];
+    sourcePage.on('pageerror', error => sourceErrors.push(String(error)));
+    sourcePage.on('request', request => sourceRequests.push(request.url()));
+    await sourcePage.goto(`http://127.0.0.1:${port}/index.html`);
+    await sourcePage.locator('#workspace').waitFor({ state: 'visible' });
+    await sourcePage.locator('[data-view="settings"]').click();
+    await sourcePage.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const htmlFile = await Promise.all([
+      sourcePage.waitForEvent('download'),
+      sourcePage.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 5);
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('Deep note'), false);
+    assert.equal(html.includes('deep-tag'), false);
+    assert.equal(html.includes('Deep brief'), false);
+    const shelfAt = html.indexOf('>Shelf</H3>');
+    const innerAt = html.indexOf('>Inner shelf</H3>');
+    const deepAt = html.indexOf('>Deep shelf</H3>');
+    const hollowAt = html.indexOf('>Hollow</H3>');
+    const drawerAt = html.indexOf('>Drawer</H3>');
+    assert.equal(shelfAt >= 0 && innerAt > shelfAt && deepAt > innerAt && hollowAt > deepAt && drawerAt > hollowAt, true);
+    await sourcePage.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not contain notes'));
+    const exportToast = await sourcePage.locator('#toast').innerText();
+    assert.match(exportToast, /notes, AI summaries or tags/);
+    assert.match(exportToast, /2 bookmarks/);
+    assert.match(exportToast, /5 folders/);
+    await sourcePage.waitForFunction(() => (document.querySelector('#duplicate-export-status')?.textContent || '').includes('does not include notes, summaries, tags'));
+    const exportStatus = await sourcePage.locator('#duplicate-export-status').innerText();
+    assert.match(exportStatus, /1 bookmark with a note or tag/);
+    assert.deepEqual(sourceErrors, []);
+    assert.equal(sourceRequests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await source.close();
+
+    const fresh = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await fresh.addInitScript(() => { window.testGrantDefault = true; });
+    await fresh.addInitScript(chromeMock, emptyTree);
+    await fresh.addInitScript(() => { window.testData.language = 'en'; });
+    const page = await fresh.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(body => { window.__bookmarkImportOffer = { text: body }; }, html);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /2 added/);
+    assert.match(notice, /The library now has 2 bookmarks/);
+    assert.match(notice, /No address was already here/);
+    assert.match(notice, /No empty folder was added|1 empty folder was added/);
+    assert.match(notice, /note, tags or summary/);
+    assert.match(notice, /The HTML file never had them/);
+    const placed = await page.evaluate(() => {
+      const folders = [];
+      const bookmarks = [];
+      const visit = node => {
+        if (node.url) bookmarks.push({ title: node.title, url: node.url, parent: node.parentId });
+        else if (node.id !== '0' && node.id !== '1') folders.push({ id: node.id, title: node.title, parent: node.parentId, children: (node.children || []).length });
+        (node.children || []).forEach(visit);
+      };
+      visit(window.testTree[0]);
+      return { folders, bookmarks };
+    });
+    assert.equal(placed.bookmarks.length, 2);
+    assert.equal(placed.folders.filter(folder => folder.title === 'Shelf').length, 1);
+    const shelf = placed.folders.find(folder => folder.title === 'Shelf');
+    const inner = placed.folders.find(folder => folder.title === 'Inner shelf' && folder.parent === shelf.id);
+    const deep = placed.folders.find(folder => folder.title === 'Deep shelf' && folder.parent === inner?.id);
+    const hollow = placed.folders.find(folder => folder.title === 'Hollow' && folder.parent === shelf.id);
+    const drawer = placed.folders.find(folder => folder.title === 'Drawer');
+    assert.equal(Boolean(shelf && inner && deep && hollow && drawer), true);
+    assert.equal(hollow.children, 0);
+    assert.equal(placed.bookmarks.filter(item => item.title === 'Same title').length, 2);
+    assert.equal(placed.bookmarks.find(item => item.url === 'https://pair.example/deep')?.parent, deep.id);
+    assert.equal(placed.bookmarks.find(item => item.url === 'https://pair.example/drawer')?.parent, drawer.id);
+    const metadata = await page.evaluate(() => window.testData.metadata || {});
+    assert.equal(JSON.stringify(metadata).includes('Deep note'), false);
+    assert.equal(JSON.stringify(metadata).includes('deep-tag'), false);
+    assert.deepEqual(errors, []);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${port}/`)), true);
+    await fresh.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
 test('import then export keeps nested folders when a description sits before the list, and notes and tags stay on the new copies', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
