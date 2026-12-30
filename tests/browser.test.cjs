@@ -36078,3 +36078,120 @@ test('three copies of one address stay distinct and the chosen copy is the one t
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+
+test('an applied folder suggestion stays after reload, a skipped one stays gone, and undo puts the bookmark back', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const notes = [];
+  for (let i = 1; i <= 5; i += 1) notes.push({ id: `n${i}`, title: `Shelf note ${i}`, url: `https://shelf.example/item/${i}`, parentId: 'shelf', index: i - 1 });
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: notes },
+    { id: 'inbox', title: 'Inbox', parentId: '1', children: [
+      { id: 'move-me', title: 'Move this one', url: 'https://shelf.example/loose/move', parentId: 'inbox', index: 0 },
+      { id: 'skip-me', title: 'Skip this one', url: 'https://shelf.example/loose/skip', parentId: 'inbox', index: 1 },
+      { id: 'leave-me', title: 'Leave this one', url: 'https://shelf.example/loose/leave', parentId: 'inbox', index: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const place = () => page.evaluate(() => {
+    const found = {};
+    const walk = node => {
+      if (node.url) found[node.id] = { title: node.title, parentId: node.parentId };
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Move this one').waitFor();
+    const offered = await page.locator('#organize-list').innerText();
+    for (const title of ['Move this one', 'Skip this one', 'Leave this one']) {
+      assert.match(offered, new RegExp(title));
+      assert.match(offered, new RegExp(`${title}[\\s\\S]*Put it in Bookmarks bar \\/ Shelf`));
+    }
+    assert.match(await page.locator('#organize-count').innerText(), /3 suggestions/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 3 selected in this filter · 3 listed/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 3);
+    const before = await place();
+    assert.equal(before['move-me'].parentId, 'inbox');
+    assert.equal(before['move-me'].title, 'Move this one');
+    assert.equal(before['skip-me'].parentId, 'inbox');
+    const skipRow = page.locator('#organize-list .bookmark-row', { hasText: 'Skip this one' });
+    await skipRow.getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Skipped 1 suggestion this time'));
+    assert.equal(await page.locator('#organize-list').getByText('Skip this one').count(), 0);
+    assert.match(await page.locator('#organize-count').innerText(), /2 suggestions/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected in this filter · 2 listed/);
+    assert.equal((await place())['skip-me'].parentId, 'inbox');
+    assert.equal((await place())['skip-me'].title, 'Skip this one');
+    const moveRow = page.locator('#organize-list .bookmark-row', { hasText: 'Move this one' });
+    await moveRow.getByRole('button', { name: 'Move here', exact: true }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const confirmText = await confirm.innerText();
+    assert.match(confirmText, /Move this one/);
+    assert.match(confirmText, /Bookmarks bar \/ Inbox/);
+    assert.match(confirmText, /Bookmarks bar \/ Shelf/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const found = [];
+      const walk = node => { if (node.id === 'move-me') found.push(node.parentId); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return found[0] === 'shelf';
+    });
+    assert.match(await page.locator('#organize-count').innerText(), /1 suggestion/);
+    assert.match(await page.locator('#organize-list').innerText(), /Leave this one/);
+    assert.equal(await page.locator('#organize-list').getByText('Move this one').count(), 0);
+    assert.equal(await page.locator('#organize-list').getByText('Skip this one').count(), 0);
+    const moved = await place();
+    assert.equal(moved['move-me'].parentId, 'shelf');
+    assert.equal(moved['move-me'].title, 'Move this one');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Leave this one').waitFor();
+    const afterReload = await page.locator('#organize-list').innerText();
+    assert.match(afterReload, /Leave this one/);
+    assert.match(afterReload, /Put it in Bookmarks bar \/ Shelf/);
+    assert.equal(afterReload.includes('Move this one'), false);
+    assert.equal(afterReload.includes('Skip this one'), false);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 1);
+    assert.match(await page.locator('#organize-count').innerText(), /1 suggestion/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 1 selected in this filter · 1 listed/);
+    const still = await place();
+    assert.equal(still['move-me'].parentId, 'shelf');
+    assert.equal(still['move-me'].title, 'Move this one');
+    assert.equal(still['skip-me'].parentId, 'inbox');
+    assert.equal(still['skip-me'].title, 'Skip this one');
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    const movedRow = activity.locator('.bookmark-row', { hasText: 'Moved “Move this one”' });
+    await movedRow.waitFor();
+    assert.match(await movedRow.innerText(), /From Bookmarks bar \/ Inbox to Bookmarks bar \/ Shelf/);
+    await movedRow.getByRole('button', { name: 'Undo' }).click();
+    await page.waitForFunction(() => {
+      const found = [];
+      const walk = node => { if (node.id === 'move-me') found.push(node.parentId); for (const child of node.children || []) walk(child); };
+      walk(window.testTree[0]);
+      return found[0] === 'inbox';
+    });
+    const restored = await place();
+    assert.equal(restored['move-me'].parentId, 'inbox');
+    assert.equal(restored['move-me'].title, 'Move this one');
+    assert.equal(restored['skip-me'].parentId, 'inbox');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list').getByText('Move this one').waitFor();
+    const back = await page.locator('#organize-list').innerText();
+    assert.match(back, /Move this one/);
+    assert.match(back, /Leave this one/);
+    assert.match(back, /Put it in Bookmarks bar \/ Shelf/);
+    assert.equal(back.includes('Skip this one'), false);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 2);
+    assert.match(await page.locator('#organize-count').innerText(), /2 suggestions/);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /0 of 2 selected in this filter · 2 listed/);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
