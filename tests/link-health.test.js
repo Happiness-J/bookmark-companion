@@ -455,6 +455,8 @@ test('a stopped run keeps finished results and names what was not checked', () =
   assert.equal(plan.beyondLimit, 40);
   const line = healthProgressLine({ language: 'zh', handled: 2, planned: 4, looked: 1, skipped: 0, failed: 1, notChecked: 2, stopped: true });
   assert.match(line, /检查已停下/);
+  assert.match(line, /已处理 2 \/ 4/);
+  assert.doesNotMatch(line, /已查 2/);
   assert.match(line, /还有 2 条这次没查到/);
   assert.match(line, /这次检查没有删除书签/);
   assert.match(healthProgressLine({ language: 'en', looked: 500, skipped: 0, failed: 0, beyondLimit: 40, stopped: false }), /not queued/);

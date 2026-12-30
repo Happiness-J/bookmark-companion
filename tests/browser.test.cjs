@@ -36966,3 +36966,241 @@ test('a data backup cannot be imported back: the backup file and a truncated cop
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+test('link check journey names a healthy page, a missing page, a redirect, a timeout and a connection failure, and a stop stays honest', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'fine', title: 'Fine page', url: 'https://fine.example/home?q=marker#part', parentId: 'shelf', index: 0, dateAdded: 10 },
+      { id: 'gone', title: 'Gone page', url: 'https://gone.example/missing', parentId: 'shelf', index: 1, dateAdded: 20 },
+      { id: 'moved', title: 'Moved page', url: 'https://moved.example/old', parentId: 'shelf', index: 2, dateAdded: 30 },
+      { id: 'slow', title: 'Slow page', url: 'https://slow.example/wait', parentId: 'shelf', index: 3, dateAdded: 40 },
+      { id: 'dark', title: 'Dark page', url: 'https://dark.example/down', parentId: 'shelf', index: 4, dateAdded: 50 },
+      { id: 'held', title: 'Held page', url: 'https://held.example/open', parentId: 'shelf', index: 5, dateAdded: 60 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://aside.example/one', parentId: 'drawer', index: 0, dateAdded: 70 },
+    ] },
+  ] }] }];
+  const places = page => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, parentId: node.parentId, index: node.index, title: node.title, url: node.url }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const row = (page, title) => page.locator('#health-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    try {
+      const before = await places(page);
+      await page.evaluate(() => {
+        window.chrome.runtime.id = 'testextension';
+        window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+        window.linkAttempts = { fine: 0, gone: 0, moved: 0, slow: 0, dark: 0, held: 0 };
+        window.__healthHolds = [];
+        window.fetch = (url, options) => {
+          const href = String(url);
+          window.testRequests.push({ url: href, method: options && options.method, redirect: options && options.redirect, credentials: options && options.credentials });
+          const hold = key => new Promise((resolve, reject) => {
+            const finish = kind => {
+              if (kind === 'ok') resolve(new Response('', { status: 200 }));
+              else reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            };
+            const abort = () => finish('abort');
+            if (options && options.signal && options.signal.aborted) abort();
+            else if (options && options.signal) options.signal.addEventListener('abort', abort, { once: true });
+            window.__healthHolds.push(kind => {
+              if (options && options.signal) options.signal.removeEventListener('abort', abort);
+              finish(kind);
+            });
+          });
+          if (href.includes('fine.example')) {
+            window.linkAttempts.fine += 1;
+            return Promise.resolve(new Response('', { status: 200 }));
+          }
+          if (href.includes('gone.example')) {
+            window.linkAttempts.gone += 1;
+            return Promise.resolve(new Response('', { status: window.linkAttempts.gone === 1 ? 404 : 200 }));
+          }
+          if (href.includes('moved.example')) {
+            window.linkAttempts.moved += 1;
+            return Promise.resolve(new Response('', { status: 302, headers: { location: 'https://moved.example/next' } }));
+          }
+          if (href.includes('slow.example')) {
+            window.linkAttempts.slow += 1;
+            if (window.linkAttempts.slow < 3) return new Promise(() => {});
+            return Promise.resolve(new Response('', { status: 200 }));
+          }
+          if (href.includes('dark.example')) {
+            window.linkAttempts.dark += 1;
+            return Promise.reject(new TypeError('connect ECONNREFUSED'));
+          }
+          if (href.includes('held.example')) {
+            window.linkAttempts.held += 1;
+            if (window.linkAttempts.held === 1) return hold('held');
+            return Promise.resolve(new Response('', { status: 200 }));
+          }
+          if (href.startsWith('http://127.0.0.1')) return window.__nativeFetch(url, options);
+          return Promise.resolve(new Response('', { status: 204 }));
+        };
+      });
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('[data-view="health"]').click();
+      await page.locator('#check-links').click();
+      const dialog = page.locator('#health-confirm');
+      await dialog.waitFor();
+      assert.match(await dialog.innerText(), /Shelf/);
+      assert.match(await dialog.innerText(), zh ? /6 条/ : /6 bookmarks/);
+      await dialog.getByRole('button', { name: zh ? '继续检查' : 'Continue the check' }).click();
+      await page.waitForFunction(() => (window.__healthHolds || []).length >= 1, null, { timeout: 8000 });
+      await page.locator('#stop-check').click();
+      await page.waitForFunction(() => /检查已停下|Check stopped/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 8000 });
+      const stopped = await page.locator('#check-progress').innerText();
+      assert.match(stopped, zh ? /检查已停下/ : /Check stopped/);
+      assert.match(stopped, zh ? /部分结果/ : /partial/i);
+      const handled = Number((stopped.match(zh ? /已处理 (\d+) \/ (\d+)/ : /Checked (\d+) \/ (\d+)/) || [])[1]);
+      const planned = Number((stopped.match(zh ? /已处理 (\d+) \/ (\d+)/ : /Checked (\d+) \/ (\d+)/) || [])[2]);
+      assert.equal(planned, 6);
+      assert.ok(handled >= 4 && handled <= 5, stopped);
+      assert.match(stopped, zh ? new RegExp(`看过 ${handled} 条`) : new RegExp(`Looked at ${handled}`));
+      assert.match(stopped, zh ? new RegExp(`还有 ${6 - handled} 条这次没查到`) : new RegExp(`${6 - handled} bookmarks were not checked this time`));
+      assert.match(stopped, zh ? /没有删除书签/ : /did not delete a bookmark/);
+      assert.doesNotMatch(stopped, zh ? /检查结束/ : /Check finished/);
+      const stoppedList = await page.locator('#health-list').innerText();
+      assert.match(stoppedList, zh ? new RegExp(`这次没查到 ${6 - handled}`) : new RegExp(`Not checked this time ${6 - handled}`));
+      assert.match(stoppedList, /Held page/);
+      assert.match(stoppedList, zh ? /还在等回应/ : /still waiting/);
+      assert.match(await row(page, 'Held page').innerText(), zh ? /再查这一条/ : /Try this one again/);
+      assert.match(await row(page, 'Fine page').innerText(), zh ? /可达/ : /Reachable/);
+      assert.match(await row(page, 'Gone page').innerText(), /HTTP 404/);
+      assert.match(await row(page, 'Moved page').innerText(), zh ? /发生了跳转/ : /Redirected/);
+      assert.match(await row(page, 'Dark page').innerText(), zh ? /这次连不上/ : /could not be reached/);
+      const afterStop = await places(page);
+      assert.deepEqual(afterStop, before);
+      await page.evaluate(() => { window.__healthHolds.splice(0).forEach(finish => finish('ok')); });
+      await page.waitForTimeout(400);
+      const afterLate = await page.locator('#check-progress').innerText();
+      assert.match(afterLate, zh ? /检查已停下/ : /Check stopped/);
+      assert.match(afterLate, zh ? /部分结果/ : /partial/i);
+      assert.match(await row(page, 'Held page').innerText(), zh ? /这次没查到/ : /Not checked this time/);
+      assert.doesNotMatch(await row(page, 'Held page').innerText(), zh ? /可达/ : /Reachable/);
+      const savedStopped = await page.evaluate(() => window.testData.checks.held);
+      assert.equal(savedStopped.status, 'not-checked');
+      assert.deepEqual(await places(page), before);
+
+      await page.locator('#check-links').click();
+      await dialog.waitFor();
+      assert.match(await dialog.innerText(), zh ? /6 条/ : /6 bookmarks/);
+      await page.evaluate(() => {
+        window.__healthTimeouts = [];
+        window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ = callback => { window.__healthTimeouts.push(callback); };
+      });
+      await dialog.getByRole('button', { name: zh ? '继续检查' : 'Continue the check' }).click();
+      await page.waitForFunction(() => (window.__healthTimeouts || []).length >= 1 && window.linkAttempts.slow >= 2, null, { timeout: 8000 });
+      await page.evaluate(() => {
+        const held = window.__healthTimeouts.splice(0);
+        delete window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__;
+        held.forEach(callback => callback());
+      });
+      await page.waitForFunction(() => /检查结束|Check finished/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 8000 });
+      const finished = await page.locator('#check-progress').innerText();
+      assert.match(finished, zh ? /检查结束/ : /Check finished/);
+      const unfinished = 6 - handled;
+      assert.match(finished, zh ? new RegExp(`看过 ${unfinished} 条，跳过 ${6 - unfinished} 条，没能检查 0 条`) : new RegExp(`Looked at ${unfinished} bookmarks, skipped ${6 - unfinished} bookmarks, could not check 0`));
+      assert.match(finished, zh ? /没有删除书签/ : /did not delete a bookmark/);
+      assert.doesNotMatch(finished, zh ? /检查已停下|部分结果/ : /Check stopped|partial/i);
+      const counts = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
+      assert.deepEqual(counts, [2, 3, 0, 1, 0, 0]);
+      assert.equal(counts.reduce((sum, value) => sum + value, 0), 6);
+      const breakdown = await page.locator('#health-breakdown').innerText();
+      assert.match(breakdown, zh ? /可达 2/ : /Reachable 2/);
+      assert.match(breakdown, zh ? /打不开 3/ : /Did not open 3/);
+      assert.match(breakdown, zh ? /发生了跳转 1/ : /Redirected 1/);
+      assert.match(breakdown, zh ? /这次没查到 0/ : /Not checked this time 0/);
+      const listed = await page.locator('#health-count').innerText();
+      assert.match(listed, zh ? /已列出 6 \/ 这个筛选 6 条/ : /Listed 6 of 6 results/);
+      const fine = await row(page, 'Fine page').innerText();
+      const gone = await row(page, 'Gone page').innerText();
+      const moved = await row(page, 'Moved page').innerText();
+      const slow = await row(page, 'Slow page').innerText();
+      const dark = await row(page, 'Dark page').innerText();
+      assert.match(fine, zh ? /可达/ : /Reachable/);
+      assert.match(fine, zh ? /网站有回应/ : /site answered/);
+      assert.match(fine, /HTTP 200/);
+      assert.match(fine, /marker#part/);
+      assert.match(gone, zh ? /打不开/ : /Did not open/);
+      assert.match(gone, /HTTP 404/);
+      assert.match(gone, zh ? /没有这个页面/ : /page is missing/);
+      assert.match(moved, zh ? /发生了跳转/ : /Redirected/);
+      assert.match(moved, zh ? /没有跟着走/ : /did not follow/);
+      assert.match(slow, zh ? /等了太久/ : /took too long/);
+      assert.match(slow, zh ? /再试一次|再查这一条/ : /try this one again|Try this one again/);
+      assert.match(dark, zh ? /这次连不上/ : /could not be reached/);
+      assert.match(dark, zh ? /再试一次|再查这一条/ : /try this one again|Try this one again/);
+      assert.equal(await row(page, 'Fine page').getByRole('button', { name: zh ? '再查这一条' : 'Try this one again' }).count(), 0);
+      assert.equal(await row(page, 'Moved page').getByRole('button', { name: zh ? '再查这一条' : 'Try this one again' }).count(), 0);
+      assert.equal(await row(page, 'Gone page').getByRole('button', { name: zh ? '删除书签' : 'Remove bookmark' }).count(), 1);
+      const filter = name => page.locator('#health-list .health-filters').getByRole('button', { name, exact: true });
+      await filter(zh ? '可达' : 'Reachable').click();
+      await page.waitForFunction(() => /已列出 2|Listed 2 of 2/.test(document.querySelector('#health-count')?.textContent || ''));
+      const reachableOnly = await page.locator('#health-list').innerText();
+      assert.match(reachableOnly, /Fine page/);
+      assert.match(reachableOnly, /Held page/);
+      assert.doesNotMatch(reachableOnly, /Gone page|Moved page|Slow page|Dark page/);
+      await filter(zh ? '打不开' : 'Did not open').click();
+      const brokenOnly = await page.locator('#health-list').innerText();
+      assert.match(brokenOnly, /Gone page/);
+      assert.match(brokenOnly, /Slow page/);
+      assert.match(brokenOnly, /Dark page/);
+      assert.doesNotMatch(brokenOnly, /Fine page|Moved page|Held page/);
+      await filter(zh ? '发生了跳转' : 'Redirected').click();
+      const redirectedOnly = await page.locator('#health-list').innerText();
+      assert.match(redirectedOnly, /Moved page/);
+      assert.doesNotMatch(redirectedOnly, /Fine page|Gone page|Slow page|Dark page/);
+      await filter(zh ? '全部结果' : 'All results').click();
+      await row(page, 'Dark page').getByRole('button', { name: zh ? '再查这一条' : 'Try this one again' }).click();
+      await page.waitForFunction(() => /只再查了这一条|Checked only this one/.test(document.querySelector('#check-progress')?.textContent || ''));
+      const darkRetry = await page.locator('#check-progress').innerText();
+      assert.match(darkRetry, zh ? /只再查了这一条：打不开/ : /Checked only this one: Did not open/);
+      assert.match(darkRetry, zh ? /这次连不上/ : /could not be reached/);
+      assert.match(darkRetry, zh ? /可以再试一次/ : /try this one again/);
+      assert.match(darkRetry, zh ? /其余结果留着/ : /other results stay/);
+      assert.match(darkRetry, zh ? /没有删除书签/ : /did not delete a bookmark/);
+      assert.match(await row(page, 'Dark page').innerText(), zh ? /这次连不上/ : /could not be reached/);
+      assert.match(await row(page, 'Gone page').innerText(), /HTTP 404/);
+      assert.match(await row(page, 'Slow page').innerText(), zh ? /等了太久/ : /took too long/);
+      const afterRetryCounts = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
+      assert.deepEqual(afterRetryCounts, [2, 3, 0, 1, 0, 0]);
+      await row(page, 'Gone page').getByRole('button', { name: zh ? '再查这一条' : 'Try this one again' }).click();
+      await page.waitForFunction(() => /只再查了这一条：可达|Checked only this one: Reachable/.test(document.querySelector('#check-progress')?.textContent || ''));
+      assert.match(await row(page, 'Gone page').innerText(), /HTTP 200/);
+      assert.match(await row(page, 'Slow page').innerText(), zh ? /等了太久/ : /took too long/);
+      await row(page, 'Slow page').getByRole('button', { name: zh ? '再查这一条' : 'Try this one again' }).click();
+      await page.waitForFunction(() => /只再查了这一条：可达|Checked only this one: Reachable/.test(document.querySelector('#check-progress')?.textContent || '') && /Slow page/.test(document.querySelector('#health-list')?.innerText || '') === false || /HTTP 200/.test((() => {
+        const rows = [...document.querySelectorAll('#health-list .bookmark-row')];
+        return rows.find(item => (item.querySelector('.bookmark-title')?.textContent || '').includes('Slow page'))?.innerText || '';
+      })()));
+      assert.match(await row(page, 'Slow page').innerText(), zh ? /可达/ : /Reachable/);
+      const attempts = await page.evaluate(() => window.linkAttempts);
+      assert.deepEqual(attempts, { fine: 1, gone: 2, moved: 1, slow: 3, dark: 2, held: 2 });
+      const sent = await page.evaluate(() => window.testRequests.filter(item => !String(item.url).startsWith('http://127.0.0.1')));
+      assert.equal(sent.every(item => item.method === 'HEAD' && item.redirect === 'manual' && item.credentials === 'omit'), true);
+      assert.equal(sent.some(item => /marker|part|aside\.example/.test(String(item.url))), false);
+      assert.deepEqual(await places(page), before);
+      await page.locator('[data-view="library"]').click();
+      const library = await page.locator('#library-list').innerText();
+      for (const title of ['Fine page', 'Gone page', 'Moved page', 'Slow page', 'Dark page', 'Held page']) assert.match(library, new RegExp(title));
+      assert.doesNotMatch(library, zh ? /已删除/ : /Deleted|Removed/);
+      await page.locator('[data-view="activity"]').click();
+      const activity = await page.locator('#activity-list').innerText();
+      assert.doesNotMatch(activity, /Fine page|Gone page|Moved page|Slow page|Dark page|Held page/);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});

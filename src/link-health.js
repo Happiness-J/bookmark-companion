@@ -358,7 +358,7 @@ export function healthProgressLine({ language = 'en', handled = 0, planned = 0, 
     ? (zh ? `这句是「${named}」的检查。` : `This line is for “${named}”. `)
     : '';
   if (stopped === true) {
-    const progress = `${zh ? '已查' : 'Checked'} ${handled} / ${planned}. `;
+    const progress = zh ? `已处理 ${handled} / ${planned}。` : `Checked ${handled} / ${planned}. `;
     const partial = notChecked ? (zh ? '这次是部分结果。' : 'This result is partial. ') : '';
     const waiting = zh
       ? (notChecked ? `还有 ${notChecked} 条这次没查到，结果留着。` : '已经查完的结果留着。')
