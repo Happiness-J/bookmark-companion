@@ -36306,3 +36306,128 @@ test('delete confirm traps Tab, Escape leaves the bookmark, and a fast double co
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('csv export of fake titles with commas, quotes, newlines and formula marks parses back to the same cells', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const titles = [
+    'Comma, title',
+    'Quote "inside"',
+    'Line\nbreak',
+    'Pipe | title',
+    '=1+1',
+    '+SUM(A1)',
+    '-2+3',
+    '@cmd',
+    ' =cmd',
+    '\t=cmd',
+    '书签，笔记',
+    'Plain title',
+  ];
+  const folder = 'Shelf, "A" | =notes';
+  const note = 'comma, "quote"\npipe | =cmd';
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: folder, parentId: '1', children: titles.map((title, index) => ({
+      id: `leaf-${index}`, title, url: `https://escape.example/${index}?q=a,b`, parentId: 'shelf', index, dateAdded: 30 - index,
+    })) },
+  ] }] }];
+  const parseCsv = text => {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let quoted = false;
+    const source = String(text).replace(/^\uFEFF/, '');
+    for (let index = 0; index < source.length; index += 1) {
+      const char = source[index];
+      if (quoted) {
+        if (char === '"') {
+          if (source[index + 1] === '"') { cell += '"'; index += 1; }
+          else quoted = false;
+        } else cell += char;
+      } else if (char === '"') quoted = true;
+      else if (char === ',') { row.push(cell); cell = ''; }
+      else if (char === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else if (char !== '\r') cell += char;
+    }
+    if (cell.length || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter(item => item.length > 1 || item[0] !== '');
+  };
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  try {
+    await page.evaluate(note => {
+      window.testData.metadata = { 'leaf-0': { note, tags: ['=tag'] }, 'leaf-11': { note: 'plain note' } };
+    }, note);
+    await page.locator('[data-view="settings"]').click();
+    const download = page.waitForEvent('download');
+    await page.locator('#export-bookmarks-csv').click();
+    const file = await download;
+    const name = file.suggestedFilename();
+    assert.match(name, /^bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/);
+    const today = new Date();
+    const stamp = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    assert.equal(name.includes(stamp), true);
+    assert.equal(/[\\/:*?"<>|]/.test(name), false);
+    const csv = readFileSync(await file.path(), 'utf8');
+    const rows = parseCsv(csv);
+    assert.deepEqual(rows[0], ['title', 'url', 'folder']);
+    assert.equal(rows.length, titles.length + 1);
+    const body = rows.slice(1);
+    const unguard = value => value.replace(/^'/, '');
+    assert.deepEqual(body.map(item => unguard(item[0])), titles);
+    assert.deepEqual(body.map(item => item[1]), titles.map((_, index) => `https://escape.example/${index}?q=a,b`));
+    assert.deepEqual(body.map(item => unguard(item[2])), titles.map(() => folder));
+    const guarded = body.filter((_, index) => index >= 4 && index <= 9);
+    assert.equal(guarded.every(item => item[0].startsWith("'")), true);
+    assert.equal(body.filter((_, index) => index < 4 || index > 9).every(item => item[0].startsWith("'")), false);
+    assert.equal(body.every(item => item[2].startsWith("'")), false);
+    assert.equal(body.every(item => item[2] === folder), true);
+    assert.equal(body.every(item => item.length === 3), true);
+    for (const line of csv.split(/\r?\n/).filter(Boolean).slice(1)) {
+      assert.equal(/^[=+\-@]/.test(line), false);
+    }
+    const escapeMd = value => String(value).replaceAll('\\', '\\\\').replaceAll('|', '\\|').replaceAll('\r\n', '<br>').replaceAll('\n', '<br>').replaceAll('\r', '<br>');
+    const markdown = [
+      '| title | url | folder |',
+      '| --- | --- | --- |',
+      ...titles.map((title, index) => `|${escapeMd(title)}|${escapeMd(`https://escape.example/${index}?q=a,b`)}|${escapeMd(folder)}|`),
+    ].join('\n');
+    const cellsOf = line => {
+      const cells = [];
+      let cell = '';
+      let escaped = false;
+      const inner = line.slice(1, line.endsWith('|') ? -1 : undefined);
+      for (const char of inner) {
+        if (escaped) { cell += char; escaped = false; continue; }
+        if (char === '\\') { escaped = true; continue; }
+        if (char === '|') { cells.push(cell); cell = ''; continue; }
+        cell += char;
+      }
+      if (escaped) cell += '\\';
+      cells.push(cell);
+      return cells;
+    };
+    const table = markdown.split('\n').map(cellsOf);
+    assert.equal(table.length, titles.length + 2);
+    assert.equal(table.every(cells => cells.length === 3), true);
+    const unescapeMd = value => value.replaceAll('<br>', '\n').replaceAll('\\|', '|').replaceAll('\\\\', '\\');
+    assert.deepEqual(table.slice(2).map(cells => unescapeMd(cells[0])), titles);
+    assert.deepEqual(table.slice(2).map(cells => unescapeMd(cells[1])), titles.map((_, index) => `https://escape.example/${index}?q=a,b`));
+    assert.deepEqual(table.slice(2).map(cells => unescapeMd(cells[2])), titles.map(() => folder));
+    assert.equal(markdown.split('\n').some(line => cellsOf(line).length !== 3), false);
+    assert.equal(markdown.includes(note), false);
+    assert.equal(csv.includes(note), false);
+    assert.equal(csv.includes('=tag'), false);
+    assert.equal(csv.includes('plain note'), false);
+    const before = await page.evaluate(() => JSON.stringify(window.testTree));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testTree)), before);
+    await page.evaluate(filename => {
+      window.testDownloads = [{ filename, state: 'complete', startTime: new Date().toISOString() }];
+    }, name);
+    await page.waitForFunction(filename => (document.querySelector('#toast')?.textContent || '').includes(filename) && (document.querySelector('#toast')?.textContent || '').includes('This CSV has 12 bookmarks'), name);
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /This CSV has 12 bookmarks/);
+    assert.match(toast, /cannot import a CSV file/);
+    assert.match(toast, /does not contain notes/);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
