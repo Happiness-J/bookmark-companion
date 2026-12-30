@@ -89,12 +89,20 @@ export function exactFieldScore(needle, text) {
   return score;
 }
 
+function hasLiteralMark(value) {
+  return /[^\p{L}\p{N}\s]/u.test(value);
+}
+
 export function fuzzyFieldScore(needle, text) {
   const query = normalizeText(needle);
   const haystack = normalizeText(text);
   if (!query || !haystack) return null;
   const exact = exactFieldScore(query, haystack);
   if (exact !== null) return exact;
+  // Quotes, brackets and other marks stay literal. A subsequence would treat
+  // "" or () as characters that may sit apart, and match a title that never
+  // contains that pair. An exact substring above still finds them.
+  if (hasLiteralMark(query)) return null;
   let score = 100;
   let haystackIndex = 0;
   let previousMatch = -2;

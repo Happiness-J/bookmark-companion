@@ -253,6 +253,24 @@ test('an unspaced Chinese phrase requires each adjacent pair, not one distant su
   assert.deepEqual(fuzzySearchBookmarks('菜全', bookmarks, metadata), []);
 });
 
+test('quotes and brackets stay literal instead of matching as a subsequence', () => {
+  const marked = [
+    { id: 'quoted', title: 'Quote "star"', url: 'https://sample.test/quote', path: 'Shelf' },
+    { id: 'paren', title: 'Plain (star)', url: 'https://sample.test/paren', path: 'Shelf' },
+    { id: 'plain', title: 'Plain page', url: 'https://sample.test/plain', path: 'Shelf' },
+  ];
+  const meta = { plain: { note: 'quoted "note" (tag)' } };
+  assert.deepEqual(fuzzySearchBookmarks('""', marked, meta), []);
+  assert.deepEqual(fuzzySearchBookmarks('()', marked, meta), []);
+  assert.deepEqual(fuzzySearchBookmarks('""', [{ id: 'pair', title: 'A "" pair', url: 'https://sample.test/pair', path: 'Shelf' }], {}).map(item => item.id), ['pair']);
+  assert.deepEqual(fuzzySearchBookmarks('()', [{ id: 'pair', title: 'A () pair', url: 'https://sample.test/pair', path: 'Shelf' }], {}).map(item => item.id), ['pair']);
+  assert.deepEqual(fuzzySearchBookmarks('.*', marked, meta), []);
+  assert.deepEqual(fuzzySearchBookmarks('"', marked, meta).map(item => item.id), ['quoted', 'plain']);
+  assert.equal(fuzzySearchBookmarks('"', marked, {}).map(item => item.id).includes('plain'), false);
+  assert.deepEqual(fuzzySearchBookmarks('(star)', marked, meta).map(item => item.id), ['paren']);
+  assert.deepEqual(fuzzySearchBookmarks('gthb', bookmarks, metadata).map(item => item.id), ['a', 'd']);
+});
+
 test('search tokens keep typed words, including an unspaced Chinese phrase', () => {
   assert.deepEqual(searchTokens('代码托管'), ['代码托管']);
   assert.deepEqual(searchTokens('菜'), ['菜']);

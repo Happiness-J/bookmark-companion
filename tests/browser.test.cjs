@@ -38032,3 +38032,113 @@ test('duplicate and organize boundaries keep near matches, the chosen copy, and 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('search marks stay literal, an empty search clears back to the full count, and filters recount', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'quoted', title: 'Quote "star"', url: 'https://sample.test/quote', parentId: 'shelf', index: 0, dateAdded: cutoff + 4 },
+      { id: 'paren', title: 'Plain (star)', url: 'https://sample.test/paren', parentId: 'shelf', index: 1, dateAdded: cutoff + 3 },
+      { id: 'han', title: '汉字页', url: 'https://sample.test/han', parentId: 'shelf', index: 2, dateAdded: cutoff + 2 },
+      { id: 'emoji', title: 'Family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}', url: 'https://sample.test/emoji', parentId: 'shelf', index: 3, dateAdded: cutoff + 1 },
+      { id: 'plain', title: 'Plain page', url: 'https://sample.test/plain', parentId: 'shelf', index: 4, dateAdded: cutoff - 5 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://sample.test/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 6 },
+    ] },
+  ] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent));
+    try {
+      await page.evaluate(since => {
+        localStorage.setItem('bookmark-companion-test-store', JSON.stringify({ language: since.lang, metadata: { plain: { note: 'quoted "note" (tag)', tags: ['cedar'] } }, newBookmarksSince: since.cutoff }));
+      }, { cutoff, lang });
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      const full = await titles();
+      assert.equal(full.length, 6);
+      assert.equal(new Set(full).size, 6);
+      const count = () => page.locator('#library-count').innerText();
+      assert.match(await count(), zh ? /6 条书签/ : /6 bookmarks/);
+      const search = async (query, expected) => {
+        await page.locator('#search-input').fill(query);
+        await page.waitForFunction(needle => (document.querySelector('#search-input')?.value || '') === needle, query);
+        await page.waitForFunction(want => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join('\n') === want, expected.join('\n'));
+        assert.deepEqual(await titles(), expected);
+        assert.equal(await page.locator('#library-list .bookmark-row').count(), expected.length);
+        const counted = await count();
+        const phrase = zh ? `显示 ${expected.length} / 共 ${expected.length}` : `Showing ${expected.length} of ${expected.length}`;
+        assert.match(counted, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+        assert.equal(session.errors.length, 0);
+      };
+      await search('""', []);
+      await search('()', []);
+      await search('.*', []);
+      await search('"', ['Quote "star"', 'Plain page']);
+      await search('(star)', ['Plain (star)']);
+      await search('汉字', ['汉字页']);
+      await search('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}', ['Family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}']);
+      await search('missing-mark', []);
+      assert.match(await page.locator('#library-list .empty').innerText(), /missing-mark/);
+      await page.getByRole('button', { name: zh ? '清空搜索' : 'Clear search' }).click();
+      await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '');
+      assert.deepEqual(await titles(), full);
+      assert.match(await count(), zh ? /6 条书签/ : /6 bookmarks/);
+      await page.locator('#scope-select').selectOption('shelf');
+      await page.locator('#new-only').check();
+      await page.locator('#search-input').fill('(star)');
+      await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join('|') === 'Plain (star)');
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+      assert.match(await count(), zh ? /显示 1 \/ 共 1/ : /Showing 1 of 1/);
+      assert.match(await page.locator('#search-scope-hint').innerText(), zh ? /全部目录/ : /every folder/);
+      assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+      assert.equal(await page.locator('#new-only').isChecked(), true);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Aside page'), false);
+      assert.equal((await page.locator('#library-list').innerText()).includes('Plain page'), false);
+      await page.locator('#new-only').uncheck();
+      await page.locator('#search-input').fill('');
+      await page.locator('#scope-select').selectOption('all');
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 6);
+      assert.deepEqual((await titles()).sort(), [...full].sort());
+      assert.match(await count(), zh ? /6 条书签/ : /6 bookmarks/);
+      await page.locator('#library-sort').selectOption('title');
+      await page.waitForFunction(() => document.querySelector('#library-sort')?.value === 'title');
+      const titled = await titles();
+      assert.equal(new Set(titled).size, 6);
+      assert.deepEqual(titled, [...titled].sort((a, b) => a.localeCompare(b, zh ? 'zh' : 'en')));
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.waitForFunction(() => document.querySelector('#library-sort')?.value === 'title' && document.querySelectorAll('#library-list .bookmark-row').length === 6);
+      assert.deepEqual(await titles(), titled);
+      assert.match(await count(), zh ? /6 条书签/ : /6 bookmarks/);
+      assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.reduce((sum, folder) => sum + folder.children.length, 0)), 6);
+      const extras = Array.from({ length: 51 }, (_, index) => ({ id: `extra-${index}`, title: `Pile ${String(index).padStart(2, '0')}`, url: `https://sample.test/pile/${index}`, parentId: 'shelf', index: 10 + index, dateAdded: cutoff - 20 - index }));
+      await page.evaluate(rows => {
+        const shelf = window.testTree[0].children[0].children.find(folder => folder.id === 'shelf');
+        shelf.children.push(...rows);
+        window.emitBookmark('created');
+      }, extras);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 50);
+      const pageOne = await titles();
+      assert.equal(new Set(pageOne).size, 50);
+      assert.match(await count(), zh ? /已列出 50 \/ 匹配 57/ : /listed 50 of 57/);
+      assert.match(await count(), zh ? /显示 57 \/ 共 57/ : /Showing 57 of 57/);
+      await page.locator('#library-list .load-more').click();
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 57);
+      const pageAll = await titles();
+      assert.equal(pageAll.length, 57);
+      assert.equal(new Set(pageAll).size, 57);
+      assert.equal(pageAll.slice(0, 50).join('|'), pageOne.join('|'));
+      assert.match(await count(), zh ? /57 条书签/ : /57 bookmarks/);
+      assert.equal(await page.locator('#library-list .load-more').count(), 0);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
