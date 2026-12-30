@@ -3728,6 +3728,7 @@ let libraryWindowHoldTop = null;
 let libraryExactResults = [];
 let libraryDuplicateFacts = null;
 let libraryHighlightId = '';
+let librarySelectionFollows = false;
 function libraryWindowRange(count, anchor = libraryWindowStart, pinSelection = false) {
   if (count <= LIBRARY_WINDOW) return { start: 0, end: count };
   let start = Math.max(0, Math.min(anchor, count - LIBRARY_WINDOW));
@@ -4138,7 +4139,8 @@ function renderLibrary() {
   selectionState.reset(query ? list.length : 0);
   const keptStillSaved = keptSelectionId && allBookmarks.some(item => item.id === keptSelectionId);
   if (query && list.length && keptStillSaved) {
-    const nextIndex = list.findIndex(item => item.id === keptSelectionId);
+    const found = list.findIndex(item => item.id === keptSelectionId);
+    const nextIndex = found >= 0 ? found : (librarySelectionFollows ? 0 : -1);
     if (nextIndex >= 0) {
       for (let step = 0; step <= nextIndex; step += 1) selectionState.move('ArrowDown');
     }
@@ -11191,8 +11193,8 @@ $('#open-shortcuts').addEventListener('click',()=>openShortcutsPage());
 $('#copy-shortcuts').addEventListener('click',()=>copyShortcutsPage());
 
 $('#scope-select').addEventListener('focus', () => { scopeBeforeChange = $('#scope-select').value || 'all'; });
-$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
-$('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;renderLibrary();rewriteExportDuplicateStatus();});
+$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; librarySelectionFollows = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
+$('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;librarySelectionFollows=false;renderLibrary();rewriteExportDuplicateStatus();});
 const onLibraryScroll = () => { const list = $('#library-list'); if (!list) return; if (list.dataset.windowed === '1' || libraryWindowList.length > LIBRARY_WINDOW_AFTER) scheduleLibraryWindow(); };
 window.addEventListener('scroll', onLibraryScroll, { passive: true });
 document.addEventListener('scroll', onLibraryScroll, { passive: true, capture: true });
@@ -11550,6 +11552,7 @@ function rewriteSectionClearToast() {
   if (facts.kind === 'notes' || facts.kind === 'rules' || facts.kind === 'profiles') node.textContent = sectionClearDone(facts.kind, { rules, profiles, notes });
 }
 function switchLanguage() {
+  librarySelectionFollows = true;
   const previous = language;
   const next = language === 'zh' ? 'en' : 'zh';
   noteLanguageChoice(next);
