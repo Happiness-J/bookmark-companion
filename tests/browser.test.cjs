@@ -2875,7 +2875,7 @@ test('large duplicate lists say what is hidden and undo the newest removal first
     assert.match(await page.locator('#activity-list').innerText(), /Restore/);
     assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[1].children.some(item => item.id === 'b0')), true);
     await page.locator('#activity-list').getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.some(item => item.id === 'a0'));
+    await page.waitForFunction(() => window.testTree[0].children[0].children[0].children.some(item => item.title === 'Quote "keep" <tag> & slash / end'));
     const finished = await page.locator('#activity-list').innerText();
     assert.match(finished, /Already restored/);
     assert.match(finished, /Quote "keep"/);
