@@ -1008,7 +1008,7 @@ function chromeMock(tree) {
     runtime:{getManifest:()=>{ if (window.manifestThrows) throw new Error('manifest unavailable'); const version = window.manifestVersion; return version ? {version} : {}; }},
     permissions:{contains:async query=>{ if (query?.permissions) return query.permissions.every(item => item==='bookmarks' ? granted : (window.testPermissions||[]).includes(item)); if (query?.origins) return query.origins.every(item => (window.testOrigins||[]).includes(item)); return granted; },getAll:async()=>({ permissions:[...(granted?['bookmarks']:[]), ...(window.testPermissions||[]).filter(item => item !== 'bookmarks')], origins:[...(window.testOrigins||[])] }),request:async request=>{ window.permissionRequests = window.permissionRequests || []; window.permissionRequests.push(request); if (window.permissionDecision === false) return false; if ((request?.permissions||[]).includes('bookmarks')) granted=true; window.testPermissions = [...new Set([...(window.testPermissions||[]), ...(request?.permissions||[])])]; if (request?.origins) window.testOrigins = [...new Set([...(window.testOrigins||[]), ...request.origins])]; return true; },remove:async request=>{ if (request?.permissions?.includes('bookmarks')) granted=false; return true; }},
     storage:{onChanged:{addListener(listener){window.storageListeners=window.storageListeners||[];window.storageListeners.push(listener);},hasListener(listener){return (window.storageListeners||[]).includes(listener);}},local:{get:async keys=>{ if(typeof keys === 'string') return keys in data ? {[keys]:data[keys]} : {}; if(Array.isArray(keys)) return Object.fromEntries(keys.filter(k=>k in data).map(k=>[k,data[k]])); return {...keys,...data}; },set:async values=>{const before=structuredClone(data);Object.assign(data,structuredClone(values));remember();const changes={};for (const key of Object.keys(values)) changes[key]={oldValue:before[key],newValue:data[key]};for (const listener of window.storageListeners||[]) listener(changes,'local');},remove:async keys=>{const names=Array.isArray(keys)?keys:[keys];const before=structuredClone(data);for (const key of names) delete data[key];remember();const changes={};for (const key of names) changes[key]={oldValue:before[key],newValue:undefined};for (const listener of window.storageListeners||[]) listener(changes,'local');}}},
-    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);remember();return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;remember();return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);remember();},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);remember();},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);remember();return structuredClone(node);}},
+    bookmarks:{onCreated:event('created'),onChanged:event('changed'),onMoved:event('moved'),onRemoved:event('removed'),onImportBegan:event('import-began'),onImportEnded:event('imported'),getTree:async()=>structuredClone(window.testTree),getSubTree:async id=>[structuredClone(locate(id))],get:async id=>[structuredClone(locate(id))],getChildren:async id=>structuredClone(locate(id).children),move:async (id,dest)=>{const node=locate(id);if(!node) throw new Error('missing');const target=locate(dest.parentId);if(!target||target.url!==undefined) throw new Error('bad parent');let cursor=target;while(cursor){if(cursor.id===id) throw new Error('invalid destination');cursor=cursor.parentId?locate(cursor.parentId):null;}const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);node.parentId=dest.parentId;target.children=target.children||[];target.children.splice(dest.index ?? target.children.length,0,node);target.children.forEach((item,index)=>item.index=index);from.children.forEach((item,index)=>item.index=index);remember();return structuredClone(node);},update:async (id,changes)=>{const node=locate(id);if(!node) throw new Error('missing');if(typeof changes.title==='string') node.title=changes.title;if(node.url!==undefined && typeof changes.url==='string') node.url=changes.url;remember();return structuredClone(node);},removeTree:async id=>{const node=locate(id);if(!node||node.id==='0'||node.url!==undefined) throw new Error('not a folder');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);remember();window.emitBookmark('removed');},remove:async id=>{const node=locate(id);if(!node||node.url===undefined) throw new Error('not a bookmark');const from=locate(node.parentId);from.children=from.children.filter(item=>item.id!==id);from.children.forEach((item,index)=>item.index=index);remember();window.emitBookmark('removed');},create:async props=>{const parent=locate(props.parentId);if(!parent||parent.url!==undefined) throw new Error('bad parent');const node={id:'created-'+Math.random().toString(16).slice(2),title:props.title||'',parentId:props.parentId,index:props.index ?? (parent.children||[]).length,dateAdded:Date.now()};if(props.url){node.url=props.url;node.dateAdded=Date.now();}else node.children=[];parent.children=parent.children||[];parent.children.splice(node.index,0,node);parent.children.forEach((item,index)=>item.index=index);remember();window.emitBookmark('created');return structuredClone(node);}},
     scripting:{getRegisteredContentScripts:async()=>window.testContentScripts||[],registerContentScripts:async scripts=>{window.testContentScripts=scripts;},unregisterContentScripts:async()=>{window.testContentScripts=[];}},
     downloads:{search:async query=>{ const items = window.testDownloads!==undefined ? window.testDownloads : [{filename:'export.bin', state:'complete'}]; return items.filter(item => { try { return new RegExp(query?.filenameRegex || '.*').test(String(item.filename || '')); } catch { return false; } }); }}
   };
@@ -38225,6 +38225,137 @@ test('search marks stay literal, an empty search clears back to the full count, 
       assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
       assert.deepEqual(session.errors, []);
       assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
+test('empty library first open stays honest, keeps the first bookmark, and returns to empty', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const emptyTree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [] }] }];
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const session = await openFakeLibrary(emptyTree, { width, lang, language: lang });
+    const page = session.page;
+    const counts = () => page.evaluate(() => {
+      const walk = node => {
+        let bookmarks = 0;
+        let folders = 0;
+        for (const child of node.children || []) {
+          if (child.url) bookmarks += 1;
+          else {
+            if (child.id !== '0' && child.id !== '1') folders += 1;
+            const nested = walk(child);
+            bookmarks += nested.bookmarks;
+            folders += nested.folders;
+          }
+        }
+        return { bookmarks, folders };
+      };
+      const tree = walk(window.testTree[0]);
+      return {
+        ...tree,
+        stat: document.querySelector('#summary .stat-number')?.textContent || '',
+        library: document.querySelector('#library-count')?.textContent || '',
+        reads: window.testBookmarkReads || 0,
+        writes: window.testBookmarkWrites || 0,
+      };
+    });
+    try {
+      const opened = await counts();
+      assert.equal(opened.bookmarks, 0);
+      assert.equal(opened.folders, 0);
+      assert.equal(opened.stat, '0');
+      assert.match(opened.library, zh ? /0 条书签/ : /0 bookmarks/);
+      const library = await page.locator('#library-list').innerText();
+      assert.match(library, zh ? /还没有书签/ : /Nothing saved yet/);
+      assert.match(library, zh ? /书签库是 0 条/ : /The library has 0 bookmarks/);
+      assert.match(library, zh ? /没有移动或删除/ : /Nothing was moved or deleted/);
+      await page.locator('#search-input').fill('missing');
+      await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes(document.documentElement.lang === 'zh-CN' ? '没有找到匹配的书签' : 'No bookmarks match'));
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+      assert.equal(await page.locator('#search-make-folder').count(), 0);
+      await page.locator('#search-input').fill('');
+      await page.locator('#new-only').check();
+      await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes(document.documentElement.lang === 'zh-CN' ? '这里没有授权之后新添加的书签' : 'Nothing here was added after bookmark access'));
+      const filtered = await page.locator('#library-count').innerText();
+      assert.match(filtered, zh ? /0 条书签/ : /0 bookmarks/);
+      assert.match(filtered, zh ? /授权后新添加/ : /Added since access/);
+      await page.locator('#new-only').uncheck();
+      await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes(document.documentElement.lang === 'zh-CN' ? '还没有书签' : 'Nothing saved yet'));
+      await page.locator('[data-view="organize"]').click();
+      assert.match(await page.locator('#organize-list').innerText(), zh ? /这里没有需要整理的书签/ : /Nothing to tidy in this view/);
+      assert.match(await page.locator('#empty-folder-list').innerText(), zh ? /这里没有空文件夹/ : /No empty folders here/);
+      await page.locator('#apply-suggestions').click();
+      await page.locator('#toast', { hasText: zh ? '请选择要移动的建议' : 'Select suggestions to move' }).waitFor();
+      assert.equal(await page.locator('#action-confirm').count(), 0);
+      await page.locator('[data-view="duplicates"]').click();
+      assert.match(await page.locator('#duplicates-list').innerText(), zh ? /这个范围里没有重复书签/ : /No duplicate groups in this scope/);
+      assert.match(await page.locator('#duplicates-list').innerText(), zh ? /书签库是 0 条/ : /The library has 0 bookmarks/);
+      const duplicateButtons = await page.locator('#duplicates-list button').count();
+      assert.equal(duplicateButtons, 0);
+      await page.locator('[data-view="health"]').click();
+      await page.locator('#check-links').click();
+      await page.locator('#toast', { hasText: zh ? '书签库是 0 条' : 'The library has 0 bookmarks' }).waitFor();
+      assert.equal(await page.locator('#health-confirm, #action-confirm').count(), 0);
+      assert.equal(await page.evaluate(() => window.testRequests.length), 0);
+      await page.locator('[data-view="activity"]').click();
+      assert.match(await page.locator('#activity-list').innerText(), zh ? /还没有确认过的操作/ : /Nothing confirmed yet/);
+      await page.locator('[data-view="settings"]').click();
+      const downloadPromise = page.waitForEvent('download');
+      await page.locator('#export-bookmarks').click();
+      const download = await downloadPromise;
+      const file = require('node:fs').readFileSync(await download.path(), 'utf8');
+      assert.equal(file.startsWith('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), true);
+      assert.equal(file.includes('<DT>'), false);
+      await page.locator('#toast', { hasText: zh ? '如果下载列表里没有这个名字' : 'download list does not show' }).waitFor();
+      const saved = await page.locator('#toast').innerText();
+      assert.match(saved, /bookmarks-\d{4}-\d{2}-\d{2}-\d{4}\.html/);
+      assert.doesNotMatch(saved, zh ? /0 条书签、0 个目录|已导入|新增了/ : /0 bookmarks and 0 folders|imported|added \d+ bookmark/);
+      const afterEmptyActions = await counts();
+      assert.equal(afterEmptyActions.bookmarks, 0);
+      assert.equal(afterEmptyActions.folders, 0);
+      assert.equal(afterEmptyActions.writes, 0);
+
+      await page.locator('[data-view="library"]').click();
+      await page.evaluate(async () => {
+        const folder = await window.chrome.bookmarks.create({ parentId: '1', title: 'First folder' });
+        await window.chrome.bookmarks.create({ parentId: folder.id, title: 'First page', url: 'https://sample.test/first' });
+      });
+      await page.locator('#library-list .bookmark-title', { hasText: 'First page' }).waitFor();
+      const added = await counts();
+      assert.equal(added.bookmarks, 1);
+      assert.equal(added.folders, 1);
+      assert.equal(added.stat, '1');
+      assert.match(added.library, zh ? /1 条书签/ : /1 bookmark/);
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+      const listed = await page.locator('#library-list').innerText();
+      assert.match(listed, /First page/);
+      assert.match(listed, /First folder/);
+      await page.reload();
+      await page.locator('#library-list .bookmark-title', { hasText: 'First page' }).waitFor();
+      const kept = await counts();
+      assert.equal(kept.bookmarks, 1);
+      assert.equal(kept.folders, 1);
+      assert.equal(kept.stat, '1');
+      assert.match(await page.locator('#library-count').innerText(), zh ? /1 条书签/ : /1 bookmark/);
+
+      await page.evaluate(async () => {
+        const root = window.testTree[0].children[0];
+        const ids = root.children.map(item => item.id);
+        for (const id of ids) await window.chrome.bookmarks.removeTree(id);
+      });
+      await page.waitForFunction(() => (document.querySelector('#summary .stat-number')?.textContent || '') === '0');
+      await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes(document.documentElement.lang === 'zh-CN' ? '还没有书签' : 'Nothing saved yet'));
+      const cleared = await counts();
+      assert.equal(cleared.bookmarks, 0);
+      assert.equal(cleared.folders, 0);
+      assert.equal(cleared.stat, '0');
+      assert.match(cleared.library, zh ? /0 条书签/ : /0 bookmarks/);
+      assert.match(await page.locator('#library-list').innerText(), zh ? /书签库是 0 条/ : /The library has 0 bookmarks/);
+      assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
     } finally { await session.close(); }
   };
   await run(1280, 'zh');
