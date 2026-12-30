@@ -5377,7 +5377,7 @@ test('tags and summaries stay visible through search, edit, move, restore, expor
     await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-why')?.textContent || '').includes('summary'));
     assert.equal((await page.locator('#library-list .bookmark-why').first().textContent()).includes('tag'), false);
     await page.locator('#search-input').fill('');
-    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Edit tags' }).click();
+    await page.locator('#library-list .bookmark-row', { hasText: 'Plain title' }).getByRole('button', { name: 'Add tags' }).click();
     await page.locator('[data-tag-editor] input').fill('maple, cedar');
     await page.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
     await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not replace these tags'));
@@ -35688,3 +35688,122 @@ test('a stopped link check stays partial when a late answer arrives, and the nex
   }
 });
 
+
+
+test('three different actions undo newest first and a later action does not revive them', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'ash', title: 'Ash page', url: 'https://stack.example/ash', parentId: 'shelf', index: 0 },
+      { id: 'birch', title: 'Birch page', url: 'https://stack.example/birch', parentId: 'shelf', index: 1 },
+      { id: 'cedar', title: 'Cedar page', url: 'https://stack.example/cedar', parentId: 'shelf', index: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]).sort((a, b) => a.title.localeCompare(b.title) || a.index - b.index);
+  });
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: new RegExp(`^${title}$`) }) });
+  try {
+    await page.locator('#search-input').fill('stack.example');
+    await row('Ash page').waitFor();
+    await row('Ash page').getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed from these search results/.test(document.querySelector('#toast')?.textContent || ''));
+    await row('Birch page').waitFor();
+    await chooseMove(row('Birch page').locator('select.move-select'), 'drawer');
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Bookmark moved/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#search-input').fill('');
+    await row('Cedar page').waitFor();
+    await row('Cedar page').getByRole('button', { name: 'Add note' }).click();
+    await page.locator('.note-editor textarea').fill('cedar kept note');
+    await page.locator('.note-editor').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => /Note saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const afterActions = await places();
+    assert.deepEqual(afterActions.map(item => [item.title, item.parentId, item.index]), [
+      ['Birch page', 'drawer', 0],
+      ['Cedar page', 'shelf', 0],
+    ]);
+    assert.equal(await page.evaluate(() => window.testData.metadata.cedar.note), 'cedar kept note');
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    await activity.getByText('Removed “Ash page”').waitFor();
+    const listed = await activity.innerText();
+    assert.match(listed, /Moved “Birch page”/);
+    assert.match(listed, /From Bookmarks bar \/ Shelf to Bookmarks bar \/ Drawer/);
+    assert.match(listed, /You can undo this/);
+    assert.match(listed, /You can restore this bookmark/);
+    assert.doesNotMatch(listed, /cedar kept note/);
+    const rows = activity.locator('.bookmark-row');
+    assert.match(await rows.nth(0).innerText(), /Birch page/);
+    assert.match(await rows.nth(1).innerText(), /Ash page/);
+    assert.equal(await rows.count(), 2);
+    const birchRow = activity.locator('.bookmark-row', { hasText: 'Birch page' });
+    const ashRow = activity.locator('.bookmark-row', { hasText: 'Ash page' });
+    await birchRow.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => /Undone/.test(document.querySelector('#toast')?.textContent || ''));
+    const mid = await places();
+    assert.deepEqual(mid.map(item => [item.title, item.parentId, item.index]), [
+      ['Birch page', 'shelf', 0],
+      ['Cedar page', 'shelf', 1],
+    ]);
+    const birch = mid.find(item => item.title === 'Birch page');
+    const cedar = mid.find(item => item.title === 'Cedar page');
+    assert.equal(birch.parentId, 'shelf');
+    assert.equal(birch.index, 0);
+    assert.equal(birch.url, 'https://stack.example/birch');
+    assert.equal(cedar.parentId, 'shelf');
+    assert.equal(cedar.index, 1);
+    assert.equal(mid.some(item => item.title === 'Ash page'), false);
+    assert.equal(await page.evaluate(() => window.testData.metadata.cedar.note), 'cedar kept note');
+    assert.match(await birchRow.innerText(), /Already undone\. It cannot be undone again/);
+    assert.equal(await birchRow.getByRole('button', { name: 'Undone', exact: true }).isDisabled(), true);
+    assert.equal(await ashRow.getByRole('button', { name: 'Restore', exact: true }).isEnabled(), true);
+    await birchRow.getByRole('button', { name: 'Undone', exact: true }).click({ force: true });
+    await page.waitForTimeout(250);
+    const still = await places();
+    assert.deepEqual(still.map(item => [item.title, item.parentId, item.index]), mid.map(item => [item.title, item.parentId, item.index]));
+    await ashRow.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => /Restored/.test(document.querySelector('#toast')?.textContent || ''));
+    const restored = await places();
+    assert.deepEqual(restored.map(item => [item.title, item.parentId, item.index, item.url]), [
+      ['Ash page', 'shelf', 0, 'https://stack.example/ash'],
+      ['Birch page', 'shelf', 1, 'https://stack.example/birch'],
+      ['Cedar page', 'shelf', 2, 'https://stack.example/cedar'],
+    ]);
+    assert.match(await ashRow.innerText(), /Already restored\. It cannot be restored again/);
+    assert.equal(await ashRow.getByRole('button', { name: 'Restored', exact: true }).isDisabled(), true);
+    assert.match(await birchRow.innerText(), /Already undone\. It cannot be undone again/);
+    await ashRow.getByRole('button', { name: 'Restored', exact: true }).click({ force: true });
+    await page.waitForTimeout(250);
+    assert.deepEqual(await places(), restored);
+    const idsBefore = await page.evaluate(() => (window.testData.history || []).map(item => item.id));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('');
+    await row('Cedar page').getByRole('button', { name: 'Add tags', exact: true }).click();
+    await page.locator('[data-tag-editor] input').fill('kept-tag');
+    await page.locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => /Tags saved/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('[data-view="activity"]').click();
+    const later = page.locator('#activity-list');
+    assert.equal(await later.locator('.bookmark-row').count(), 2);
+    assert.deepEqual(await page.evaluate(() => (window.testData.history || []).map(item => item.id)), idsBefore);
+    const flags = await page.evaluate(() => (window.testData.history || []).map(item => ({ title: item.title, undone: item.undone, state: item.state })));
+    assert.equal(flags.filter(item => item.undone && item.state === 'undone').length, 2);
+    assert.equal(await later.locator('.bookmark-row', { hasText: 'Birch page' }).getByRole('button', { name: 'Undone', exact: true }).isDisabled(), true);
+    assert.equal(await later.locator('.bookmark-row', { hasText: 'Ash page' }).getByRole('button', { name: 'Restore', exact: true }).count(), 0);
+    assert.equal(await later.locator('.bookmark-row', { hasText: 'Ash page' }).getByRole('button', { name: 'Restored', exact: true }).isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.testData.metadata.cedar.tags.join(',')), 'kept-tag');
+    assert.equal(await page.evaluate(() => window.testData.metadata.cedar.note), 'cedar kept note');
+    assert.deepEqual(await places(), restored);
+    assert.equal(session.requests.some(url => !url.startsWith('http://127.0.0.1:')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
