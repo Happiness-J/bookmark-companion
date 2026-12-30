@@ -36195,3 +36195,114 @@ test('an applied folder suggestion stays after reload, a skipped one stays gone,
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('delete confirm traps Tab, Escape leaves the bookmark, and a fast double confirm deletes once', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row').filter({ hasText: title });
+  const removeOf = title => row(title).getByRole('button', { name: 'Remove bookmark' });
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = { parentId: node.parentId, title: node.title, url: node.url };
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const removals = () => page.evaluate(() => (window.testData.history || []).filter(item => item && item.action === 'remove').map(item => ({ id: item.bookmarkId, title: item.title, state: item.state, undone: item.undone === true })));
+  const focusedLabel = () => page.evaluate(() => {
+    const dialog = document.querySelector('#action-confirm');
+    const active = document.activeElement;
+    if (!dialog || !active || !dialog.contains(active)) return 'OUTSIDE';
+    return (active.textContent || '').trim();
+  });
+  const trap = async () => {
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.equal(await focusedLabel(), 'Not now');
+    const seen = [];
+    for (let step = 0; step < 8; step += 1) {
+      seen.push(await focusedLabel());
+      await page.keyboard.press('Tab');
+    }
+    assert.deepEqual(seen, ['Not now', 'Continue', '中文', 'Not now', 'Continue', '中文', 'Not now', 'Continue']);
+    assert.equal(seen.includes('OUTSIDE'), false);
+    assert.equal(await focusedLabel(), '中文');
+    const labels = await page.evaluate(() => [...document.querySelectorAll('#action-confirm button')].map(node => (node.textContent || '').trim()));
+    assert.deepEqual(labels, ['中文', 'Not now', 'Continue']);
+    assert.equal(await page.evaluate(() => document.querySelector('#action-confirm')?.getAttribute('aria-modal')), 'true');
+  };
+  try {
+    await page.locator('#search-input').fill('sample.test');
+    await row('Oak page').waitFor();
+    const before = await places();
+    assert.deepEqual(Object.keys(before).sort(), ['oak', 'reed']);
+    await removeOf('Oak page').focus();
+    await page.keyboard.press('Enter');
+    await trap();
+    await page.keyboard.press('Escape');
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    assert.equal(await removeOf('Oak page').evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(await removals(), []);
+    assert.equal(await page.locator('#toast').evaluate(node => node.hidden || !/deleted or moved|may not have saved|nothing was removed/i.test(node.textContent || '')), true);
+    await page.keyboard.press('Enter');
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).focus();
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(450);
+    await page.keyboard.up('Enter');
+    await page.waitForFunction(() => !document.querySelector('#action-confirm') && (window.testData.history || []).filter(item => item && item.action === 'remove').length >= 1);
+    await page.waitForTimeout(400);
+    const afterKeys = await places();
+    assert.equal(afterKeys.oak, undefined);
+    assert.deepEqual(afterKeys.reed, before.reed);
+    const logged = await removals();
+    assert.equal(logged.length, 1);
+    assert.deepEqual(logged[0], { id: 'oak', title: 'Oak page', state: 'applied', undone: false });
+    assert.equal(await page.locator('#activity-list .bookmark-row').count(), 0);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list .bookmark-row').first().waitFor();
+    assert.equal(await page.locator('#activity-list .bookmark-row').count(), 1);
+    assert.match(await page.locator('#activity-list').innerText(), /Removed “Oak page”/);
+    assert.match(await page.locator('#activity-list').innerText(), /Removed from Bookmarks bar \/ Shelf/);
+    const toastText = await page.locator('#toast').evaluate(node => node.hidden ? '' : (node.textContent || ''));
+    assert.equal(/deleted or moved|may not have saved|nothing was removed|Unable/i.test(toastText), false);
+    assert.deepEqual(session.errors, []);
+
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('sample.test');
+    await row('Reed page').waitFor();
+    const beforeClick = await places();
+    await removeOf('Reed page').click();
+    await page.locator('#action-confirm').waitFor();
+    const proceed = page.locator('#action-confirm').getByRole('button', { name: 'Continue' });
+    await proceed.dblclick();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm') && (window.testData.history || []).filter(item => item && item.action === 'remove' && item.bookmarkId === 'reed').length >= 1);
+    await page.waitForTimeout(400);
+    const afterClick = await places();
+    assert.equal(afterClick.reed, undefined);
+    assert.equal(afterClick.oak, undefined);
+    const both = await removals();
+    assert.equal(both.filter(item => item.id === 'reed').length, 1);
+    assert.equal(both.length, 2);
+    assert.deepEqual(both.find(item => item.id === 'reed'), { id: 'reed', title: 'Reed page', state: 'applied', undone: false });
+    assert.deepEqual(beforeClick.reed, before.reed);
+    await page.locator('[data-view="activity"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#activity-list .bookmark-row').length === 2);
+    assert.equal(await page.locator('#activity-list .bookmark-row').count(), 2);
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /Removed “Reed page”/);
+    assert.match(activity, /Removed “Oak page”/);
+    const secondToast = await page.locator('#toast').evaluate(node => node.hidden ? '' : (node.textContent || ''));
+    assert.equal(/deleted or moved|may not have saved|nothing was removed|Unable/i.test(secondToast), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
