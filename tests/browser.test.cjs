@@ -36968,6 +36968,137 @@ test('a data backup cannot be imported back: the backup file and a truncated cop
 });
 
 
+test('note and tag journey edits, filters, survives refresh, and stays out of provider requests', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://pond.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      { id: 'reed', title: 'Reed page', url: 'https://pond.example/reed', parentId: 'shelf', index: 1, dateAdded: 20 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'plain', title: 'Plain page', url: 'https://pond.example/plain', parentId: 'drawer', index: 0, dateAdded: 10 },
+    ] },
+  ] }] }];
+  const places = page => page.evaluate(() => {
+    const found = [];
+    (function walk(node) {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, index: node.index, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const run = async (width, lang) => {
+    const zh = lang === 'zh';
+    const note = 'lilac-note-q7';
+    const edited = 'lilac-note-edited';
+    const tag = 'lilac-tag';
+    const session = await openFakeLibrary(tree, { width, lang, language: lang });
+    const page = session.page;
+    const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+    const listed = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-row')].map(item => item.querySelector('.bookmark-title')?.textContent || '').filter(Boolean));
+    try {
+      const before = await places(page);
+      await page.locator('#search-input').fill('Oak page');
+      await row('Oak page').getByRole('button', { name: zh ? '加笔记' : 'Add note' }).waitFor();
+      await row('Oak page').getByRole('button', { name: zh ? '加笔记' : 'Add note' }).click();
+      await row('Oak page').locator('[data-note-editor] textarea').fill(note);
+      await row('Oak page').locator('[data-note-editor]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await page.waitForFunction(expected => window.testData.metadata?.oak?.note === expected, note);
+      assert.match(await page.locator('#toast').innerText(), zh ? /笔记已保存/ : /Note saved/);
+      assert.match(await row('Oak page').innerText(), new RegExp(zh ? `笔记: ${note}` : `Note: ${note}`));
+      await page.locator('#search-input').fill(note);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      const addedRows = await listed();
+      assert.deepEqual(addedRows, ['Oak page']);
+      const addedCount = await page.locator('#library-count').innerText();
+      const addedShown = zh ? addedCount.match(/(\d+)\s*\/\s*共?\s*(\d+)/) : addedCount.match(/Showing\s+(\d+)\s+of\s+(\d+)/);
+      assert.ok(addedShown, addedCount);
+      assert.equal(Number(addedShown[1]), addedRows.length);
+      await row('Oak page').getByRole('button', { name: zh ? '编辑笔记' : 'Edit note' }).click();
+      await row('Oak page').locator('[data-note-editor] textarea').fill(edited);
+      await row('Oak page').locator('[data-note-editor]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await page.waitForFunction(expected => window.testData.metadata?.oak?.note === expected, edited);
+      await page.locator('#search-input').fill(edited);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      const editedRow = await row('Oak page').innerText();
+      assert.match(editedRow, new RegExp(edited));
+      assert.equal(editedRow.includes(note), false);
+      const editedRows = await listed();
+      const editedCount = await page.locator('#library-count').innerText();
+      const editedShown = zh ? editedCount.match(/(\d+)\s*\/\s*共?\s*(\d+)/) : editedCount.match(/Showing\s+(\d+)\s+of\s+(\d+)/);
+      assert.ok(editedShown);
+      assert.equal(Number(editedShown[1]), editedRows.length);
+      await page.locator('#search-input').fill(note);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 0);
+      assert.equal((await listed()).length, 0);
+      await page.locator('#search-input').fill(edited);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      await row('Oak page').getByRole('button', { name: zh ? '加标签' : 'Add tags' }).click();
+      await row('Oak page').locator('[data-tag-editor] input').fill(tag);
+      await row('Oak page').locator('[data-tag-editor]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      await page.waitForFunction(expected => Array.isArray(window.testData.metadata?.oak?.tags) && window.testData.metadata.oak.tags.join() === expected, tag);
+      await page.locator('#search-input').fill(tag);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      const taggedRows = await listed();
+      assert.deepEqual(taggedRows, ['Oak page']);
+      const countLine = await page.locator('#library-count').innerText();
+      const taggedShown = zh ? countLine.match(/(\d+)\s*\/\s*共?\s*(\d+)/) : countLine.match(/Showing\s+(\d+)\s+of\s+(\d+)/);
+      assert.ok(taggedShown);
+      assert.equal(Number(taggedShown[1]), taggedRows.length);
+      await page.reload();
+      await page.locator('#workspace').waitFor({ state: 'visible' });
+      await page.locator('#search-input').fill(tag);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      assert.match(await row('Oak page').innerText(), new RegExp(edited));
+      assert.match(await row('Oak page').innerText(), new RegExp(tag));
+      assert.equal(await page.evaluate(() => window.testData.metadata.oak.note), edited);
+      assert.deepEqual(await page.evaluate(() => window.testData.metadata.oak.tags), [tag]);
+      await page.locator('[data-view="settings"]').click();
+      await page.locator('#ai-endpoint').evaluate(node => { node.value = 'https://ai.example/v1'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.locator('#ai-model').evaluate(node => { node.value = 'test-model'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.locator('#ai-key').evaluate(node => { node.value = 'fake-key'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.locator('#embedding-model').evaluate(node => { node.value = 'test-embed'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.evaluate(() => { window.testRequests = []; });
+      await page.locator('#start-analysis').evaluate(node => node.click());
+      await page.locator('#action-confirm').getByRole('button', { name: zh ? '继续' : 'Continue' }).click();
+      await page.waitForFunction(() => (window.testRequests || []).some(item => String(item.url).includes('/chat/completions')));
+      await page.locator('#build-index').evaluate(node => node.click());
+      const indexConfirm = page.locator('#action-confirm');
+      if (await indexConfirm.count()) await indexConfirm.getByRole('button', { name: zh ? '继续' : 'Continue' }).click();
+      await page.waitForFunction(() => (window.testRequests || []).some(item => String(item.url).includes('/embeddings')));
+      const sent = await page.evaluate(marker => (window.testRequests || []).map(item => ({ url: String(item.url || ''), body: String(item.body || ''), hit: String(item.body || '').includes(marker) })), edited);
+      assert.equal(sent.some(item => item.url.includes('/chat/completions')), true);
+      assert.equal(sent.some(item => item.url.includes('/embeddings')), true);
+      assert.equal(sent.some(item => item.hit), false);
+      assert.equal(sent.filter(item => item.url.includes('/chat/completions')).every(item => item.body.includes('Oak page')), true);
+      await page.locator('[data-view="library"]').click();
+      await page.locator('#search-input').fill('Oak page');
+      await row('Oak page').getByRole('button', { name: zh ? '编辑笔记' : 'Edit note' }).click();
+      await row('Oak page').locator('[data-note-editor] textarea').fill('   ');
+      await row('Oak page').locator('[data-note-editor]').getByRole('button', { name: zh ? '保存笔记' : 'Save note' }).click();
+      await page.waitForFunction(() => !window.testData.metadata?.oak?.note);
+      assert.match(await page.locator('#toast').innerText(), zh ? /笔记已去掉/ : /Note removed/);
+      await page.locator('#search-input').fill(edited);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 0);
+      assert.equal((await listed()).length, 0);
+      assert.match(await page.locator('#library-count').innerText(), /0/);
+      await page.locator('#search-input').fill(tag);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+      await row('Oak page').getByRole('button', { name: zh ? '改标签' : 'Edit tags' }).click();
+      await row('Oak page').locator('[data-tag-editor] input').fill('');
+      await row('Oak page').locator('[data-tag-editor]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
+      await page.waitForFunction(() => !Array.isArray(window.testData.metadata?.oak?.tags) || window.testData.metadata.oak.tags.length === 0);
+      await page.locator('#search-input').fill(tag);
+      await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 0);
+      assert.equal((await listed()).length, 0);
+      assert.deepEqual(await places(page), before);
+      assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+      assert.deepEqual(session.errors, []);
+    } finally { await session.close(); }
+  };
+  await run(1280, 'zh');
+  await run(390, 'en');
+});
+
 test('link check journey names a healthy page, a missing page, a redirect, a timeout and a connection failure, and a stop stays honest', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
