@@ -41635,3 +41635,127 @@ test('twin empty folder tidy journey names the row it would delete, leaves both 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('row analyze entry journey names a missing setup, a bad address, a refused provider and a service error without sending the bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'aside', title: 'Aside page', url: 'https://sample.test/aside', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://sample.test/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        if (href.startsWith('http://127.0.0.1:9/')) return Promise.resolve(new Response('no', { status: 500 }));
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Guide page' });
+    await row.getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.waitForFunction(() => document.querySelector('#advanced-settings')?.open === true && /Selected: Guide page/.test(document.querySelector('#ai-status')?.textContent || '') && /Analyze selected bookmark/.test(document.querySelector('#run-ai')?.textContent || ''));
+    const selected = `${await page.locator('#ai-status').innerText()} ${await page.locator('#run-ai').innerText()}`;
+    assert.match(selected, /Selected: Guide page/);
+    assert.match(selected, /All bookmarks/);
+    assert.match(selected, /Analyze selected bookmark/);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#run-ai').click();
+    await page.waitForFunction(() => /still missing/.test(document.querySelector('#ai-status')?.textContent || '') && /Nothing was sent/.test(document.querySelector('#toast')?.textContent || ''));
+    const missing = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()} ${await page.locator('#run-ai').innerText()}`;
+    assert.match(missing, /address, model and key are still missing/);
+    assert.match(missing, /Fill in whichever is empty/);
+    assert.match(missing, /Nothing was sent/);
+    assert.match(missing, /Analyze selected bookmark/);
+    assert.equal(await page.locator('#advanced-settings').evaluate(node => node.open), true);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#ai-endpoint').fill('ftp://model.example/v1');
+    await page.locator('#ai-model').fill('row-model');
+    await page.locator('#ai-key').fill('row-fake-key');
+    await page.locator('#run-ai').click();
+    await page.waitForFunction(() => /not a usable http/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const badAddress = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(badAddress, /not a usable http/);
+    assert.match(badAddress, /Nothing was sent/);
+    assert.match(badAddress, /no bookmark was changed/);
+    assert.equal(badAddress.includes('row-fake-key'), false);
+    assert.match(await page.locator('#run-ai').innerText(), /Analyze selected bookmark/);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#run-ai').click();
+    await page.locator('#action-confirm').waitFor();
+    const asked = await page.locator('#action-confirm').innerText();
+    assert.match(asked, /Send 1 bookmark/);
+    assert.match(asked, /Guide page/);
+    assert.match(asked, /Page content is not sent/);
+    assert.equal(asked.includes('Aside page'), false);
+    assert.equal(asked.includes('Other page'), false);
+    assert.equal(asked.includes('row-fake-key'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.match(await page.locator('#run-ai').innerText(), /Analyze selected bookmark/);
+    await page.evaluate(() => { window.permissionDecision = false; window.permissionRequests = []; });
+    await page.locator('#run-ai').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /does not start/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const refused = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(refused, /this analysis does not start/);
+    assert.match(refused, /“All bookmarks” has 1 bookmark/);
+    assert.match(refused, /1 bookmark can be analyzed/);
+    assert.match(refused, /this run would send 1 bookmark/);
+    assert.match(refused, /0 bookmarks stay unsent/);
+    assert.match(refused, /No title, address or folder was sent/);
+    assert.match(refused, /Page text was not going to be sent/);
+    assert.match(refused, /No bookmark was moved or deleted/);
+    assert.equal(/3 bookmarks/.test(refused), false);
+    assert.equal(refused.includes('row-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => (window.permissionRequests || []).length), 1);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这次分析不开始/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const refusedZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(refusedZh, /当前范围「全部书签」有 1 条/);
+    assert.match(refusedZh, /其中可分析 1 条/);
+    assert.match(refusedZh, /这次会发送 1 条/);
+    assert.match(refusedZh, /不发送 0 条/);
+    assert.match(refusedZh, /这次本来就不发送网页正文/);
+    assert.match(refusedZh, /书签没有移动或删除/);
+    assert.equal(/3 条/.test(refusedZh), false);
+    await page.locator('#ai-key').fill('row-fake-key');
+    await page.locator('#run-ai').click();
+    await page.locator('#action-confirm').waitFor();
+    const askedZh = await page.locator('#action-confirm').innerText();
+    assert.match(askedZh, /1 条/);
+    assert.match(askedZh, /Guide page/);
+    assert.equal(askedZh.includes('row-fake-key'), false);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /服务返回了错误|没有完成|没有保存/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const failed = await page.locator('#ai-status').innerText();
+    assert.match(failed, /服务返回了错误/);
+    assert.match(failed, /这次没有保存结果，书签没有改动/);
+    assert.match(failed, /这次结果属于开始时的「全部书签」/);
+    assert.equal(failed.includes('row-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 1);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    assert.equal(overflow, false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+

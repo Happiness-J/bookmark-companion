@@ -1704,11 +1704,12 @@ function analysisDeniedFacts(kind) {
   const pageContent = Boolean($('#analysis-page-content')?.checked);
   const looking = $('#scope-select')?.value || 'all';
   const scope = libraryScopeName();
-  const total = scopedBookmarks.length;
-  const held = scopedBookmarks.filter(item => hasRule(item, 'noCloud')).length;
-  const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCloud') && (kind === 'one' || !pageContent || !hasRule(item, 'noCheck')) && (kind === 'one' || !metadata[item.id]?.summary?.trim()));
-  const targeted = kind === 'one' && aiTargetId ? eligible.filter(item => item.id === aiTargetId) : [];
-  const wouldSend = targeted.length ? targeted.length : (kind === 'one' ? Math.min(20, eligible.length) : eligible.length);
+  const one = kind === 'one' && aiTargetId ? scopedBookmarks.filter(item => item.id === aiTargetId) : null;
+  const source = one || scopedBookmarks;
+  const total = source.length;
+  const held = source.filter(item => hasRule(item, 'noCloud')).length;
+  const eligible = source.filter(item => !hasRule(item, 'noCloud') && (kind === 'one' || !pageContent || !hasRule(item, 'noCheck')) && (kind === 'one' || !metadata[item.id]?.summary?.trim()));
+  const wouldSend = kind === 'one' ? Math.min(one ? eligible.length : 20, eligible.length) : eligible.length;
   return { kind, scope, looking, total, held, eligible: eligible.length, wouldSend, pageContent: kind === 'batch' && pageContent };
 }
 function analysisDeniedCopy(facts) {
