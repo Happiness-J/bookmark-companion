@@ -40751,3 +40751,127 @@ test('keyboard journey reaches search and main buttons, opens the arrow choice w
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('narrow screen journey keeps nav, search, rows and confirms inside 390 and 320 in both themes', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const longTitle = 'Very long saved title '.repeat(12).trim();
+  const longUrl = 'https://narrow.example/' + 'segment/'.repeat(18) + 'page';
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: '2', title: 'Shelf', parentId: '1', children: [
+      { id: 'a', title: longTitle, url: longUrl, parentId: '2', index: 0, dateAdded: 3 },
+      { id: 'b', title: 'Short page', url: 'https://pair.example/short', parentId: '2', index: 1, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 844 } });
+    await context.addInitScript(chromeMock, tree);
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const measure = () => page.evaluate(() => {
+      const doc = document.documentElement;
+      const view = window.innerWidth;
+      const height = window.innerHeight;
+      const seen = [];
+      const interesting = 'nav button, #search-input, #refresh-button, #library-sort, #scope-select, #theme-choice, #library-list .bookmark-row button, #library-list .bookmark-row a, #library-list .bookmark-row input, #action-confirm button';
+      for (const node of document.querySelectorAll(interesting)) {
+        if (node.closest('[hidden]')) continue;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const before = node.getBoundingClientRect();
+        if (before.width < 2 || before.height < 2) continue;
+        node.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const rect = node.getBoundingClientRect();
+        const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+        const inside = rect.width >= 8 && rect.height >= 8 && rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+        if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) });
+      }
+      const dialog = document.querySelector('#action-confirm .confirm-card');
+      const dialogRect = dialog ? dialog.getBoundingClientRect() : null;
+      const row = document.querySelector('#library-list .bookmark-row');
+      const title = row?.querySelector('.bookmark-title');
+      const url = row?.querySelector('.bookmark-url');
+      const titleRect = title ? title.getBoundingClientRect() : null;
+      const urlRect = url ? url.getBoundingClientRect() : null;
+      return {
+        overflow: doc.scrollWidth - doc.clientWidth,
+        view,
+        height,
+        seen,
+        dialog: dialogRect ? { top: dialogRect.top, right: dialogRect.right, bottom: dialogRect.bottom, left: dialogRect.left } : null,
+        titleRight: titleRect ? titleRect.right : 0,
+        urlRight: urlRect ? urlRect.right : 0,
+      };
+    });
+    const assertFit = async label => {
+      const box = await measure();
+      assert.ok(box.overflow <= 1, `${label} overflow ${box.overflow}`);
+      assert.deepEqual(box.seen, [], label);
+      assert.ok(box.titleRight <= box.view + 1, `${label} title ${box.titleRight}`);
+      assert.ok(box.urlRight <= box.view + 1, `${label} url ${box.urlRight}`);
+      if (box.dialog) {
+        assert.ok(box.dialog.top >= -1 && box.dialog.left >= -1, label);
+        assert.ok(box.dialog.right <= box.view + 1 && box.dialog.bottom <= box.height + 1, label);
+      }
+      return box;
+    };
+    await assertFit('390 light library');
+    await page.locator('#search-input').fill('narrow.example');
+    await page.locator('#library-list .bookmark-row').first().waitFor();
+    await assertFit('390 light search');
+    const row = page.locator('#library-list .bookmark-row').first();
+    const rowText = await row.innerText();
+    assert.match(rowText, /Remove bookmark/);
+    const remove = row.locator('button').last();
+    await remove.scrollIntoViewIfNeeded();
+    await remove.click();
+    await page.locator('#action-confirm').waitFor();
+    await assertFit('390 light confirm');
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.setViewportSize({ width: 320, height: 844 });
+    await assertFit('320 dark search');
+    await remove.scrollIntoViewIfNeeded();
+    await remove.click();
+    await page.locator('#action-confirm').waitFor();
+    const dark = await measure();
+    assert.ok(dark.overflow <= 1, `320 dark confirm overflow ${dark.overflow}`);
+    assert.deepEqual(dark.seen, [], '320 dark confirm');
+    assert.ok(dark.dialog && dark.dialog.top >= -1 && dark.dialog.left >= -1 && dark.dialog.right <= dark.view + 1 && dark.dialog.bottom <= dark.height + 1);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('[data-panel="settings"]').waitFor({ state: 'visible' });
+    await assertFit('320 dark settings');
+    await page.locator('#theme-choice').selectOption('light');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertFit('390 light settings');
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.length), 2);
+    assert.equal(requests.every(url => url.startsWith(`http://127.0.0.1:${server.address().port}/`)), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
