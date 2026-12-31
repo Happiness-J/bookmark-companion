@@ -185,7 +185,15 @@ async function readResponse(response, signal) {
     try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* ignored */ }
     throw TOO_LARGE;
   }
-  if (!response.body || typeof response.body.getReader !== 'function') throw new Error('missing body');
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    if (typeof response.text === 'function') {
+      const text = await abortable(response.text(), signal);
+      if (typeof text !== 'string') throw new Error('invalid body');
+      if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) throw TOO_LARGE;
+      return text;
+    }
+    throw new Error('missing body');
+  }
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;

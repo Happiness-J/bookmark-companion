@@ -39126,3 +39126,117 @@ test('selected rows from several folders move together, then undo puts them back
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('AI settings journey names a missing key, a rejected key, a service error, a timeout and a bad reply, then succeeds without keeping the key', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+      { id: 'one', title: 'Loop page', url: 'https://sample.test/loop', parentId: 'shelf', index: 0 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const places = () => page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).map(item => [item.id, item.parentId, item.url])));
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiMode = '401';
+      window.__providerTimeoutMs = 400;
+      window.aiBodies = [];
+      window.fetch = (url, options) => {
+        const href = String(url);
+        if (!href.startsWith('http://127.0.0.1:9/v1/chat/completions')) return Promise.reject(new TypeError('unexpected'));
+        window.aiBodies.push(String(options?.body || ''));
+        const mode = window.__aiMode;
+        if (mode === '401') return Promise.resolve(new Response('no', { status: 401 }));
+        if (mode === '500') return Promise.resolve(new Response('no', { status: 500 }));
+        if (mode === 'bad') return Promise.resolve(new Response('{', { status: 200, headers: { 'content-type': 'text/plain' } }));
+        if (mode === 'slow') return new Promise(() => {});
+        const content = JSON.stringify([{ id: 'test', summary: 'loop brief', tags: ['kept'], suggestedFolderId: null }]);
+        return Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('[data-i18n="aiPresets"]').click();
+    const callsAtStart = () => page.evaluate(() => window.aiBodies.length);
+    const emptyCalls = await callsAtStart();
+    await page.locator('#test-provider').click();
+    await page.waitForFunction(() => /还缺地址、模型、密钥/.test(document.querySelector('#ai-status')?.textContent || '') && /先补上缺的那一项/.test(document.querySelector('#toast')?.textContent || ''));
+    const missing = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missing, /还缺地址、模型、密钥/);
+    assert.match(missing, /先补上缺的那一项/);
+    assert.match(missing, /这次没有发送任何请求/);
+    assert.equal(await callsAtStart(), emptyCalls);
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('loop-model');
+    await page.locator('#profile-name').fill('Loop setup');
+    await page.locator('#ai-key').fill('loop-fake-key');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => /已保存/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const saved = await page.locator('#ai-status').innerText();
+    assert.match(saved, /密钥没有保存/);
+    assert.equal(saved.includes('loop-fake-key'), false);
+    const fail = async (mode, pattern) => {
+      await page.evaluate(next => { window.__aiMode = next; }, mode);
+      const calls = await callsAtStart();
+      await page.locator('#ai-key').fill('loop-fake-key');
+      await page.locator('#test-provider').click();
+      await page.clickConfirm(true);
+      await page.waitForFunction(source => new RegExp(source).test(document.querySelector('#ai-status')?.textContent || '') && !document.querySelector('#action-confirm'), pattern.source);
+      const line = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+      assert.match(line, pattern);
+      assert.match(line, /测试没有成功/);
+      assert.match(line, /没有发送你的书签/);
+      assert.equal(line.includes('loop-fake-key'), false);
+      assert.equal(await callsAtStart(), calls + 1);
+      assert.equal(await page.locator('#test-provider').isEnabled(), true);
+    };
+    await fail('401', /服务拒绝了密钥/);
+    await fail('500', /服务返回了错误/);
+    await fail('slow', /等太久，没有回应/);
+    await fail('bad', /返回的内容没法用/);
+    await page.evaluate(() => { window.__aiMode = 'ok'; });
+    const beforeOk = await callsAtStart();
+    await page.locator('#ai-key').fill('loop-fake-key');
+    await page.locator('#test-provider').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /测试请求成功/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await callsAtStart(), beforeOk + 1);
+    assert.equal((await page.locator('#ai-status').innerText()).includes('loop-fake-key'), false);
+    const sent = await page.evaluate(() => window.aiBodies.join('\n'));
+    assert.equal(sent.includes('loop-fake-key'), false);
+    assert.equal(sent.includes('Loop page'), false);
+    assert.equal(sent.includes('sample.test'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('[data-i18n="aiPresets"]').click();
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    await page.locator('#profile-select').selectOption({ label: 'Loop setup' });
+    await page.waitForFunction(() => document.querySelector('#ai-endpoint')?.value === 'http://127.0.0.1:9/v1' && document.querySelector('#ai-key')?.value === '');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'loop-model');
+    assert.equal(await page.locator('#profile-name').inputValue(), 'Loop setup');
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    const stored = await page.evaluate(() => JSON.stringify(window.testData.profiles || []));
+    assert.equal(stored.includes('loop-fake-key'), false);
+    assert.match(stored, /Loop setup/);
+    const logs = await page.evaluate(() => JSON.stringify({ requests: window.testRequests || [], bodies: window.aiBodies || [] }));
+    assert.equal(logs.includes('loop-fake-key'), false);
+    const download = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const file = await download;
+    const payload = await file.createReadStream().then(stream => new Promise((resolve, reject) => {
+      const chunks = [];
+      stream.on('data', chunk => chunks.push(chunk));
+      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      stream.on('error', reject);
+    }));
+    assert.equal(payload.includes('loop-fake-key'), false);
+    assert.match(payload, /Loop setup/);
+    assert.equal(payload.includes('apiKey'), false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
