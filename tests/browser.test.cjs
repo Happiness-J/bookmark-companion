@@ -44678,3 +44678,88 @@ test('search keeps cross-folder picks journey keeps a checked row from another f
     await session.close();
   }
 });
+
+
+test('interleaved bookmark and folder round trip journey keeps the blank title, the empty folder and the escaped row in order, then matches the first file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'blank', title: '   ', url: 'https://order.example/blank', parentId: '1', index: 0, dateAdded: 1700000001000 },
+    { id: 'hollow', title: 'Empty "shelf"', parentId: '1', index: 1, dateAdded: 1700000002000, children: [] },
+    { id: 'elm', title: 'Elm & <page>', url: 'https://order.example/elm?q=1&x=2', parentId: '1', index: 2, dateAdded: 1700000003000 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => window.testTree[0].children[0].children.map(item => ({
+    id: item.id,
+    title: item.title,
+    index: item.index,
+    url: item.url || '',
+    children: item.url ? undefined : (item.children || []).length,
+  })));
+  const save = async () => {
+    await page.locator('[data-view="settings"]').click();
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path());
+  };
+  try {
+    const before = await shape();
+    assert.deepEqual(before.map(item => item.title), ['   ', 'Empty "shelf"', 'Elm & <page>']);
+    const first = await save();
+    const html = first.toString('utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 1);
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('>Empty &quot;shelf&quot;</H3>'), true);
+    assert.equal(html.includes('https://order.example/elm?q=1&amp;x=2'), true);
+    assert.equal(html.includes('Elm &amp; &lt;page&gt;'), true);
+    assert.equal(html.includes('>   <'), false);
+    assert.equal(html.includes('sk-'), false);
+    const oakAt = html.indexOf('order.example/blank');
+    const shelfAt = html.indexOf('Empty &quot;shelf&quot;');
+    const elmAt = html.indexOf('order.example/elm');
+    assert.equal(oakAt > 0 && oakAt < shelfAt && shelfAt < elmAt, true);
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /新增 2 条/);
+    assert.match(notice, /现在一共 4 条/);
+    assert.match(notice, /同名目录有 1 个/);
+    assert.match(notice, /这次新增的空目录有 1 个/);
+    const after = await shape();
+    assert.equal(after.length, 6);
+    assert.deepEqual(after.slice(0, 3).map(item => item.id), ['blank', 'hollow', 'elm']);
+    assert.equal(after[3].title, '');
+    assert.equal(after[3].url, 'https://order.example/blank');
+    assert.equal(after[4].title, 'Empty "shelf"');
+    assert.equal(after[4].children, 0);
+    assert.equal(after[5].title, 'Elm & <page>');
+    assert.equal(after[5].url, 'https://order.example/elm?q=1&x=2');
+    assert.deepEqual(after.map(item => item.index), [0, 1, 2, 3, 4, 5]);
+    await page.evaluate(() => {
+      const extras = window.testTree[0].children[0].children.filter(item => String(item.id).startsWith('created-'));
+      return Promise.all(extras.map(item => item.url ? window.chrome.bookmarks.remove(item.id) : window.chrome.bookmarks.removeTree(item.id)));
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.length === 3);
+    const trimmed = await shape();
+    assert.deepEqual(trimmed.map(item => item.id), ['blank', 'hollow', 'elm']);
+    const second = await save();
+    assert.equal(first.equals(second), true);
+    assert.equal(first.length, second.length);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const kept = await shape();
+    assert.deepEqual(kept.map(item => ({ id: item.id, title: item.title, url: item.url })), [
+      { id: 'blank', title: '   ', url: 'https://order.example/blank' },
+      { id: 'hollow', title: 'Empty "shelf"', url: '' },
+      { id: 'elm', title: 'Elm & <page>', url: 'https://order.example/elm?q=1&x=2' },
+    ]);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.some(url => url.includes('order.example')), false);
+  } finally {
+    await session.close();
+  }
+});
