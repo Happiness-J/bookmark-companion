@@ -40525,3 +40525,99 @@ test('bulk organize filter counts the listed rows, skips a protected bookmark, a
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+
+test('large library journey counts the first page, every loaded row, a folder switch, sort ends, and the same selection after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const shelf = [];
+  const drawer = [];
+  const attic = [];
+  for (let index = 0; index < 400; index += 1) {
+    shelf.push({ id: `shelf-${index}`, title: `Shelf page ${String(index).padStart(3, '0')}`, url: `https://large.example/shelf/${index}`, parentId: 'shelf', index, dateAdded: 1_700_000_000_000 + index });
+  }
+  for (let index = 0; index < 250; index += 1) {
+    drawer.push({ id: `drawer-${index}`, title: `Drawer page ${String(index).padStart(3, '0')}`, url: `https://large.example/drawer/${index}`, parentId: 'drawer', index, dateAdded: 1_700_100_000_000 + index });
+  }
+  for (let index = 0; index < 150; index += 1) {
+    attic.push({ id: `attic-${index}`, title: `Attic page ${String(index).padStart(3, '0')}`, url: `https://large.example/attic/${index}`, parentId: 'attic', index, dateAdded: 1_700_200_000_000 + index });
+  }
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: shelf },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: drawer },
+    { id: 'attic', title: 'Attic', parentId: '1', index: 2, children: attic },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const titles = () => page.locator('#library-list .bookmark-title').allTextContents();
+  const checked = () => page.evaluate(() => [...document.querySelectorAll('#library-list input[data-library-pick]:checked')].map(node => node.dataset.libraryPick));
+  const pageSize = () => page.locator('#library-list .bookmark-row').count();
+  try {
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 50);
+    const firstCount = await page.locator('#library-count').innerText();
+    assert.match(firstCount, /已列出 50 \/ 匹配 800/);
+    assert.match(firstCount, /显示 800 \/ 共 800/);
+    const first = await titles();
+    assert.equal(first.length, 50);
+    assert.equal(first[0], 'Attic page 149');
+    assert.equal(first.at(-1), 'Attic page 100');
+    assert.equal(new Set(first).size, 50);
+
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('匹配 250'));
+    assert.match(await page.locator('#library-count').innerText(), /已列出 50 \/ 匹配 250/);
+    assert.match(await page.locator('#library-count').innerText(), /显示 250 \/ 共 800/);
+    const drawerFirst = await titles();
+    assert.equal(drawerFirst.length, 50);
+    assert.equal(drawerFirst.every(title => title.startsWith('Drawer page')), true);
+    assert.equal(drawerFirst[0], 'Drawer page 249');
+    assert.equal(drawerFirst.at(-1), 'Drawer page 200');
+
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => document.querySelector('#library-sort').value === 'title' && document.querySelectorAll('#library-list .bookmark-row').length === 50);
+    const alpha = await titles();
+    assert.equal(alpha[0], 'Attic page 000');
+    assert.deepEqual(alpha, [...alpha].sort((left, right) => left.localeCompare(right, 'zh')));
+    await page.locator('#library-select-page').click();
+    await page.waitForFunction(() => (document.querySelector('#library-selection')?.textContent || '').includes('已选 50'));
+    assert.match(await page.locator('#library-selection').innerText(), /这一页 50 \/ 已列出 50/);
+    assert.match(await page.locator('#library-selection').innerText(), /还没列出的 750 条没算进去/);
+    const picked = await checked();
+    assert.equal(picked.length, 50);
+    assert.equal(new Set(picked).size, 50);
+    assert.equal(await pageSize(), 50);
+    await page.locator('#library-list input[data-library-pick]').first().uncheck();
+    await page.waitForFunction(() => (document.querySelector('#library-selection')?.textContent || '').includes('已选 49'));
+    assert.match(await page.locator('#library-selection').innerText(), /这一页 49 \/ 已列出 50/);
+    const afterOne = await checked();
+    assert.equal(afterOne.length, 49);
+    assert.equal(afterOne.includes(picked[0]), false);
+
+    await page.locator('#search-input').fill('Shelf page 12');
+    await page.waitForFunction(() => /显示 \d+ \/ 共 \d+/.test(document.querySelector('#library-count')?.textContent || '') && document.querySelectorAll('#library-list .bookmark-row').length !== 50);
+    const countLine = await page.locator('#library-count').innerText();
+    const shown = Number((countLine.match(/显示 (\d+)/) || [])[1]);
+    const total = Number((countLine.match(/共 (\d+)/) || [])[1]);
+    const hits = await titles();
+    assert.equal(shown, hits.length);
+    assert.equal(total, hits.length);
+    assert.equal(new Set(hits).size, hits.length);
+    assert.equal(hits.includes('Shelf page 120'), true);
+    assert.equal(hits.includes('Shelf page 129'), true);
+    assert.equal(['Shelf page 120','Shelf page 121','Shelf page 122','Shelf page 123','Shelf page 124','Shelf page 125','Shelf page 126','Shelf page 127','Shelf page 128','Shelf page 129'].every(title => hits.includes(title)), true);
+    await page.locator('#library-select-page').click();
+    await page.waitForFunction(count => (document.querySelector('#library-selection')?.textContent || '').includes(`已选 ${count}`), hits.length);
+    assert.equal((await checked()).length, hits.length);
+
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#library-sort').value === 'title');
+    await page.locator('#search-input').fill('Shelf page 12');
+    await page.waitForFunction(count => document.querySelectorAll('#library-list .bookmark-row').length === count, hits.length);
+    assert.match(await page.locator('#library-count').innerText(), new RegExp(`显示 ${hits.length} / 共 ${hits.length}`));
+    assert.deepEqual(await titles(), hits);
+    assert.match(await page.locator('#library-selection').innerText(), /已选 0/);
+    assert.equal((await checked()).length, 0);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
