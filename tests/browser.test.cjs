@@ -43675,3 +43675,94 @@ test('folder-name search filter journey lists the matching folder beside only th
     await session.close();
   }
 });
+
+
+test('picked rows delete journey removes only the checked rows from two folders, leaves the unchecked and protected rows, and keeps the note', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'north', title: 'North', parentId: '1', index: 0, children: [
+      { id: 'alder', title: 'Alder page', url: 'https://pickdelete.example/alder', parentId: 'north', index: 0, dateAdded: 5 },
+      { id: 'birch', title: 'Birch page', url: 'https://pickdelete.example/birch', parentId: 'north', index: 1, dateAdded: 4 },
+    ] },
+    { id: 'south', title: 'South', parentId: '1', index: 1, children: [
+      { id: 'cypress', title: 'Cypress page', url: 'https://pickdelete.example/cypress', parentId: 'south', index: 0, dateAdded: 3 },
+      { id: 'held', title: 'Held page', url: 'https://pickdelete.example/held', parentId: 'south', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [
+      { id: 'dogwood', title: 'Dogwood page', url: 'https://pickdelete.example/dogwood', parentId: 'bin', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = { title: node.title, parentId: node.parentId, note: window.testData.metadata?.[node.id]?.note || '' };
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const pick = id => page.locator(`#library-list input[data-library-pick="${id}"]`);
+  try {
+    await page.evaluate(() => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({
+        language: 'en',
+        metadata: { alder: { note: 'alder note stays' }, birch: { note: 'birch note stays' } },
+        protectionRules: { held: { protect: true, noCloud: false, noCheck: false, noSearch: false } },
+      }));
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('pickdelete.example');
+    await page.locator('#search-delete-listed').waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 5);
+    const before = await places();
+    assert.equal(before.alder.note, 'alder note stays');
+    await pick('alder').check();
+    await pick('cypress').check();
+    await pick('held').check();
+    assert.match(await page.locator('#library-selection').innerText(), /3 selected/);
+    await page.locator('#search-delete-listed').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /removes 2 bookmarks/);
+    assert.match(ask, /1 bookmark cannot be moved or removed/);
+    assert.match(ask, /Alder page/);
+    assert.match(ask, /Cypress page/);
+    assert.match(ask, /Held page/);
+    assert.equal(ask.includes('Birch page'), false);
+    assert.equal(ask.includes('Dogwood page'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.match(await page.locator('#library-selection').innerText(), /3 selected/);
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed 2/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Left 1 bookmark/);
+    assert.equal(/Removed 3|Removed 5|Removed 4/.test(toast), false);
+    const after = await places();
+    assert.equal(after.alder, undefined);
+    assert.equal(after.cypress, undefined);
+    assert.equal(after.birch.parentId, 'north');
+    assert.equal(after.birch.note, 'birch note stays');
+    assert.equal(after.held.parentId, 'south');
+    assert.equal(after.dogwood.parentId, 'bin');
+    const titles = await page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort());
+    assert.deepEqual(titles, ['Birch page', 'Dogwood page', 'Held page']);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已删除 2 条/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /不能移动或删除的 1 条留着/);
+    assert.equal(/已删除 3|已删除 5/.test(zh), false);
+    assert.deepEqual(await places(), after);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('pickdelete.example')), false);
+  } finally {
+    await session.close();
+  }
+});
