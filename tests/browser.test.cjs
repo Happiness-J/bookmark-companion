@@ -39437,3 +39437,161 @@ test('note journey keeps multiline text through an edit and a refresh, clears it
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('export journey writes nested folders, escaped titles, matching counts, and no secrets', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Docs & notes', parentId: '1', index: 0, dateAdded: 1700000001000, children: [
+      { id: 'inner', title: 'A <guide>', parentId: 'shelf', index: 0, dateAdded: 1700000001100, children: [
+        { id: 'quoted', title: ' "Quotes" & <b>', url: 'https://export.example/a?q=1&x=2', parentId: 'inner', index: 0, dateAdded: 1700000002000 },
+      ] },
+      { id: 'hollow', title: 'Empty "shelf"', parentId: 'shelf', index: 1, dateAdded: 1700000001200, children: [] },
+    ] },
+    { id: 'drawer', title: '=Folder', parentId: '1', index: 1, dateAdded: 1700000001300, children: [
+      { id: 'formula', title: '=cmd', url: 'https://export.example/cmd', parentId: 'drawer', index: 0, dateAdded: 1700000003000 },
+      { id: 'plain', title: 'Plain title', url: 'https://export.example/plain', parentId: 'drawer', index: 1, dateAdded: 1700000003100 },
+    ] },
+  ] }] }];
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', acceptDownloads: true });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.aiKey = 'sk-export-journey-secret';
+      window.testData.settingsSecret = 'settings-export-secret';
+      window.testData.metadata = {
+        quoted: { note: 'Line one\nLine <two> & "three"', summary: 'Brief & <tag>', tags: ['deep & wide', '<tag>'] },
+        formula: { note: 'Keep =note' },
+      };
+      window.testData.profiles = [
+        { name: 'Keyed setup', baseUrl: 'https://ai.example', model: 'demo', apiKey: 'sk-export-journey-secret' },
+        { name: 'Open setup', baseUrl: 'https://local.example', model: 'plain' },
+      ];
+      window.testData.checks = { quoted: { kind: 'ok', status: 'ok' } };
+      window.testData.history = [{ id: 'h1', type: 'note', title: 'Quoted' }];
+      window.testData.protectionRules = { drawer: { locked: true } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (!request.url().startsWith('http://127.0.0.1:')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const htmlFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([file]) => file);
+    const html = readFileSync(await htmlFile.path(), 'utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 4);
+    assert.equal((html.match(/<A /g) || []).length, 3);
+    assert.equal(html.includes('Docs &amp; notes'), true);
+    assert.equal(html.includes('A &lt;guide&gt;'), true);
+    assert.equal(html.includes('&quot;Quotes&quot; &amp; &lt;b&gt;'), true);
+    assert.equal(html.includes('Empty &quot;shelf&quot;'), true);
+    assert.equal(html.includes('=Folder'), true);
+    assert.equal(html.includes('=cmd'), true);
+    assert.equal(html.includes('https://export.example/a?q=1&amp;x=2'), true);
+    assert.equal(html.includes('<script'), false);
+    assert.equal(html.includes('Line one'), false);
+    assert.equal(html.includes('sk-export-journey-secret'), false);
+    assert.equal(html.includes('settings-export-secret'), false);
+    const shelfAt = html.indexOf('>Docs &amp; notes</H3>');
+    const guideAt = html.indexOf('>A &lt;guide&gt;</H3>');
+    const emptyAt = html.indexOf('>Empty &quot;shelf&quot;</H3>');
+    const folderAt = html.indexOf('>=Folder</H3>');
+    const quoteAt = html.indexOf('&quot;Quotes&quot; &amp; &lt;b&gt;</A>');
+    const cmdAt = html.indexOf('>=cmd</A>');
+    const plainAt = html.indexOf('>Plain title</A>');
+    assert.equal(shelfAt >= 0 && guideAt > shelfAt && quoteAt > guideAt && emptyAt > quoteAt && folderAt > emptyAt && cmdAt > folderAt && plainAt > cmdAt, true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('does not contain notes'));
+    const htmlToast = await page.locator('#toast').innerText();
+    assert.match(htmlToast, /3 bookmarks/);
+    assert.match(htmlToast, /4 folders/);
+    assert.match(htmlToast, /notes, AI summaries or tags/);
+    const csvFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks-csv').click(),
+    ]).then(([file]) => file);
+    const csv = readFileSync(await csvFile.path(), 'utf8');
+    const csvLines = csv.trim().split('\n');
+    assert.equal(csvLines[0], 'title,url,folder');
+    assert.equal(csvLines.length, 4);
+    assert.equal(csv.includes('" ""Quotes"" & <b>"'), true);
+    assert.equal(csv.includes('https://export.example/a?q=1&x=2'), true);
+    assert.equal(csv.includes('Docs & notes / A <guide>'), true);
+    assert.equal(csv.includes("\"'=cmd\""), true);
+    assert.equal(csv.includes("\"'=Folder\""), true);
+    assert.equal(csv.includes('Plain title,https://export.example/plain,"\'=Folder"'), true);
+    assert.equal(csv.includes('sk-export-journey-secret'), false);
+    assert.equal(csv.includes('settings-export-secret'), false);
+    assert.equal(csv.includes('Line one'), false);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('3 bookmarks'));
+    const csvToast = await page.locator('#toast').innerText();
+    assert.match(csvToast, /3 bookmarks/);
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const payload = JSON.parse(readFileSync(await dataFile.path(), 'utf8'));
+    const raw = readFileSync(await dataFile.path(), 'utf8');
+    assert.equal(payload.metadata.quoted.note, 'Line one\nLine <two> & "three"');
+    assert.equal(payload.metadata.quoted.summary, 'Brief & <tag>');
+    assert.deepEqual(payload.metadata.quoted.tags, ['deep & wide', '<tag>']);
+    assert.equal(payload.metadata.formula.note, 'Keep =note');
+    assert.equal(Object.keys(payload.metadata).length, 2);
+    assert.equal(payload.profiles.length, 1);
+    assert.equal(payload.profiles[0].name, 'Open setup');
+    assert.equal('apiKey' in (payload.profiles[0] || {}), false);
+    assert.equal(raw.includes('sk-export-journey-secret'), false);
+    assert.equal(raw.includes('settings-export-secret'), false);
+    assert.equal(raw.includes('Keyed setup'), false);
+    assert.equal(payload.aiKey, undefined);
+    assert.equal(payload.settingsSecret, undefined);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('2 with a note'));
+    const dataToast = await page.locator('#toast').innerText();
+    assert.match(dataToast, /2 with a note/);
+    assert.match(dataToast, /1 with a summary/);
+    assert.match(dataToast, /1 with tags/);
+    assert.match(dataToast, /Saved profiles: 1/);
+    assert.match(dataToast, /Left out for that reason: 1/);
+    const ops = await page.evaluate(() => window.testBookmarkOps || { move: 0, remove: 0, update: 0, create: 0 });
+    assert.deepEqual(ops, { move: 0, remove: 0, update: 0, create: 0 });
+    assert.deepEqual(requests, []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
