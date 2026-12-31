@@ -42218,3 +42218,63 @@ test('shortcut focus journey keeps the assigned key after copy and open failures
     await session.close();
   }
 });
+
+test('settings persistence journey keeps a failed theme on the previous choice, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://settings-persist.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [node.id] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    assert.equal(await page.locator('#theme-choice').inputValue(), 'system');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme || 'system'), 'system');
+    const before = await places();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'theme')) {
+          window.themeWrites = (window.themeWrites || 0) + 1;
+          if (window.themeWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => /Extension storage is nearly full, so the theme was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /use “Retry this write”/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'theme');
+    assert.equal(await page.locator('#theme-choice').inputValue(), 'system');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme || 'system'), 'system');
+    assert.equal(await page.evaluate(() => window.testData.theme || 'system'), 'system');
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /插件存储快满了，主题这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#theme-choice').inputValue(), 'system');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => window.testData.theme === 'dark' && document.documentElement.dataset.theme === 'dark');
+    assert.equal(await page.locator('#theme-choice').inputValue(), 'dark');
+    assert.equal(await page.evaluate(() => window.themeWrites), 2);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#theme-choice').inputValue(), 'dark');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    assert.equal(await page.evaluate(() => window.testData.theme), 'dark');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('settings-persist.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});

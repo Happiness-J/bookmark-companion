@@ -235,6 +235,7 @@ function storageWriteKind(kind) {
     engines: ['搜索引擎', 'the search engines'],
     page: ['抓取网页正文', 'fetch page content'],
     view: ['待处理视图', 'the review view'],
+    theme: ['主题', 'the theme'],
     empty: ['空文件夹记录', 'the empty-folder record'],
   };
   return names[kind] ? (zh ? names[kind][0] : names[kind][1]) : (zh ? '这项' : 'this');
