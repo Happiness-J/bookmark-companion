@@ -41558,3 +41558,80 @@ test('export import round trip journey keeps nested folders, escaped titles, an 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('twin empty folder tidy journey names the row it would delete, leaves both when canceled, and drops only that row after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'bin', title: 'Bin', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://tidy.example/oak', parentId: 'bin', index: 0, dateAdded: 4 },
+    ] },
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 1, children: [
+      { id: 'left', title: 'Notes', parentId: 'shelf', index: 0, children: [] },
+      { id: 'right', title: 'Notes', parentId: 'shelf', index: 1, children: [] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 2, children: [
+      { id: 'other', title: 'Notes', parentId: 'drawer', index: 0, children: [] },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const folderIds = () => page.evaluate(() => {
+    const walk = node => node.url ? [] : [node.id, ...(node.children || []).flatMap(walk)];
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await folderIds();
+    await page.locator('[data-view="organize"]').click();
+    const list = page.locator('#empty-folder-list');
+    await list.getByText('Notes', { exact: true }).first().waitFor();
+    const shelfRows = list.locator('.bookmark-row', { hasText: 'Bookmarks bar / Shelf / Notes' });
+    const drawerRow = list.locator('.bookmark-row', { hasText: 'Bookmarks bar / Drawer / Notes' });
+    assert.equal(await shelfRows.count(), 2);
+    assert.equal(await drawerRow.count(), 1);
+    const left = list.locator('.bookmark-row[data-folder-id="left"]');
+    assert.match(await left.innerText(), /这个名字旁边还有 1 个空目录/);
+    assert.match(await left.innerText(), /删掉的是这一行/);
+    assert.match(await shelfRows.nth(1).innerText(), /这个名字旁边还有 1 个空目录/);
+    assert.doesNotMatch(await drawerRow.innerText(), /旁边还有/);
+    await left.getByRole('button', { name: '删除空目录' }).click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const ask = await confirm.innerText();
+    assert.match(ask, /Notes/);
+    assert.match(ask, /Bookmarks bar \/ Shelf \/ Notes/);
+    assert.match(ask, /旁边还有 1 个空目录/);
+    assert.match(ask, /删掉的是这一行/);
+    assert.doesNotMatch(ask, /Drawer/);
+    await confirm.getByRole('button', { name: 'EN' }).click();
+    await page.locator('html[lang="en"]').waitFor();
+    const english = await page.locator('#action-confirm').innerText();
+    assert.match(english, /One empty folder with this name sits beside this row/);
+    assert.match(english, /Delete removes this row/);
+    assert.match(english, /Bookmarks bar \/ Shelf \/ Notes/);
+    assert.doesNotMatch(english, /Drawer/);
+    await page.locator('#action-confirm').getByRole('button', { name: '中' }).click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    await confirm.getByRole('button', { name: '暂时不用' }).click();
+    await page.waitForFunction(() => /没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await folderIds(), before);
+    assert.equal(await shelfRows.count(), 2);
+    await left.getByRole('button', { name: '删除空目录' }).click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /已删除/.test(document.querySelector('#toast')?.textContent || '')).catch(async error => { throw new Error((await page.locator('#toast').innerText().catch(() => 'no-toast')) + ' | ' + error.message); });
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /已删除 1 个空目录/);
+    const after = await folderIds();
+    const lost = before.filter(id => !after.includes(id));
+    assert.deepEqual(lost, ['left']);
+    assert.equal(after.includes('right'), true);
+    assert.equal(after.includes('other'), true);
+    assert.equal(await page.evaluate(() => {
+      const walk = node => node.url ? [node.id] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).includes('oak');
+    }), true);
+    assert.equal(await list.locator('.bookmark-row', { hasText: 'Bookmarks bar / Shelf / Notes' }).count(), 1);
+    assert.equal(await list.locator('.bookmark-row', { hasText: 'Bookmarks bar / Drawer / Notes' }).count(), 1);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});

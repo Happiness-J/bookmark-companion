@@ -1263,6 +1263,13 @@ function emptyFolderRestoredCopy(facts = {}) {
     ? `空目录已放回。放回 ${restoredCount} 层，和删掉时的层级一样。${ruleBack}开始时的范围现在列出 ${listed} 个空目录。${started}`
     : `Empty folder restored. ${englishCount(restoredCount, 'level')} ${restoredCount === 1 ? 'is' : 'are'} back, the same depth as before. ${ruleBack} The folder when this started now lists ${englishCount(listed, 'empty folder')}. ${started}`;
 }
+function emptyFolderTwinLine(count) {
+  const twins = Number(count) || 0;
+  if (!twins) return '';
+  return language === 'zh'
+    ? `这个名字旁边还有 ${twins} 个空目录。删掉的是这一行。`
+    : `${twins === 1 ? 'One empty folder' : englishCount(twins, 'empty folder')} with this name ${twins === 1 ? 'sits' : 'sit'} beside this row. Delete removes this row.`;
+}
 function emptyFolderDeletedCopy(facts = {}) {
   const removedCount = Number(facts.removed) || 0;
   const nested = Number(facts.nested) || 0;
@@ -1982,6 +1989,9 @@ function translateConfirmDialog(dialog) {
     }
     if (node.dataset.confirmBody === 'healthDeleteBody' && args && Number.isInteger(args.selected)) {
       rest = healthDeleteScopeCopy({ selected: args.selected, removable: args.removable, skipped: args.skipped });
+    }
+    if (node.dataset.confirmBody === 'emptyFolderDeleteBody') {
+      rest = emptyFolderTwinLine(args?.twins);
     }
     if (node.dataset.confirmBody === 'confirmRestoreBody' && rest) {
       let saved = null;
@@ -4561,6 +4571,7 @@ function renderEmptyFolders(container) {
   const shown = list.slice(0, emptyFolderLimit);
   for (const folder of shown) {
     const row = el('div','bookmark-row');
+    row.dataset.folderId = folder.id;
     row.append(el('div','bookmark-icon','▤'));
     const main = el('div','bookmark-main');
     const twins = list.filter(item => item.id !== folder.id && item.parentId === folder.parentId && (item.title || '') === (folder.title || ''));
@@ -7018,7 +7029,8 @@ async function deleteEmptyFolder(folder, button) {
   }
   button.disabled = true;
   operationActive = true;
-  if (!(await confirmAction({ title: t('emptyFolderDeleteTitle'), titleKey: 'emptyFolderDeleteTitle', body: t('emptyFolderDeleteBody'), bodyKey: 'emptyFolderDeleteBody', rows: [{ label: t('titleLabel'), labelKey: 'titleLabel', value: liveFolder.title || liveFolder.path }, { label: t('from'), labelKey: 'from', value: liveFolder.path }] }))) {
+  const twinCount = emptyFolderSuggestions().filter(item => item.id !== liveFolder.id && item.parentId === liveFolder.parentId && (item.title || '') === (liveFolder.title || '')).length;
+  if (!(await confirmAction({ title: t('emptyFolderDeleteTitle'), titleKey: 'emptyFolderDeleteTitle', body: [t('emptyFolderDeleteBody'), emptyFolderTwinLine(twinCount)].filter(Boolean).join(' '), bodyKey: 'emptyFolderDeleteBody', bodyArgs: twinCount ? { twins: twinCount } : null, rows: [{ label: t('titleLabel'), labelKey: 'titleLabel', value: liveFolder.title || liveFolder.path }, { label: t('from'), labelKey: 'from', value: liveFolder.path }] }))) {
     button.disabled = false;
     operationActive = false;
     return toast(t('canceled'));
