@@ -39247,3 +39247,105 @@ test('AI settings journey names a missing key, a rejected key, a service error, 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('search journey matches each field, names an empty search, then restores the full list after a folder and filter change', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 0, children: [
+      { id: 'title-hit', title: 'Maple title page', url: 'https://sample.test/plain', parentId: 'shelf', index: 0, dateAdded: cutoff + 4 },
+      { id: 'url-hit', title: 'Plain address page', url: 'https://sample.test/maple-path', parentId: 'shelf', index: 1, dateAdded: cutoff - 4 },
+      { id: 'note-hit', title: 'Quiet note page', url: 'https://sample.test/quiet', parentId: 'shelf', index: 2, dateAdded: cutoff + 3 },
+      { id: 'aside', title: 'Aside page', url: 'https://sample.test/aside', parentId: 'shelf', index: 3, dateAdded: cutoff + 2 },
+    ] },
+    { id: 'drawer', title: 'Maple drawer', parentId: '1', index: 1, children: [
+      { id: 'folder-hit', title: '汉字页', url: 'https://sample.test/han', parentId: 'drawer', index: 0, dateAdded: cutoff + 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent));
+  const folderNames = () => page.evaluate(() => [...document.querySelectorAll('#library-list .bookmark-row')].filter(row => /Open folder/.test(row.querySelector('button')?.textContent || '')).map(row => row.querySelector('.bookmark-title')?.textContent || ''));
+  const bookmarkRows = () => page.locator('#library-list .bookmark-row:has(a.bookmark-title)');
+  const waitListed = (bookmarks, folders = []) => page.waitForFunction(([wantBookmarks, wantFolders]) => {
+    const listed = [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).join('\n');
+    const named = [...document.querySelectorAll('#library-list .bookmark-row')].filter(row => /Open folder/.test(row.querySelector('button')?.textContent || '')).map(row => row.querySelector('.bookmark-title')?.textContent || '').join('\n');
+    return listed === wantBookmarks && named === wantFolders;
+  }, [bookmarks.join('\n'), folders.join('\n')]);
+  try {
+    await page.evaluate(since => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({
+        language: 'en',
+        metadata: { 'note-hit': { note: 'maple note only' } },
+        newBookmarksSince: since,
+      }));
+    }, cutoff);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const full = await titles();
+    assert.equal(full.length, 5);
+    assert.equal(new Set(full).size, 5);
+    assert.match(await page.locator('#library-count').innerText(), /5 bookmarks/);
+    const search = async (query, expected, reason, folders = []) => {
+      await page.locator('#search-input').fill(query);
+      await waitListed(expected, folders);
+      assert.deepEqual(await titles(), expected);
+      assert.deepEqual(await folderNames(), folders);
+      assert.equal(await bookmarkRows().count(), expected.length);
+      assert.match(await page.locator('#library-count').innerText(), new RegExp(`Showing ${expected.length} of ${expected.length}`));
+      if (reason) assert.match(await page.locator('#library-list .bookmark-why').first().innerText(), reason);
+    };
+    await search('Maple title', ['Maple title page'], /title/);
+    await search('maple-path', ['Plain address page'], /address/);
+    await search('Maple drawer', ['汉字页'], /folder/, ['Maple drawer']);
+    await search('maple note', ['Quiet note page'], /note/);
+    await search('missing-maple', []);
+    assert.match(await page.locator('#library-list .empty').innerText(), /No bookmarks match that search/);
+    assert.match(await page.locator('#library-list .empty').innerText(), /missing-maple/);
+    await page.locator('#search-input').press('ArrowDown');
+    await page.locator('#search-input').press('Enter');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+    await page.getByRole('button', { name: 'Clear search' }).click();
+    await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '');
+    await waitListed(full);
+    assert.match(await page.locator('#library-count').innerText(), /5 bookmarks/);
+    await page.locator('#search-input').fill('maple');
+    await waitListed(['Maple title page', 'Plain address page', 'Quiet note page', '汉字页'], ['Maple drawer']);
+    assert.equal(await bookmarkRows().count(), 4);
+    await page.locator('#scope-select').selectOption('shelf');
+    await waitListed(['Maple title page', 'Plain address page', 'Quiet note page']);
+    assert.equal(await bookmarkRows().count(), 3);
+    assert.equal((await page.locator('#library-list').innerText()).includes('汉字页'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 3/);
+    await page.locator('#new-only').check();
+    await waitListed(['Maple title page', 'Quiet note page']);
+    assert.equal(await bookmarkRows().count(), 2);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain address page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 2 of 2/);
+    await page.locator('#search-input').focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').getAttribute('data-bookmark-id'), 'title-hit');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] a.bookmark-title').getAttribute('href'), 'https://sample.test/plain');
+    await page.evaluate(() => {
+      document.addEventListener('click', event => {
+        const link = event.target.closest?.('a.bookmark-title');
+        if (!link) return;
+        event.preventDefault();
+        window.__openedSearch = link.href;
+      }, true);
+    });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.__openedSearch === 'https://sample.test/plain');
+    assert.equal(await page.evaluate(() => window.__openedSearch), 'https://sample.test/plain');
+    const places = await page.evaluate(() => {
+      const rows = [];
+      const walk = node => { for (const child of node.children || []) { if (child.url) rows.push({ id: child.id, title: child.title, url: child.url, parentId: child.parentId }); walk(child); } };
+      walk(window.testTree[0]);
+      return rows;
+    });
+    assert.equal(places.length, 5);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
