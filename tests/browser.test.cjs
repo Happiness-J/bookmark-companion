@@ -43035,3 +43035,81 @@ test('selected tag tidy journey tags only the checked row, keeps an existing spe
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('single analysis confirm journey keeps the row it opened after the folder changes, and a cancel sends nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://sample.test/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Guide page' });
+    await row.getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.waitForFunction(() => /Analyze selected bookmark/.test(document.querySelector('#run-ai')?.textContent || ''));
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('row-model');
+    await page.locator('#ai-key').fill('row-fake-key');
+    await page.locator('#run-ai').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /Analyze these bookmarks/);
+    assert.match(opened, /Send 1 bookmark/);
+    assert.match(opened, /Guide page — https:\/\/sample\.test\/guide/);
+    assert.equal(/Other page —/.test(opened), false);
+    assert.equal(opened.includes('row-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#action-confirm')?.innerText || '';
+      return /Guide page/.test(text) && /opened on/.test(text);
+    });
+    const moved = await page.locator('#action-confirm').innerText();
+    assert.match(moved, /The confirm opened on “All bookmarks”/);
+    assert.match(moved, /Guide page — https:\/\/sample\.test\/guide/);
+    assert.equal(moved.includes('Other page —'), false);
+    assert.match(moved, /Send 1 bookmark/);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => /打开确认时是「全部书签」/.test(document.querySelector('#action-confirm')?.innerText || '') && /Guide page/.test(document.querySelector('#action-confirm')?.innerText || ''));
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /分析这些书签/);
+    assert.match(zh, /这 1 条/);
+    assert.match(zh, /Guide page — https:\/\/sample\.test\/guide/);
+    assert.equal(zh.includes('Other page —'), false);
+    assert.equal(zh.includes('row-fake-key'), false);
+    await page.evaluate(() => document.querySelector('#language-toggle').click());
+    await page.waitForFunction(() => /Analyze these bookmarks/.test(document.querySelector('#action-confirm')?.innerText || '') && /Guide page/.test(document.querySelector('#action-confirm')?.innerText || ''));
+    const back = await page.locator('#action-confirm').innerText();
+    assert.match(back, /The confirm opened on “All bookmarks”/);
+    assert.match(back, /Guide page — https:\/\/sample\.test\/guide/);
+    assert.equal(back.includes('Other page —'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.deepEqual(await places(), before);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});

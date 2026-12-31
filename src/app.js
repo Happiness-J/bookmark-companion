@@ -2036,7 +2036,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   if (confirmInFlight && !$('#action-confirm')) confirmInFlight = false;
   if ($('#action-confirm') || $('#health-confirm')) {
     const serial = ++confirmRewriteSerial;
-    if (!keepTarget) aiTargetId = null;
+    if (!keepTarget && $('#action-confirm')?.dataset.confirmLive !== 'analysis-one') aiTargetId = null;
     bookmarkTree = await chrome.bookmarks.getTree();
     ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
     folderMap = new Map(allFolders.map(folder => [folder.id, folder]));
@@ -9373,15 +9373,32 @@ function currentAnalysisSendFacts(baseUrl) {
     scopeId: $('#scope-select')?.value || 'all', scope: analysisScopeNow().scope,
   };
 }
-function currentAnalysisOneFacts(baseUrl) {
+function currentAnalysisOneFacts(baseUrl, openedScopeId) {
   const address = baseUrl || $('#ai-endpoint')?.value.trim() || '';
-  const eligible = scopedBookmarks.filter(item => !hasRule(item, 'noCloud'));
-  const targeted = aiTargetId ? eligible.filter(item => item.id === aiTargetId) : [];
+  const lookingId = openedScopeId || $('#scope-select')?.value || 'all';
+  const looking = openedScopeId ? scopeFromLoadedTree(lookingId) : null;
+  const pool = looking ? looking.bookmarks : scopedBookmarks;
+  const folderPool = looking ? looking.folders : allFolders;
+  const previousBookmarks = scopedBookmarks;
+  const previousFolders = scopedFolders;
+  if (looking) {
+    scopedBookmarks = looking.bookmarks;
+    scopedFolders = looking.folders;
+  }
+  let eligible;
+  let folderChoices;
+  try {
+    eligible = pool.filter(item => !hasRule(item, 'noCloud'));
+    folderChoices = folderPool.filter(item => !item.managed && !hasRule(item, 'noCloud') && !hasRule(item, 'protect')).slice(0, 1000);
+  } finally {
+    scopedBookmarks = previousBookmarks;
+    scopedFolders = previousFolders;
+  }
+  const targeted = aiTargetId ? pool.filter(item => item.id === aiTargetId) : [];
   const inScope = targeted.length ? targeted : eligible;
   const selected = targeted.length ? targeted : recentBookmarks(inScope).slice(0, 20);
-  const folderChoices = allFolders.filter(item => !item.managed && !hasRule(item, 'noCloud') && !hasRule(item, 'protect')).slice(0, 1000);
   const scopeCount = inScope.length;
-  const heldBack = targeted.length ? 0 : scopedBookmarks.filter(item => hasRule(item, 'noCloud')).length;
+  const heldBack = targeted.length ? 0 : pool.filter(item => hasRule(item, 'noCloud')).length;
   const orderNote = targeted.length ? '' : (language === 'zh' ? '按最近添加，和书签库默认排序一样。' : 'Ordered by most recently added, the same order as the library.');
   const heldNote = heldBack
     ? (language === 'zh'
@@ -9409,6 +9426,7 @@ function currentAnalysisOneFacts(baseUrl) {
     sentCount: language === 'zh' ? `${selected.length} ${t('scopeResults')}` : englishCount(selected.length, 'bookmark'),
     limitNote, rows: selected.map(item => `• ${item.title} — ${item.url}`),
     folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true, pageContent,
+    scopeId: lookingId, scope: analysisScopeTitle(lookingId),
   };
 }
 function semanticScopeNow() {
@@ -9473,7 +9491,16 @@ function settingsConfirmCopy(kind, facts) {
     return { title: zh ? '开始这次分析？' : 'Start this analysis?', body: lines.join('\n') };
   }
   if (kind === 'analysis-one') {
-    const lines = [facts.lead, `${zh ? '服务地址' : 'Provider'}: ${facts.baseUrl}`, facts.sentCount];
+    const owned = facts.scope
+      ? (facts.scopeMoved
+        ? (zh
+          ? `打开确认时是「${facts.scope}」。这条仍是打开时选中的书签，不是现在下拉框里的范围。`
+          : `The confirm opened on “${facts.scope}”. This is still the bookmark selected then, not whatever the folder menu shows now.`)
+        : (zh
+          ? `这次选择属于开始时的「${facts.scope}」，不是现在下拉框里的范围。`
+          : `This selection belongs to “${facts.scope}”, the folder when it started, not whatever the folder menu shows now.`))
+      : '';
+    const lines = [facts.lead, owned, `${zh ? '服务地址' : 'Provider'}: ${facts.baseUrl}`, facts.sentCount].filter(Boolean);
     if (facts.limitNote) lines.push(facts.limitNote);
     lines.push(...facts.rows, '', `${zh ? '可选目录' : 'Available folders'} (${facts.folders}):`, ...facts.folderPaths.map(path => `• ${path}`));
     return { title: zh ? '分析这些书签？' : 'Analyze these bookmarks?', body: lines.join('\n') };
@@ -9511,15 +9538,19 @@ function liveConfirmFacts(kind, facts) {
     };
   }
   if (kind === 'analysis-one' && facts.recount) {
-    const fresh = currentAnalysisOneFacts(facts.baseUrl);
+    const opened = facts.scopeId || $('#scope-select')?.value || 'all';
+    const looking = $('#scope-select')?.value || 'all';
+    const fresh = currentAnalysisOneFacts(facts.baseUrl, facts.scopeId);
+    const scope = fresh.scope || facts.scope;
+    const scopeMoved = Boolean(facts.scopeId) && opened !== looking;
     if (typeof facts.pageContent === 'boolean') {
       const pageLine = facts.pageContent
         ? (language === 'zh' ? '将访问这些书签的网站，并把标题、描述和最多 6000 字正文发给服务。' : 'These bookmark sites will be opened, and the title, description and up to 6000 characters of page text will be sent.')
         : (language === 'zh' ? '不发送网页正文。' : 'Page content is not sent.');
       const lead = String(fresh.lead || '').replace(/将访问这些书签的网站，并把标题、描述和最多 6000 字正文发给服务。|不发送网页正文。|These bookmark sites will be opened, and the title, description and up to 6000 characters of page text will be sent\.|Page content is not sent\./, pageLine);
-      return { ...fresh, lead, pageContent: facts.pageContent };
+      return { ...fresh, lead, pageContent: facts.pageContent, scopeId: opened, scope, scopeMoved };
     }
-    return fresh;
+    return { ...fresh, scopeId: opened, scope, scopeMoved };
   }
   if (kind === 'semantic-send' && facts.recount) return currentSemanticSendFacts(facts);
   return facts;
@@ -10452,7 +10483,8 @@ async function runAi() {
         : `Send ${englishCount(selected.length, 'bookmark')} in this scope, plus the available folder names? ${pageLine}`)
       : t('aiConfirm'));
   const sentCount = language === 'zh' ? `${selected.length} ${t('scopeResults')}` : englishCount(selected.length, 'bookmark');
-  if (!(await confirmLive('analysis-one', { lead: confirmLead, baseUrl, sentCount, limitNote, rows: selected.map(item => `• ${item.title} — ${item.url}`), folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true, pageContent }))) { releaseSingleBusy(); return; }
+  const openedScope = analysisScopeNow();
+  if (!(await confirmLive('analysis-one', { lead: confirmLead, baseUrl, sentCount, limitNote, rows: selected.map(item => `• ${item.title} — ${item.url}`), folders: folderChoices.length, folderPaths: folderChoices.map(folder => folder.path), recount: true, pageContent, scopeId: openedScope.scopeId, scope: openedScope.scope }))) { releaseSingleBusy(); return; }
   const providerUrl = new URL(baseUrl);
   const origin = `${providerUrl.protocol}//${providerUrl.hostname}/*`;
   try {
@@ -11414,7 +11446,7 @@ $('#open-shortcuts').addEventListener('click',()=>openShortcutsPage());
 $('#copy-shortcuts').addEventListener('click',()=>copyShortcutsPage());
 
 $('#scope-select').addEventListener('focus', () => { scopeBeforeChange = $('#scope-select').value || 'all'; });
-$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; librarySelectionFollows = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
+$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); if ($('#action-confirm')?.dataset.confirmLive !== 'analysis-one') aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; librarySelectionFollows = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;librarySelectionFollows=false;renderLibrary();rewriteExportDuplicateStatus();});
 const onLibraryScroll = () => { const list = $('#library-list'); if (!list) return; if (list.dataset.windowed === '1' || libraryWindowList.length > LIBRARY_WINDOW_AFTER) scheduleLibraryWindow(); };
 window.addEventListener('scroll', onLibraryScroll, { passive: true });
