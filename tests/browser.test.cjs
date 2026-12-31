@@ -41898,6 +41898,68 @@ test('batch delete stop journey names only the rows already removed when the nex
 });
 
 
+test('organize tidy journey keeps a canceled move selected, records one empty folder, and keeps only that record after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://tidy.example/oak', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'elm', title: 'Elm page', url: 'https://tidy.example/elm', parentId: 'shelf', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://tidy.example/reed', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+    { id: 'spare', title: 'Spare', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const links = [];
+    const folders = [];
+    const walk = node => {
+      if (node.url) links.push({ id: node.id, parentId: node.parentId });
+      else {
+        if (node.id && node.id !== '0') folders.push(node.id);
+        for (const child of node.children || []) walk(child);
+      }
+    };
+    walk(window.testTree[0]);
+    return { links, folders };
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row[data-bookmark-id="reed"]').waitFor();
+    assert.equal(await page.locator('#organize-list .bookmark-row[data-bookmark-id]').count(), 1);
+    assert.match(await page.locator('#empty-folder-list').innerText(), /Spare/);
+    await page.locator('#select-shown-suggestions').click();
+    await page.waitForFunction(() => document.querySelector('#organize-list input[type="checkbox"]').checked === true);
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Move 1 bookmark/);
+    assert.match(ask, /Reed page/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was moved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').isChecked(), true);
+    assert.deepEqual(await places(), before);
+    const spare = page.locator('#empty-folder-list .bookmark-row').filter({ hasText: 'Spare' });
+    await spare.getByRole('button', { name: 'Not empty' }).click();
+    await page.waitForFunction(() => /Nothing was changed in your bookmarks/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal((await page.locator('#empty-folder-list').innerText()).includes('Spare'), false);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').isChecked(), true);
+    assert.deepEqual(await places(), before);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row[data-bookmark-id="reed"]').waitFor();
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]').isChecked(), false);
+    assert.equal((await page.locator('#empty-folder-list').innerText()).includes('Spare'), false);
+    assert.equal(await page.locator('#organize-list .bookmark-row[data-bookmark-id]').count(), 1);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally { await session.close(); }
+});
+
 test('other bookmarks root round trip journey keeps that root out of the file, then lands the copy on the bookmarks bar', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [
     { id: '1', title: 'Bookmarks bar', parentId: '0', index: 0, children: [
