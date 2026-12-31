@@ -43766,3 +43766,171 @@ test('picked rows delete journey removes only the checked rows from two folders,
     await session.close();
   }
 });
+
+test('described netscape import export round trip journey keeps the nested copy, leaves the old bookmark, and matches the second file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'kept', title: 'Old page', url: 'https://desc.example/old', parentId: '1', index: 0, dateAdded: 1700000001000 },
+  ] }] }];
+  const source = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks</TITLE>',
+    '<H1>Bookmarks</H1>',
+    '<DL><p>',
+    '    <DT><H3>Shelf & notes</H3>',
+    '    <DD>Folder note</DD>',
+    '    <DL><p>',
+    '        <DT><A HREF="https://desc.example/kept?q=1&amp;x=2">A &lt;guide&gt;</A>',
+    '        <DT><H3>Empty "shelf"</H3>',
+    '        <DL><p>',
+    '        </DL><p>',
+    '    </DL><p>',
+    '</DL><p>',
+    '',
+  ].join('\n');
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => {
+    const folders = [];
+    const links = [];
+    const walk = (node, names) => {
+      for (const child of node.children || []) {
+        const title = child.title || '';
+        if (child.url) links.push({ id: child.id, title, url: child.url, path: names.join(' / ') });
+        else {
+          const next = child.id === '0' ? names : [...names, title];
+          if (child.id !== '0' && child.id !== '1') folders.push({ id: child.id, title, path: names.join(' / ') });
+          walk(child, next);
+        }
+      }
+    };
+    walk(window.testTree[0], []);
+    return { folders, links };
+  });
+  const save = async () => {
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path());
+  };
+  try {
+    const before = await shape();
+    assert.equal(before.links.length, 1);
+    assert.equal(before.folders.length, 0);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, source);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    const after = await shape();
+    assert.equal(after.links.length, 2);
+    assert.equal(after.links.filter(item => item.id === 'kept' && item.title === 'Old page' && item.path === 'Bookmarks bar').length, 1);
+    assert.equal(after.links.filter(item => item.id !== 'kept' && item.title === 'A <guide>' && item.url === 'https://desc.example/kept?q=1&x=2' && item.path === 'Bookmarks bar / Shelf & notes').length, 1);
+    assert.equal(after.folders.filter(item => item.title === 'Shelf & notes' && item.path === 'Bookmarks bar').length, 1);
+    assert.equal(after.folders.filter(item => item.title === 'Empty "shelf"' && item.path === 'Bookmarks bar / Shelf & notes').length, 1);
+    assert.match(notice, /1 added/);
+    assert.match(notice, /2 bookmarks/);
+    await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const added = walk(window.testTree[0]).find(item => item.id !== 'kept');
+      window.testData.metadata = { [added.id]: { note: 'stays here', tags: ['guide'] } };
+    });
+    await page.locator('[data-view="settings"]').click();
+    const first = await save();
+    const html = first.toString('utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 2);
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('Shelf &amp; notes'), true);
+    assert.equal(html.includes('A &lt;guide&gt;'), true);
+    assert.equal(html.includes('Empty &quot;shelf&quot;'), true);
+    assert.equal(html.includes('https://desc.example/kept?q=1&amp;x=2'), true);
+    assert.equal(html.includes('https://desc.example/old'), true);
+    assert.equal(html.includes('Folder note'), false);
+    assert.equal(html.includes('stays here'), false);
+    assert.equal(html.includes('>guide<'), false);
+    assert.equal(html.includes('sk-'), false);
+    await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const added = walk(window.testTree[0]).filter(item => item.id !== 'kept');
+      const folders = [];
+      const visit = node => {
+        if (!node.url && node.id !== '0' && node.id !== '1') folders.push(node);
+        for (const child of node.children || []) visit(child);
+      };
+      visit(window.testTree[0]);
+      for (const item of [...added, ...folders]) window.chrome.bookmarks.removeTree ? null : null;
+      const remove = window.chrome.bookmarks.remove;
+      const removeTree = window.chrome.bookmarks.removeTree;
+      return Promise.all([
+        ...added.map(item => remove(item.id)),
+        ...folders.filter(folder => folder.parentId === '1').map(folder => removeTree(folder.id)),
+      ]);
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).length === 1;
+    });
+    const trimmed = await shape();
+    assert.equal(trimmed.links.length, 1);
+    assert.equal(trimmed.links[0].id, 'kept');
+    assert.equal(trimmed.folders.length, 0);
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.waitForFunction(() => /2 added/.test(document.querySelector('#import-notice')?.textContent || ''));
+    const secondNotice = await page.locator('#import-notice').innerText();
+    assert.match(secondNotice, /2 added/);
+    assert.match(secondNotice, /3 bookmarks/);
+    const restored = await shape();
+    assert.equal(restored.links.length, 3);
+    assert.equal(restored.links.filter(item => item.id === 'kept').length, 1);
+    await page.evaluate(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const extras = walk(window.testTree[0]).filter(item => item.id !== 'kept');
+      const folders = [];
+      const visit = node => {
+        if (!node.url && node.id !== '0' && node.id !== '1') folders.push(node);
+        for (const child of node.children || []) visit(child);
+      };
+      visit(window.testTree[0]);
+      const roots = folders.filter(folder => folder.parentId === '1');
+      const drop = roots.slice(1);
+      const remove = window.chrome.bookmarks.remove;
+      const removeTree = window.chrome.bookmarks.removeTree;
+      const dropIds = new Set(drop.map(folder => folder.id));
+      const loose = extras.filter(item => item.parentId === '1');
+      return Promise.all([
+        ...loose.map(item => remove(item.id)),
+        ...drop.map(folder => removeTree(folder.id)),
+      ]);
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      const folders = [];
+      const visit = node => {
+        if (!node.url && node.id !== '0' && node.id !== '1') folders.push(node);
+        for (const child of node.children || []) visit(child);
+      };
+      visit(window.testTree[0]);
+      return walk(window.testTree[0]).length === 2 && folders.filter(folder => folder.parentId === '1').length === 1;
+    });
+    const second = await save();
+    assert.equal(Buffer.compare(first, second), 0);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally { await session.close(); }
+});
