@@ -45307,3 +45307,138 @@ test('tracking-only duplicate detection journey groups stripped tags, leaves rea
     await session.close();
   }
 });
+
+test('narrow search delete layout journey keeps the listed-result delete tools and confirm inside 390 and 320, then removes only the two listed bookmarks after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://narrow-search-delete.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://narrow-search-delete.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://narrow-search-delete.example/kept', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const seen = [];
+    const interesting = '#library-list [data-search-tools] button, #library-list [data-search-tools] input, #action-confirm button, #action-confirm .confirm-card, #action-confirm dd, .toast';
+    for (const node of document.querySelectorAll(interesting)) {
+      if (node.closest('[hidden]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+      const inside = rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+      if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+    }
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const buttons = [...document.querySelectorAll('#action-confirm .button-row button')].map(node => {
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent.trim(), left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+    const tools = [...document.querySelectorAll('#library-list [data-search-tools] button, #library-list [data-search-tools] input')].map(node => {
+      const rect = node.getBoundingClientRect();
+      return { id: node.id || node.getAttribute('aria-label') || '', left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      seen,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      buttons,
+      tools,
+    };
+  });
+  const assertInside = (box, label) => {
+    assert.ok(box.overflow <= 1, `${label} overflow ${box.overflow}`);
+    assert.deepEqual(box.seen, [], `${label} ${JSON.stringify(box.seen)}`);
+    for (const tool of box.tools) {
+      assert.ok(tool.left >= -1 && tool.right <= box.view + 1, `${label} ${tool.id}`);
+      assert.ok(tool.width >= 24 && tool.height >= 24, `${label} ${tool.id}`);
+    }
+  };
+  try {
+    const before = await places();
+    await page.locator('#search-input').fill('narrow-search-delete.example');
+    await page.locator('#search-delete-listed').waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 3);
+    const tools = await measure();
+    assertInside(tools, '390 tools');
+    assert.equal(tools.tools.some(item => item.id === 'search-delete-listed'), true);
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /Delete the listed results/);
+    assert.match(dialog, /This removes 3 bookmarks/);
+    assert.match(dialog, /Oak page/);
+    assert.match(dialog, /Elm page/);
+    assert.match(dialog, /Kept page/);
+    assert.match(dialog, /Nothing is removed until you continue/);
+    const confirmBox = await measure();
+    assertInside(confirmBox, '390 confirm');
+    assert.ok(confirmBox.card && confirmBox.card.left >= -1 && confirmBox.card.right <= confirmBox.view + 1);
+    assert.ok(confirmBox.card.top >= -1 && confirmBox.card.bottom <= confirmBox.height + 1);
+    assert.equal(confirmBox.buttons.length, 3);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    assert.deepEqual(await places(), before);
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.locator('#search-delete-listed').scrollIntoViewIfNeeded();
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const narrow = await measure();
+    assertInside(narrow, '320 confirm');
+    assert.ok(narrow.card && narrow.card.left >= -1 && narrow.card.right <= narrow.view + 1);
+    assert.ok(narrow.card.top >= -1 && narrow.card.bottom <= narrow.height + 1);
+    assert.equal(narrow.buttons.length, 3);
+    for (const button of narrow.buttons) {
+      assert.ok(button.left >= -1 && button.right <= narrow.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= narrow.height + 1, button.text);
+      assert.ok(button.width >= 24 && button.height >= 24, button.text);
+    }
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /删除列出的这些结果/);
+    assert.match(zh, /删掉 3 条/);
+    assert.match(zh, /Oak page/);
+    assert.match(zh, /Elm page/);
+    assert.match(zh, /Kept page/);
+    assert.match(zh, /点继续才会删除/);
+    const zhBox = await measure();
+    assertInside(zhBox, '320 zh');
+    assert.equal(zhBox.buttons.length, 3);
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /已删除 3 条/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /搜索词还在/);
+    assert.deepEqual(await places(), []);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('narrow-search-delete.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
