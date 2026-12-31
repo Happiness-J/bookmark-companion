@@ -42881,3 +42881,157 @@ test('folder scope export import round trip journey adds only that folder, leave
     assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
   } finally { await session.close(); }
 });
+
+test('selected tag tidy journey tags only the checked row, keeps an existing spelling, and still has that tag after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const port = server.address().port;
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'shelf', title: 'Shelf', parentId: '1', children: [
+        { id: 'oak', title: 'Oak lantern', url: 'https://pair.example/oak', parentId: 'shelf', index: 0 },
+        { id: 'elm', title: 'Elm lantern', url: 'https://pair.example/elm', parentId: 'shelf', index: 1 },
+        { id: 'held', title: 'Held lantern', url: 'https://pair.example/held', parentId: 'shelf', index: 2 },
+      ] },
+      { id: 'drawer', title: 'Drawer', parentId: '1', children: [
+        { id: 'reed', title: 'Reed harbor', url: 'https://pair.example/reed', parentId: 'drawer', index: 0 },
+      ] },
+    ] }] }];
+    const context = await browser.newContext({ locale: 'en-US' });
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      window.testData.metadata = { elm: { tags: ['Field'], note: 'elm note stays' } };
+      window.testData.protectionRules = { held: { protect: true } };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const beforeTree = await page.evaluate(() => JSON.stringify(window.testTree));
+    await page.locator('#search-input').fill('lantern');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 3);
+    const oak = page.locator('#library-list .bookmark-row').filter({ hasText: 'Oak lantern' });
+    await oak.getByRole('checkbox', { name: 'Select this row' }).check();
+    await page.locator('#search-shared-tag').fill('field');
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const opened = await page.locator('#action-confirm').innerText();
+    assert.match(opened, /adds “field” to 1 bookmark/);
+    assert.match(opened, /0 bookmarks already have it/);
+    assert.match(opened, /Oak lantern/);
+    assert.doesNotMatch(opened, /Elm lantern|Held lantern|Reed harbor/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.evaluate(() => window.testData.metadata.oak || null), null);
+    await page.locator('#search-tag-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Added “field”/.test(document.querySelector('#toast')?.textContent || '') && /1 bookmark/.test(document.querySelector('#toast')?.textContent || ''));
+    const tagged = await page.evaluate(() => ({
+      oak: window.testData.metadata.oak?.tags || null,
+      elm: window.testData.metadata.elm || null,
+      held: window.testData.metadata.held || null,
+      reed: window.testData.metadata.reed || null,
+      tree: JSON.stringify(window.testTree),
+    }));
+    assert.deepEqual(tagged.oak, ['field']);
+    assert.deepEqual(tagged.elm.tags, ['Field']);
+    assert.equal(tagged.elm.note, 'elm note stays');
+    assert.equal(tagged.held, null);
+    assert.equal(tagged.reed, null);
+    assert.equal(tagged.tree, beforeTree);
+    await page.locator('#search-input').fill('field');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    const listed = await page.locator('#library-list').innerText();
+    assert.match(listed, /Oak lantern/);
+    assert.match(listed, /Elm lantern/);
+    assert.doesNotMatch(listed, /Held lantern|Reed harbor/);
+    await page.locator('#search-shared-tag').fill('field');
+    await page.locator('#search-tag-listed').click();
+    const second = await Promise.race([
+      page.locator('#action-confirm').waitFor().then(async () => ({ kind: 'confirm', text: await page.locator('#action-confirm').innerText() })),
+      page.waitForFunction(() => /field/i.test(document.querySelector('#toast')?.textContent || '')).then(async () => ({ kind: 'toast', text: await page.locator('#toast').innerText() })),
+    ]);
+    if (second.kind === 'confirm') {
+      assert.match(second.text, /adds “field” to 1 bookmark/);
+      assert.match(second.text, /1 bookmark already has it/);
+      assert.match(second.text, /Oak lantern/);
+      assert.doesNotMatch(second.text, /Elm lantern/);
+      await page.clickConfirm(true);
+      await page.waitForFunction(() => /Added “field” to 1 bookmark/.test(document.querySelector('#toast')?.textContent || '') && /already had it/.test(document.querySelector('#toast')?.textContent || ''));
+    } else {
+      assert.match(second.text, /already had it|0 bookmarks|Nothing was tagged|already have it/);
+      assert.doesNotMatch(second.text, /Elm lantern|Reed harbor/);
+    }
+    assert.deepEqual(await page.evaluate(() => window.testData.metadata.elm.tags), ['Field']);
+    const kept = await page.evaluate(() => ({ metadata: window.testData.metadata, tree: JSON.stringify(window.testTree) }));
+    await context.close();
+    const againContext = await browser.newContext({ locale: 'en-US' });
+    await againContext.addInitScript(() => { window.testGrantDefault = true; });
+    await againContext.addInitScript(chromeMock, tree);
+    await againContext.addInitScript(saved => {
+      window.testData.language = 'zh';
+      window.testData.metadata = saved.metadata;
+      window.testData.protectionRules = { held: { protect: true } };
+    }, { metadata: kept.metadata });
+    const reopened = await againContext.newPage();
+    installPageDialog(reopened);
+    reopened.on('pageerror', error => errors.push(String(error)));
+    reopened.on('request', request => { if (request.url().startsWith('http')) requests.push(request.url()); });
+    await reopened.goto(`http://127.0.0.1:${port}/index.html`);
+    await reopened.locator('#workspace').waitFor({ state: 'visible' });
+    await reopened.locator('#search-input').fill('field');
+    await reopened.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    const zhList = await reopened.locator('#library-list').innerText();
+    assert.match(zhList, /Oak lantern/);
+    assert.match(zhList, /Elm lantern/);
+    assert.match(zhList, /field/);
+    assert.match(zhList, /Field/);
+    await reopened.locator('#library-list .bookmark-row').filter({ hasText: 'Oak lantern' }).getByRole('checkbox', { name: '选择这一行' }).check();
+    await reopened.locator('#search-shared-tag').fill('field');
+    await reopened.locator('#search-tag-listed').click();
+    await reopened.waitForFunction(() => /已给 0 条加上“field”/.test(document.querySelector('#toast')?.textContent || '') && /1 条本来就有/.test(document.querySelector('#toast')?.textContent || ''));
+    const zhToast = await reopened.locator('#toast').innerText();
+    assert.match(zhToast, /不能移动或删除的 0 条没有加/);
+    assert.doesNotMatch(zhToast, /Elm lantern|Reed harbor|Held lantern/);
+    assert.equal(await reopened.locator('#action-confirm').count(), 0);
+    const after = await reopened.evaluate(() => ({
+      oak: window.testData.metadata.oak?.tags || null,
+      elm: window.testData.metadata.elm || null,
+      held: window.testData.metadata.held || null,
+      reed: window.testData.metadata.reed || null,
+      tree: JSON.stringify(window.testTree),
+    }));
+    assert.deepEqual(after.oak, ['field']);
+    assert.deepEqual(after.elm.tags, ['Field']);
+    assert.equal(after.elm.note, 'elm note stays');
+    assert.equal(after.held, null);
+    assert.equal(after.reed, null);
+    assert.equal(after.tree, kept.tree);
+    assert.equal(requests.some(url => /pair\.example/.test(url)), false);
+    assert.deepEqual(errors, []);
+    await againContext.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
