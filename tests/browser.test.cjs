@@ -40310,3 +40310,109 @@ test('folder management journey creates, renames, nests, and deletes with an hon
     await session.close();
   }
 });
+
+test('analysis scope choice stays through language, theme and a failed connection, and leaves when you do', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://sample.test/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://sample.test/reed', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { lang: 'en', language: 'en' });
+  const page = session.page;
+  const marker = ['loop', 'fake', 'key'].join('-');
+  const places = () => page.evaluate(() => window.testTree[0].children[0].children.flatMap(folder => (folder.children || []).map(item => [item.id, item.parentId, item.url])));
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiBodies = [];
+      window.fetch = (url, options) => {
+        const href = String(url);
+        if (!href.startsWith('http://127.0.0.1:9/v1/chat/completions')) return Promise.reject(new TypeError('unexpected'));
+        window.__aiBodies.push(String(options?.body || ''));
+        return Promise.resolve(new Response('no', { status: 500 }));
+      };
+    });
+    const row = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Oak page' }) });
+    await row.getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.waitForFunction(() => (document.querySelector('#run-ai')?.textContent || '').includes('Analyze selected bookmark'));
+    const chosen = `${await page.locator('#ai-status').innerText()} ${await page.locator('#run-ai').innerText()}`;
+    assert.match(chosen, /Selected: Oak page/);
+    assert.match(chosen, /Analyze selected bookmark/);
+    assert.equal(chosen.includes('first 20'), false);
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('loop-model');
+    await page.locator('#ai-key').fill(marker);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.waitForFunction(() => /分析已选择的书签/.test(document.querySelector('#run-ai')?.textContent || '') && /已选择/.test(document.querySelector('#ai-status')?.textContent || '') && /Oak page/.test(document.querySelector('#ai-status')?.textContent || ''));
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'http://127.0.0.1:9/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'loop-model');
+    assert.equal(await page.locator('#ai-key').inputValue(), marker);
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    assert.match(await page.locator('#run-ai').innerText(), /分析已选择的书签/);
+    assert.match(await page.locator('#ai-status').innerText(), /Oak page/);
+    assert.equal(await page.locator('#ai-key').inputValue(), marker);
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '') === '');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.waitForFunction(() => /范围内这 3 条|范围内前 20 条/.test(document.querySelector('#run-ai')?.textContent || ''));
+    assert.equal((await page.locator('#run-ai').innerText()).includes('分析已选择'), false);
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'http://127.0.0.1:9/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'loop-model');
+    assert.equal(await page.locator('#ai-key').inputValue(), marker);
+    const calls = () => page.evaluate(() => window.__aiBodies.length);
+    const beforeFail = await calls();
+    await page.locator('#test-provider').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /测试没有成功/.test(document.querySelector('#ai-status')?.textContent || '') && /服务返回了错误/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const failed = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(failed, /测试没有成功/);
+    assert.match(failed, /服务返回了错误/);
+    assert.match(failed, /没有发送你的书签/);
+    assert.match(failed, /核对地址、模型和密钥后再试/);
+    assert.equal(failed.includes(marker), false);
+    assert.equal(await calls(), beforeFail + 1);
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), 'http://127.0.0.1:9/v1');
+    assert.equal(await page.locator('#ai-model').inputValue(), 'loop-model');
+    assert.equal(await page.locator('#ai-key').inputValue(), marker);
+    assert.equal(await page.locator('#test-provider').isEnabled(), true);
+    const sent = await page.evaluate(() => window.__aiBodies.join('\n'));
+    assert.equal(sent.includes(marker), false);
+    assert.equal(sent.includes('Oak page'), false);
+    assert.equal(sent.includes('sample.test'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark' && document.documentElement.lang === 'zh-CN');
+    assert.equal(await page.locator('#ai-endpoint').inputValue(), '');
+    assert.equal(await page.locator('#ai-model').inputValue(), '');
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.equal((await page.locator('#run-ai').innerText()).includes('分析已选择'), false);
+    const stored = await page.evaluate(() => JSON.stringify(window.testData || {}));
+    assert.equal(stored.includes(marker), false);
+    const logs = await page.evaluate(() => JSON.stringify({ requests: window.testRequests || [], bodies: window.__aiBodies || [] }));
+    assert.equal(logs.includes(marker), false);
+    const download = page.waitForEvent('download');
+    await page.locator('#export-data').click();
+    const file = await download;
+    const payload = await file.createReadStream().then(stream => new Promise((resolve, reject) => {
+      const chunks = [];
+      stream.on('data', chunk => chunks.push(chunk));
+      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      stream.on('error', reject);
+    }));
+    assert.equal(payload.includes(marker), false);
+    assert.equal(payload.includes('apiKey'), false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
