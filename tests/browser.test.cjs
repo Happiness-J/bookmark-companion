@@ -463,7 +463,7 @@ test('real browser UI with simulated Chrome APIs', { skip: (!playwright || !chro
     await page.locator('#engine-google').check();
     await page.locator('#engine-google').uncheck();
     await page.locator('#engine-bing').uncheck();
-    await page.locator('#engine-ddg').check();
+    await page.locator('#engine-ddg').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
     await page.locator('#toggle-search').click();
     await page.clickConfirm(true);
     await page.waitForFunction(() => document.querySelector('#permission-status').innerText.includes('Search pages: DuckDuckGo'));
@@ -43387,6 +43387,74 @@ test('duplicate default keep journey checks the first row, not the oldest, and k
   }
 });
 
+test('search engine persistence journey keeps the previous boxes when the write fails, then one retry saves them in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://engine-persist.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [node.id] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const engines = () => page.evaluate(() => ['google', 'bing', 'ddg', 'baidu'].filter(id => document.querySelector('#engine-' + id)?.checked));
+  try {
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.deepEqual(await engines(), ['google', 'bing']);
+    const before = await places();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'searchEngines')) {
+          window.engineWrites = (window.engineWrites || 0) + 1;
+          if (window.engineWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#engine-ddg').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.waitForFunction(() => /Extension storage is nearly full, so the search engine list was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /use “Retry this write”/);
+    assert.match(toast, /This line belongs to “All bookmarks”/);
+    assert.match(toast, /Bookmarks were not changed/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'engines');
+    assert.deepEqual(await engines(), ['google', 'bing']);
+    assert.deepEqual(await page.evaluate(() => window.testData.searchEngines || ['google', 'bing']), ['google', 'bing']);
+    assert.equal((await page.locator('#permission-status').innerText()).includes('DuckDuckGo'), false);
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /插件存储快满了，搜索引擎这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /这句属于「全部书签」/);
+    assert.match(zh, /书签没有改动/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.deepEqual(await engines(), ['google', 'bing']);
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => Array.isArray(window.testData.searchEngines) && window.testData.searchEngines.includes('ddg') && document.querySelector('#engine-ddg').checked);
+    assert.deepEqual(await engines(), ['google', 'bing', 'ddg']);
+    assert.equal(await page.evaluate(() => window.engineWrites), 2);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.deepEqual(await engines(), ['google', 'bing', 'ddg']);
+    assert.deepEqual(await page.evaluate(() => window.testData.searchEngines), ['google', 'bing', 'ddg']);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('engine-persist.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
 test('sort persistence journey keeps the previous order when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [

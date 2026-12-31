@@ -232,7 +232,7 @@ function storageWriteKind(kind) {
     rule: ['这条目录规则', 'this folder rule'],
     language: ['界面语言', 'the language'],
     sort: ['排序', 'the sort'],
-    engines: ['搜索引擎', 'the search engines'],
+    engines: ['搜索引擎', 'the search engine list'],
     page: ['抓取网页正文', 'fetch page content'],
     view: ['待处理视图', 'the review view'],
     theme: ['主题', 'the theme'],
@@ -1209,6 +1209,11 @@ async function translate() {
   rewriteOpenImportCopy();
   if ($('#permission-status')?.childElementCount) renderPermissionStatus().catch(() => {});
 }
+function storageFailureScope(scopeId, scope) {
+  if (!scope) return scope;
+  if ((scopeId || 'all') === 'all') return t('all');
+  return analysisScopeTitle(scopeId);
+}
 function rewriteStorageFailureToast() {
   const toastNode = $('#toast');
   if (!toastNode || toastNode.hidden || !toastNode.dataset.storageFailure) return;
@@ -1218,7 +1223,8 @@ function rewriteStorageFailureToast() {
   try { saved = JSON.parse(toastNode.dataset.toastArgs || 'null'); } catch { saved = null; }
   const [, kind] = String(failure).split(':');
   const error = failure.startsWith('quota:') ? { name: 'QuotaExceededError' } : { message: 'write failed' };
-  toastNode.textContent = kind === 'import' ? importReportSaveFailure(error) : storageFailureText(error, kind || undefined, saved?.scopeId, saved?.scope);
+  const scope = storageFailureScope(saved?.scopeId, saved?.scope);
+  toastNode.textContent = kind === 'import' ? importReportSaveFailure(error) : storageFailureText(error, kind || undefined, saved?.scopeId, scope);
   toastNode.dataset.storageFailure = failure;
   if (!retry) return;
   toastNode.dataset.storageRetry = retry;
