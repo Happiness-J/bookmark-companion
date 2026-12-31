@@ -39941,3 +39941,221 @@ test('inbox journey files each new bookmark, skips one, then keeps the count aft
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+test('search by meaning hits a title without the words, then says when the index is missing, stale, or kept', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US' });
+    const tree = [{ id:'0', title:'', children:[{ id:'1', title:'Bookmarks bar', parentId:'0', children:[
+      { id:'2', title:'Shelf', parentId:'1', children:[
+        { id:'orchid', title:'Pressed petals', url:'https://sample.test/pressed', parentId:'2', index:0 },
+        { id:'maple', title:'Street map', url:'https://sample.test/map', parentId:'2', index:1 },
+      ] },
+    ] }] }];
+    await context.addInitScript(() => { window.testGrantDefault = true; });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.testData.language = 'en';
+      const original = window.fetch;
+      window.fetch = async (url, options) => {
+        window.testRequests = window.testRequests || [];
+        window.testRequests.push({ url, body: options?.body });
+        if (url !== 'https://ai.example/v1/embeddings') return original(url, options);
+        const input = JSON.parse(options.body).input;
+        const rows = (Array.isArray(input) ? input : [input]).map(text => {
+          const value = String(text);
+          if (value.includes('Pressed petals') || /\borchid\b/i.test(value)) return [1, 0];
+          if (value.includes('Second pressing') || /\bbloom\b/i.test(value)) return [1, 0.2];
+          return [0, 1];
+        });
+        return new Response(JSON.stringify({ data: rows.map((embedding, index) => ({ index, embedding })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+    });
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const port = server.address().port;
+    await page.goto(`http://127.0.0.1:${port}/index.html`);
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('https://ai.example/v1');
+    await page.locator('#ai-model').fill('chat-model');
+    await page.locator('#ai-key').fill('loop-key');
+    await page.locator('#embedding-model').fill('loop-embed');
+    await page.locator('details.fold').filter({ has: page.locator('#profile-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#profile-name').fill('Loop embed');
+    await page.locator('#save-profile').click();
+    await page.waitForFunction(() => (window.testData.profiles || []).some(item => item.embeddingModel === 'loop-embed' && item.baseUrl === 'https://ai.example/v1'));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData.profiles).includes('loop-key')), false);
+    await page.locator('[data-view="library"]').click();
+    const opened = await page.evaluate(() => ({
+      view: document.querySelector('[data-panel="settings"]')?.hidden,
+      library: document.querySelector('[data-panel="library"]')?.hidden,
+      button: Boolean(document.querySelector('#library-semantic')),
+      status: document.querySelector('#semantic-status')?.textContent || '',
+      errors: document.body?.innerText?.slice(0, 200) || '',
+    }));
+    if (!opened.button) throw new Error('missing semantic button ' + JSON.stringify(opened));
+    await page.locator('#library-semantic').click();
+    try {
+      await page.waitForFunction(() => (document.querySelector('#semantic-status')?.textContent || '').trim().length > 0, null, { timeout: 8000 });
+    } catch (error) {
+      const probe = await page.evaluate(() => ({
+        status: document.querySelector('#semantic-status')?.textContent || '',
+        panel: document.querySelector('[data-panel="settings"]')?.hidden,
+        advanced: document.querySelector('#advanced-settings')?.open,
+        endpoint: document.querySelector('#ai-endpoint')?.value,
+        model: document.querySelector('#embedding-model')?.value,
+        key: Boolean(document.querySelector('#ai-key')?.value),
+        toast: document.querySelector('#toast')?.textContent || '',
+        granted: document.querySelector('#onboarding')?.hidden,
+      }));
+      throw new Error('semantic status stayed empty ' + JSON.stringify(probe));
+    }
+    const beforeIndex = await page.locator('#semantic-status').textContent();
+    assert.match(beforeIndex, /has not started|Build or resume index/);
+    assert.match(beforeIndex, /Nothing is sent|not sent|Bookmarks were not changed/);
+    await page.locator('#semantic-search').click();
+    try {
+      await page.waitForFunction(() => /no searchable index/.test(document.querySelector('#semantic-status')?.textContent || ''), null, { timeout: 8000 });
+    } catch (error) {
+      const probe = await page.evaluate(() => ({
+        status: document.querySelector('#semantic-status')?.textContent || '',
+        confirm: document.querySelector('#action-confirm')?.innerText || '',
+        toast: document.querySelector('#toast')?.textContent || '',
+        requests: window.testRequests.length,
+      }));
+      throw new Error('empty search copy ' + JSON.stringify(probe));
+    }
+    const emptySearch = await page.locator('#semantic-status').textContent();
+    assert.match(emptySearch, /search text was not sent/);
+    assert.equal(await page.locator('#semantic-results .bookmark-row').count(), 0);
+    assert.equal(await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length), 0);
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    try {
+      await page.waitForFunction(() => /Index finished/.test(document.querySelector('#semantic-status')?.textContent || ''), null, { timeout: 8000 });
+    } catch (error) {
+      const probe = await page.evaluate(() => ({
+        status: document.querySelector('#semantic-status')?.textContent || '',
+        confirm: document.querySelector('#action-confirm')?.innerText || '',
+        toast: document.querySelector('#toast')?.textContent || '',
+        requests: window.testRequests.map(item => item.url),
+      }));
+      throw new Error('index did not finish ' + JSON.stringify(probe));
+    }
+    const indexed = await page.locator('#semantic-status').textContent();
+    assert.match(indexed, /Index finished/);
+    assert.match(indexed, /Bookmarks were not changed/);
+    await page.locator('#semantic-query').fill('orchid');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => document.querySelector('#semantic-results .bookmark-row'));
+    const hit = await page.locator('#semantic-results .bookmark-row').first().innerText();
+    assert.match(hit, /Pressed petals/);
+    assert.equal(/\borchid\b/i.test(hit), false);
+    const ranked = await page.locator('#semantic-results .bookmark-row').allInnerTexts();
+    assert.match(ranked[0], /Pressed petals/);
+    assert.equal(/\borchid\b/i.test(ranked[0]), false);
+    const unrelated = ranked.find(row => row.includes('Street map'));
+    assert.ok(ranked.indexOf(ranked[0]) < ranked.indexOf(unrelated));
+    const sentQuery = await page.evaluate(() => window.testRequests.some(item => String(item.body || '').includes('orchid')));
+    assert.equal(sentQuery, true);
+    const keySent = await page.evaluate(() => window.testRequests.some(item => String(item.body || '').includes('loop-key') || String(item.url).includes('loop-key')));
+    assert.equal(keySent, false);
+    const created = await page.evaluate(async () => {
+      const node = await window.chrome.bookmarks.create({ parentId: '2', title: 'Second pressing', url: 'https://sample.test/second' });
+      window.emitBookmark('created');
+      return node.id;
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => document.querySelector('#summary')?.innerText?.includes('3'));
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /added or edited since the index was built/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const stale = await page.locator('#semantic-status').textContent();
+    assert.match(stale, /1 was added or edited/);
+    assert.match(stale, /Build or resume index/);
+    assert.equal(await page.locator('#semantic-results .bookmark-row').filter({ hasText: 'Second pressing' }).count(), 0);
+    assert.match(await page.locator('#semantic-results').innerText(), /Pressed petals/);
+    const beforeResume = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length);
+    await page.locator('#build-index').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Newly saved 1/.test(document.querySelector('#semantic-status')?.textContent || '') || /Indexed/.test(document.querySelector('#semantic-status')?.textContent || ''));
+    const resumed = await page.locator('#semantic-status').textContent();
+    assert.match(resumed, /Newly saved 1|skipped/);
+    const afterResume = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).length);
+    assert.equal(afterResume > beforeResume, true);
+    const bodies = await page.evaluate(() => window.testRequests.filter(item => String(item.url).includes('/embeddings')).map(item => String(item.body || '')));
+    assert.equal(bodies.some(body => body.includes('Second pressing')), true);
+    assert.equal(bodies.filter(body => body.includes('Pressed petals')).length >= 1, true);
+    await page.locator('#semantic-query').fill('bloom');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Second pressing/.test(document.querySelector('#semantic-results')?.innerText || ''));
+    const bloomRows = await page.locator('#semantic-results .bookmark-row').allInnerTexts();
+    assert.match(bloomRows[0], /Second pressing/);
+    assert.equal(/\bbloom\b/i.test(bloomRows[0]), false);
+    const far = bloomRows.find(row => row.includes('Street map'));
+    assert.ok(bloomRows.indexOf(bloomRows[0]) < bloomRows.indexOf(far));
+    const stored = await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bookmark-companion-semantic-index');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+      });
+      const count = await new Promise((resolve, reject) => {
+        const request = db.transaction('records', 'readonly').objectStore('records').count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      db.close();
+      return count;
+    });
+    assert.equal(stored >= 3, true);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('details.fold').filter({ has: page.locator('#profile-name') }).evaluate(node => { node.open = true; });
+    await page.locator('#profile-select').selectOption({ label: 'Loop embed' });
+    await page.waitForFunction(() => document.querySelector('#embedding-model')?.value === 'loop-embed');
+    await page.locator('#ai-key').fill('loop-key');
+    await page.locator('#embedding-model').evaluate(node => node.dispatchEvent(new Event('change', { bubbles: true })));
+    try {
+      await page.waitForFunction(() => /Index finished|Looked at/.test(document.querySelector('#semantic-status')?.textContent || ''), null, { timeout: 8000 });
+    } catch (error) {
+      const probe = await page.evaluate(() => document.querySelector('#semantic-status')?.textContent || '');
+      throw new Error('reload status ' + probe);
+    }
+    const kept = await page.locator('#semantic-status').textContent();
+    assert.match(kept, /Index finished/);
+    assert.doesNotMatch(kept, /has not started/);
+    await page.locator('#semantic-query').fill('orchid');
+    await page.locator('#semantic-search').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Pressed petals/.test(document.querySelector('#semantic-results')?.innerText || ''));
+    assert.equal(await page.evaluate(() => JSON.stringify(window.testData).includes('loop-key') || JSON.stringify(window.testRequests).includes('loop-key')), false);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children[0].children.some(item => item.title === 'Second pressing')), true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
