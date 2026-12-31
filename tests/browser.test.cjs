@@ -41817,3 +41817,83 @@ test('sort journey orders by newest, title and folder, pauses while a search is 
   } finally { await session.close(); }
 });
 
+test('batch delete stop journey names only the rows already removed when the next one leaves before its turn, and a cancel removes none', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://batchstop.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://batchstop.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://batchstop.example/reed', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://batchstop.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const ids = () => page.evaluate(() => {
+    const found = [];
+    (function walk(node) {
+      if (node.url) found.push(node.id);
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found.sort();
+  });
+  try {
+    await page.locator('#search-input').fill('batchstop.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 4'));
+    const before = await ids();
+    assert.deepEqual(before, ['elm', 'kept', 'oak', 'reed']);
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /4 bookmarks/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /Reed page/);
+    assert.match(ask, /Kept page/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await ids(), before);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const remove = window.chrome.bookmarks.remove;
+      window.chrome.bookmarks.remove = async id => {
+        const result = await remove(id);
+        if (!window.__batchStopShifted) {
+          window.__batchStopShifted = id;
+          const walk = node => {
+            if (node.url && node.id !== id) node.title = `${node.title} shifted`;
+            for (const child of node.children || []) walk(child);
+          };
+          walk(window.testTree[0]);
+        }
+        return result;
+      };
+    });
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /The rest were not removed/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Removed 1/);
+    assert.match(toast, /The rest were not removed/);
+    assert.equal(/Removed 4|Removed 3|Removed 2/.test(toast), false);
+    const left = await ids();
+    const shifted = await page.evaluate(() => window.__batchStopShifted);
+    assert.equal(left.includes(shifted), false);
+    assert.equal(left.length, 3);
+    assert.deepEqual(before.filter(id => id !== shifted), left);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /后面的没有删除/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /已经删除 1 条/);
+    assert.match(zh, /后面的没有删除/);
+    assert.deepEqual(await ids(), left);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});
+
