@@ -38905,6 +38905,129 @@ test('html bookmark import journey keeps nested folders, skips unsafe rows, name
   } finally { await session.close(); }
 });
 
+test('loopback link check journey classifies a real page, a missing page, a redirect and a timeout, then keeps the filter after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const hits = [];
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'fine', title: 'Fine page', url: 'http://links.example/ok?q=marker#part', parentId: 'shelf', index: 0, dateAdded: 10 },
+      { id: 'gone', title: 'Gone page', url: 'http://links.example/missing', parentId: 'shelf', index: 1, dateAdded: 20 },
+      { id: 'moved', title: 'Moved page', url: 'http://links.example/old', parentId: 'shelf', index: 2, dateAdded: 30 },
+      { id: 'slow', title: 'Slow page', url: 'http://links.example/wait', parentId: 'shelf', index: 3, dateAdded: 40 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://aside.example/one', parentId: 'drawer', index: 0, dateAdded: 50 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  await page.route('http://links.example/**', async route => {
+    const url = new URL(route.request().url());
+    hits.push({ path: url.pathname, search: url.search, method: route.request().method() });
+    if (url.pathname === '/ok') return route.fulfill({ status: 200, body: 'ok', headers: { 'Cache-Control': 'no-store' } });
+    if (url.pathname === '/missing') return route.fulfill({ status: 404, body: 'missing' });
+    if (url.pathname === '/old') return route.fulfill({ status: 302, headers: { Location: `http://127.0.0.1:${session.port}/ok` } });
+    if (url.pathname === '/wait') return new Promise(() => {});
+    return route.fulfill({ status: 204, body: '' });
+  });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId, title: node.title, url: node.url }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const row = title => page.locator('#health-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const filter = name => page.locator('#health-list .health-filters').getByRole('button', { name, exact: true });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.chrome.runtime.id = 'testextension';
+      window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+      const stub = window.fetch;
+      const native = window.__nativeFetch;
+      window.fetch = (url, options) => String(url).includes('links.example') ? native(url, options) : stub(url, options);
+      window.__healthTimeouts = [];
+      window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__ = callback => { window.__healthTimeouts.push(callback); };
+    });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /Shelf/);
+    assert.match(await dialog.innerText(), /4 条/);
+    await dialog.getByRole('button', { name: '继续检查' }).click();
+    await page.waitForFunction(() => /正在检查/.test(document.querySelector('#check-progress')?.textContent || '') && (window.__healthTimeouts || []).length >= 1);
+    const mid = await page.locator('#check-progress').innerText();
+    assert.match(mid, /正在检查/);
+    assert.match(mid, /\/ 4/);
+    await page.locator('#stop-check').click();
+    await page.waitForFunction(() => /检查已停下/.test(document.querySelector('#check-progress')?.textContent || ''));
+    const stopped = await page.locator('#check-progress').innerText();
+    assert.match(stopped, /这次没查到/);
+    assert.match(stopped, /没有删除书签/);
+    const stoppedCounts = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
+    assert.equal(stoppedCounts.reduce((sum, value) => sum + value, 0), 4);
+    assert.ok(stoppedCounts[5] >= 1);
+    await page.evaluate(() => {
+      const held = window.__healthTimeouts.splice(0);
+      delete window.__BOOKMARK_COMPANION_HOLD_LINK_TIMEOUT__;
+      held.forEach(callback => callback());
+    });
+    await page.locator('#check-links').click();
+    await page.locator('#health-confirm').getByRole('button', { name: '继续检查' }).click();
+    await page.waitForFunction(() => /检查结束/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 20000 });
+    const done = await page.locator('#check-progress').innerText();
+    assert.match(done, /检查结束/);
+    assert.match(done, /没有删除书签/);
+    const counts = (await page.locator('[data-health-counts]').getAttribute('data-health-counts')).split('|').map(Number);
+    assert.deepEqual(counts, [1, 2, 0, 1, 0, 0]);
+    assert.match(await row('Fine page').innerText(), /可达/);
+    assert.match(await row('Fine page').innerText(), /HTTP 200/);
+    assert.match(await row('Gone page').innerText(), /HTTP 404/);
+    assert.match(await row('Moved page').innerText(), /发生了跳转/);
+    assert.match(await row('Slow page').innerText(), /等了太久/);
+    const list = await page.locator('#health-list').innerText();
+    assert.doesNotMatch(list, /Aside page/);
+    const sent = hits.map(item => item.path + (item.search || ''));
+    assert.equal(sent.some(path => /marker|part/.test(path)), false);
+    await filter('可达').click();
+    const reachableOnly = await page.locator('#health-list').innerText();
+    assert.match(reachableOnly, /Fine page/);
+    assert.doesNotMatch(reachableOnly, /Gone page|Moved page|Slow page/);
+    await row('Fine page').scrollIntoViewIfNeeded();
+    assert.equal(await row('Fine page').isVisible(), true);
+    await filter('打不开').click();
+    const brokenOnly = await page.locator('#health-list').innerText();
+    assert.match(brokenOnly, /Gone page/);
+    assert.match(brokenOnly, /Slow page/);
+    assert.doesNotMatch(brokenOnly, /Fine page|Moved page/);
+    await filter('发生了跳转').click();
+    const redirectedOnly = await page.locator('#health-list').innerText();
+    assert.match(redirectedOnly, /Moved page/);
+    assert.doesNotMatch(redirectedOnly, /Fine page|Gone page|Slow page/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="health"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-health-counts]')?.getAttribute('data-health-counts') || '') === '1|2|0|1|0|0');
+    const after = await page.locator('#health-list').innerText();
+    assert.match(after, /Fine page/);
+    assert.match(after, /Gone page/);
+    assert.match(after, /Moved page/);
+    assert.match(after, /Slow page/);
+    assert.match(after, /HTTP 200/);
+    assert.match(after, /HTTP 404/);
+    assert.doesNotMatch(after, /Aside page/);
+    const paths = hits.map(item => item.path);
+    for (const path of ['/ok', '/missing', '/old', '/wait']) assert.ok(paths.includes(path), path);
+    assert.equal(paths.some(path => /marker|part|aside/.test(path)), false);
+    assert.equal(hits.every(item => item.method === 'HEAD'), true);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`) || url.startsWith('http://links.example/')), true);
+    assert.equal(session.requests.some(url => /aside\.example/.test(url)), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('selected rows from several folders move together, then undo puts them back', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'north', title: 'North', parentId: '1', index: 0, children: [
