@@ -38698,6 +38698,96 @@ test('language switch journey rewrites the library, search, filters, settings an
   } finally { await session.close(); }
 });
 
+test('duplicate cleanup journey keeps one copy, names near matches, and stays after reload', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'same-a', title: 'Alpha title', url: 'https://sample.test/page', parentId: 'shelf', index: 0, dateAdded: 1700000000001 },
+      { id: 'only', title: 'Only page', url: 'https://sample.test/only', parentId: 'shelf', index: 1, dateAdded: 1700000000002 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'same-b', title: 'Beta title', url: 'https://sample.test/page', parentId: 'drawer', index: 0, dateAdded: 1700000000003 },
+      { id: 'slash', title: 'Slash title', url: 'https://sample.test/trail/', parentId: 'drawer', index: 1, dateAdded: 1700000000004 },
+      { id: 'track', title: 'Tracked title', url: 'https://sample.test/trail?utm_source=mail', parentId: 'drawer', index: 2, dateAdded: 1700000000005 },
+      { id: 'case-mark', title: 'Case title', url: 'https://sample.test/Case', parentId: 'drawer', index: 3, dateAdded: 1700000000006 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = { title: node.title, url: node.url, parentId: node.parentId };
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    assert.match(list, /Exact duplicate · 2/);
+    assert.match(list, /Alpha title/);
+    assert.match(list, /Beta title/);
+    assert.match(list, /Bookmarks bar \/ Shelf/);
+    assert.match(list, /Bookmarks bar \/ Drawer/);
+    assert.equal(list.includes('Possible duplicate'), false);
+    assert.equal(list.includes('Only page'), false);
+    assert.equal(list.includes('Slash title'), false);
+    assert.equal(list.includes('Tracked title'), false);
+    assert.equal(list.includes('Case title'), false);
+    const exact = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    await exact.locator('.bookmark-row', { hasText: 'Beta title' }).getByRole('radio', { name: 'Keep this one' }).check();
+    await exact.getByRole('button', { name: 'Remove the other 1' }).click();
+    const confirm = await page.locator('#action-confirm').innerText();
+    assert.match(confirm, /Beta title/);
+    assert.match(confirm, /Alpha title/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 1'));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /The one you kept stays where it was/);
+    let after = await places();
+    assert.equal(after['same-b'].parentId, 'drawer');
+    assert.equal(after['same-a'], undefined);
+    assert.equal(after['only'].parentId, 'shelf');
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.innerText || '').includes('No duplicate groups'));
+    assert.equal((await page.locator('#duplicates-list').innerText()).includes('Alpha title'), false);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).first().click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Restored'));
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Exact duplicate · 2/);
+    const restored = await places();
+    const alpha = Object.values(restored).find(item => item.title === 'Alpha title' && item.url === 'https://sample.test/page');
+    assert.equal(alpha.parentId, 'shelf');
+    assert.equal(restored['same-b'].parentId, 'drawer');
+    const exactAgain = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    await exactAgain.locator('.bookmark-row', { hasText: 'Beta title' }).getByRole('radio', { name: 'Keep this one' }).check();
+    await exactAgain.getByRole('button', { name: 'Remove the other 1' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed 1'));
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.waitForFunction(() => (document.querySelector('#duplicates-list')?.innerText || '').includes('No duplicate groups'));
+    const reloaded = await page.locator('#duplicates-list').innerText();
+    assert.equal(reloaded.includes('Exact duplicate'), false);
+    assert.equal(reloaded.includes('Alpha title'), false);
+    assert.equal(reloaded.includes('Beta title'), false);
+    after = await places();
+    assert.equal(after['same-b'].parentId, 'drawer');
+    assert.equal(after['same-b'].title, 'Beta title');
+    assert.equal(after['slash'].parentId, 'drawer');
+    assert.equal(after['track'].parentId, 'drawer');
+    assert.equal(after['case-mark'].parentId, 'drawer');
+    assert.equal(after['only'].parentId, 'shelf');
+    assert.equal(after['same-a'], undefined);
+    assert.equal(Object.keys(after).length, 5);
+    assert.equal(session.errors.length, 0);
+  } finally { await session.close(); }
+});
+
 test('html bookmark import journey keeps nested folders, skips unsafe rows, names a repeat, and stays after reload', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const file = [
     '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
