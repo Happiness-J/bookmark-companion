@@ -44021,3 +44021,86 @@ test('tag folder tidy journey keeps the failed write on the folder it started, t
     await session.close();
   }
 });
+
+test('row analyze timeout and bad reply journey names a slow reply and an unusable reply without saving, then keeps the bookmark after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://sample.test/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url, node.title]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiMode = 'slow';
+      window.__providerTimeoutMs = 400;
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        if (window.__aiMode === 'slow') return new Promise(() => {});
+        if (window.__aiMode === 'bad') return Promise.resolve(new Response('{', { status: 200, headers: { 'content-type': 'text/plain' } }));
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    const row = page.locator('#library-list .bookmark-row', { hasText: 'Guide page' });
+    await row.getByRole('button', { name: 'Analyze with AI' }).click();
+    await page.waitForFunction(() => /Analyze selected bookmark/.test(document.querySelector('#run-ai')?.textContent || ''));
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('row-model');
+    await page.locator('#ai-key').fill('row-fake-key');
+    const ask = async () => {
+      await page.locator('#run-ai').click();
+      await page.locator('#action-confirm').waitFor();
+      const asked = await page.locator('#action-confirm').innerText();
+      assert.match(asked, /Send 1 bookmark/);
+      assert.match(asked, /Guide page/);
+      assert.equal(asked.includes('Other page'), false);
+      assert.equal(asked.includes('row-fake-key'), false);
+      await page.clickConfirm(true);
+    };
+    const calls = () => page.evaluate(() => window.__aiCalls);
+    assert.equal(await calls(), 0);
+    await ask();
+    await page.waitForFunction(() => /took too long/.test(document.querySelector('#ai-status')?.textContent || ''), null, { timeout: 8000 });
+    const slow = await page.locator('#ai-status').innerText();
+    assert.match(slow, /It took too long to answer/);
+    assert.match(slow, /Nothing was saved and no bookmarks were changed/);
+    assert.match(slow, /This result belongs to “All bookmarks”/);
+    assert.match(slow, /Try again/);
+    assert.equal(slow.includes('row-fake-key'), false);
+    assert.equal(await calls(), 1);
+    assert.match(await page.locator('#run-ai').innerText(), /Analyze selected bookmark/);
+    await page.evaluate(() => { window.__aiMode = 'bad'; });
+    await ask();
+    await page.waitForFunction(() => /not usable/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const bad = await page.locator('#ai-status').innerText();
+    assert.match(bad, /The reply was not usable/);
+    assert.match(bad, /Nothing was saved and no bookmarks were changed/);
+    assert.match(bad, /This result belongs to “All bookmarks”/);
+    assert.equal(bad.includes('row-fake-key'), false);
+    assert.equal(await calls(), 2);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /没法用/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const zh = await page.locator('#ai-status').innerText();
+    assert.match(zh, /返回的内容没法用/);
+    assert.match(zh, /这次没有保存结果，书签没有改动/);
+    assert.match(zh, /这次结果属于开始时的「全部书签」/);
+    assert.equal(zh.includes('row-fake-key'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.evaluate(() => document.querySelector('#ai-key')?.value || ''), '');
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally { await session.close(); }
+});

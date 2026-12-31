@@ -517,6 +517,7 @@ function currentProviderStatus() {
   }
   if (kind === 'analysis') {
     const held = rememberAnalysisScope(status);
+    if (held?.scopeId) held.scope = analysisScopeTitle(held.scopeId);
     if (status.dataset.failCode === 'missing-folder') {
       const owned = held?.scope
         ? (language === 'zh'
@@ -2762,7 +2763,8 @@ function classifyAnalysisError(error) {
 }
 function singleAnalysisFailure(error, facts = null) {
   const code = classifyAnalysisError(error);
-  const scope = typeof facts?.scope === 'string' && facts.scope ? facts.scope : '';
+  const named = facts?.scopeId ? analysisScopeTitle(facts.scopeId) : '';
+  const scope = named || (typeof facts?.scope === 'string' && facts.scope ? facts.scope : '');
   const owned = scope
     ? (language === 'zh'
       ? `这次结果属于开始时的「${scope}」，不是现在下拉框里的范围。`
