@@ -43113,3 +43113,92 @@ test('single analysis confirm journey keeps the row it opened after the folder c
     await session.close();
   }
 });
+
+test('unassigned shortcut focus journey keeps the empty key after a failed copy, returns focus to copy, and opens nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://focus.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://focus.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => {
+      window.testShortcutCommands = [{ name: '_execute_action', shortcut: '' }];
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => window.testShortcutCommands };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => /has no shortcut/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const empty = await page.locator('#shortcut-status').innerText();
+    assert.match(empty, /This Chrome profile has no shortcut for Open Bookmark Companion yet/);
+    assert.equal(/Alt\+Shift\+U|Alt\+B/.test(empty), false);
+    const copy = page.locator('#copy-shortcuts');
+    await copy.focus();
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('clipboard denied'); }; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Could not copy/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const failed = await page.locator('#shortcut-status').innerText();
+    assert.match(failed, /Could not copy it\. Type chrome:\/\/extensions\/shortcuts into the address bar/);
+    assert.equal(/has no shortcut|Alt\+/.test(failed), false);
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText().catch(() => '')), '');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /没能复制/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhFailed = await page.locator('#shortcut-status').innerText();
+    assert.match(zhFailed, /chrome:\/\/extensions\/shortcuts/);
+    assert.equal(/还没有给|Alt\+/.test(zhFailed), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /还没有给「打开 Bookmark Companion」分配快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhEmpty = await page.locator('#shortcut-status').innerText();
+    assert.match(zhEmpty, /这个 Chrome 档案还没有给「打开 Bookmark Companion」分配快捷键/);
+    assert.equal(/Alt\+|已复制|没能复制/.test(zhEmpty), false);
+    await copy.focus();
+    await page.keyboard.press('Shift+Tab');
+    const open = page.locator('#open-shortcuts');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.testShortcutOpens || []).length === 1);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts']);
+    assert.match(await page.locator('#shortcut-status').innerText(), /这个 Chrome 档案还没有给「打开 Bookmark Companion」分配快捷键/);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(context.pages().length, 1);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /还没有给「打开 Bookmark Companion」分配快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('focus.example')), false);
+  } finally {
+    await session.close();
+  }
+});
