@@ -41897,3 +41897,76 @@ test('batch delete stop journey names only the rows already removed when the nex
   }
 });
 
+
+test('other bookmarks root round trip journey keeps that root out of the file, then lands the copy on the bookmarks bar', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [
+    { id: '1', title: 'Bookmarks bar', parentId: '0', index: 0, children: [
+      { id: 'bar-page', title: 'Bar page', url: 'https://roots.example/bar', parentId: '1', index: 0, dateAdded: 1700000001000 },
+    ] },
+    { id: '2', title: 'Other bookmarks', parentId: '0', index: 1, children: [
+      { id: 'other-shelf', title: 'Other shelf', parentId: '2', index: 0, dateAdded: 1700000002000, children: [
+        { id: 'other-page', title: 'Other page', url: 'https://roots.example/other?q=1&x=2', parentId: 'other-shelf', index: 0, dateAdded: 1700000003000 },
+      ] },
+    ] },
+  ] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => {
+    const links = [];
+    const folders = [];
+    const walk = (node, names) => {
+      for (const child of node.children || []) {
+        const title = child.title || '';
+        if (child.url) links.push({ id: child.id, title, url: child.url, path: names.join(' / ') });
+        else {
+          const next = child.id === '0' ? names : [...names, title];
+          if (child.id !== '0') folders.push({ id: child.id, title, path: names.join(' / ') });
+          walk(child, next);
+        }
+      }
+    };
+    walk(window.testTree[0], []);
+    return { links, folders };
+  });
+  const save = async () => {
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path(), 'utf8');
+  };
+  try {
+    await page.locator('[data-view="settings"]').click();
+    const html = await save();
+    assert.equal((html.match(/<H3/g) || []).length, 1);
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('Other shelf'), true);
+    assert.equal(html.includes('Other page'), true);
+    assert.equal(html.includes('Bar page'), true);
+    assert.equal(html.includes('Other bookmarks'), false);
+    assert.equal(html.includes('Bookmarks bar'), false);
+    assert.equal(html.includes('https://roots.example/other?q=1&amp;x=2'), true);
+    const before = await shape();
+    assert.equal(before.links.length, 2);
+    assert.equal(before.links.some(item => item.id === 'other-page' && item.path === 'Other bookmarks / Other shelf'), true);
+    await page.evaluate(source => { window.__bookmarkImportOffer = { text: source, size: source.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const after = await shape();
+    assert.equal(after.links.length, 4);
+    assert.equal(after.links.filter(item => item.id === 'other-page' && item.path === 'Other bookmarks / Other shelf').length, 1);
+    assert.equal(after.links.filter(item => item.id !== 'other-page' && item.title === 'Other page' && item.url === 'https://roots.example/other?q=1&x=2' && item.path === 'Bookmarks bar / Other shelf').length, 1);
+    assert.equal(after.folders.filter(item => item.id === 'other-shelf' && item.path === 'Other bookmarks').length, 1);
+    assert.equal(after.folders.filter(item => item.id !== 'other-shelf' && item.title === 'Other shelf' && item.path === 'Bookmarks bar').length, 1);
+    assert.equal(after.links.filter(item => item.title === 'Bar page' && item.path === 'Bookmarks bar').length, 2);
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /2 added/);
+    assert.match(notice, /4 bookmarks/);
+    assert.match(notice, /2 addresses already existed/);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});
