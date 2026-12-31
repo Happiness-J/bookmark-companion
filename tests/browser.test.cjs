@@ -43449,3 +43449,148 @@ test('sort persistence journey keeps the previous order when the write fails, th
     await session.close();
   }
 });
+
+test('narrow search move layout journey keeps the listed-result tools and confirm inside 390 and 320, then moves the two listed results after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://narrow-search-move.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://narrow-search-move.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://narrow-search-move.example/kept', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const seen = [];
+    const interesting = '#library-list [data-search-tools] button, #library-list [data-search-tools] select, #library-list [data-search-tools] input, #action-confirm button, #action-confirm .confirm-card, .toast';
+    for (const node of document.querySelectorAll(interesting)) {
+      if (node.closest('[hidden]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+      const inside = rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+      if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+    }
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const buttons = [...document.querySelectorAll('#action-confirm .button-row button')].map(node => {
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent.trim(), left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      seen,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      buttons,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('#search-input').fill('narrow-search-move.example');
+    await page.locator('#search-move-listed').waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 3);
+    const tools = await measure();
+    assert.ok(tools.overflow <= 1, `390 tools overflow ${tools.overflow}`);
+    assert.deepEqual(tools.seen, [], JSON.stringify(tools.seen));
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => /Choose a destination folder first/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    const picker = page.locator('#search-move-folder');
+    await picker.waitFor();
+    const openBox = await measure();
+    assert.ok(openBox.overflow <= 1, `390 picker overflow ${openBox.overflow}`);
+    assert.deepEqual(openBox.seen, [], JSON.stringify(openBox.seen));
+    const options = await picker.locator('option').allTextContents();
+    assert.ok(options.some(text => text.includes('Drawer')));
+    assert.ok(options.some(text => text.includes('Shelf')));
+    await picker.selectOption('drawer');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /2 bookmarks can move/);
+    assert.match(dialog, /Oak page/);
+    assert.match(dialog, /Elm page/);
+    assert.equal(dialog.includes('Kept page'), false);
+    const confirmBox = await measure();
+    assert.ok(confirmBox.overflow <= 1, `390 confirm overflow ${confirmBox.overflow}`);
+    assert.deepEqual(confirmBox.seen, [], JSON.stringify(confirmBox.seen));
+    assert.ok(confirmBox.card && confirmBox.card.left >= -1 && confirmBox.card.right <= confirmBox.view + 1);
+    assert.ok(confirmBox.card.top >= -1 && confirmBox.card.bottom <= confirmBox.height + 1);
+    assert.equal(confirmBox.buttons.length, 3);
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.deepEqual(await places(), before);
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.setViewportSize({ width: 320, height: 700 });
+    await picker.selectOption('drawer');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const narrow = await measure();
+    assert.ok(narrow.overflow <= 1, `320 confirm overflow ${narrow.overflow}`);
+    assert.deepEqual(narrow.seen, [], JSON.stringify(narrow.seen));
+    assert.ok(narrow.card && narrow.card.left >= -1 && narrow.card.right <= narrow.view + 1);
+    assert.ok(narrow.card.top >= -1 && narrow.card.bottom <= narrow.height + 1);
+    assert.equal(narrow.buttons.length, 3);
+    for (const button of narrow.buttons) {
+      assert.ok(button.left >= -1 && button.right <= narrow.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= narrow.height + 1, button.text);
+      assert.ok(button.width >= 24 && button.height >= 24, button.text);
+    }
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /可以移动 2 条/);
+    assert.match(zh, /Oak page/);
+    assert.match(zh, /Elm page/);
+    assert.equal(zh.includes('Kept page'), false);
+    const zhBox = await measure();
+    assert.ok(zhBox.overflow <= 1, `320 zh overflow ${zhBox.overflow}`);
+    assert.deepEqual(zhBox.seen, [], JSON.stringify(zhBox.seen));
+    assert.equal(zhBox.buttons.length, 3);
+    for (const button of zhBox.buttons) {
+      assert.ok(button.left >= -1 && button.right <= zhBox.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= zhBox.height + 1, button.text);
+    }
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    await page.waitForFunction(() => {
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found.oak === 'drawer' && found.elm === 'drawer' && found.kept === 'drawer';
+    });
+    const moved = await places();
+    assert.equal(moved.oak, 'drawer');
+    assert.equal(moved.elm, 'drawer');
+    assert.equal(moved.kept, 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), moved);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('narrow-search-move.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
