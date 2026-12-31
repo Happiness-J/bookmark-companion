@@ -45029,3 +45029,83 @@ test('unassigned shortcut open failure focus journey keeps the empty key after a
     await session.close();
   }
 });
+
+test('page content persistence journey keeps fetch off when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://page-persist.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://page-persist.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId, index: node.index }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), false);
+    const before = await places();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'analysisPageContent')) {
+          window.pageWrites = (window.pageWrites || 0) + 1;
+          if (window.pageWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#analysis-page-content').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.waitForFunction(() => /Extension storage is nearly full, so fetch page content was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /use “Retry this write”/);
+    assert.match(toast, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(toast, /Bookmarks were not changed/);
+    assert.equal(toast.includes('Drawer'), false);
+    assert.equal(toast.includes('All bookmarks'), false);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'page');
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), false);
+    assert.equal(await page.evaluate(() => window.testData.analysisPageContent || false), false);
+    assert.deepEqual(await places(), before);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /插件存储快满了，抓取网页正文这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /这句属于开始时的「Bookmarks bar \/ Shelf」，不是现在下拉框里的范围/);
+    assert.equal(zh.includes('Drawer'), false);
+    assert.equal(zh.includes('全部书签'), false);
+    assert.match(zh, /书签没有改动/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), false);
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => window.testData.analysisPageContent === true && document.querySelector('#analysis-page-content').checked);
+    assert.equal(await page.evaluate(() => window.pageWrites), 2);
+    const note = await page.locator('#semantic-status').innerText();
+    assert.match(note, /抓取网页正文开着/);
+    assert.match(note, /现在不会去抓/);
+    assert.match(note, /Bookmarks bar \/ Shelf/);
+    assert.equal(note.includes('Drawer'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    assert.equal(await page.locator('#analysis-page-content').isChecked(), true);
+    assert.equal(await page.evaluate(() => window.testData.analysisPageContent), true);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('page-persist.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});

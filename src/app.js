@@ -11598,9 +11598,9 @@ $('#analysis-page-content')?.addEventListener('change', () => {
   rewriteExportDuplicateStatus();
   const checked = $('#analysis-page-content').checked;
   const status = $('#semantic-status');
+  let startedScopeId = $('#scope-select')?.value || 'all';
+  let startedScope = libraryScopePath() || libraryScopeName();
   if (status && !semanticActive && status.dataset.peer !== '1') {
-    let startedScopeId = $('#scope-select')?.value || 'all';
-    let startedScope = libraryScopePath() || libraryScopeName();
     try {
       const opened = JSON.parse(status.dataset.detail || 'null');
       if (opened?.scopeId && opened?.scope) {
