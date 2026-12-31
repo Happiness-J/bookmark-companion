@@ -256,6 +256,15 @@ test('describeBookmarkImport counts added bookmarks, repeated addresses, and sam
     total: 5,
   });
   assert.equal(describeBookmarkImport(nestedBefore, nested).sameFolderName, 2);
+  const otherParent = {
+    bookmarks: before.bookmarks,
+    folders: [
+      ...before.folders,
+      { id: '20', parentId: '1', title: 'Other' },
+      { id: '21', parentId: '20', title: 'Recipes' },
+    ],
+  };
+  assert.equal(describeBookmarkImport(before, otherParent).sameFolderName, 0);
   assert.deepEqual(describeBookmarkImport(before, before), {
     added: 0,
     removed: 0,

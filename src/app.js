@@ -2207,7 +2207,7 @@ async function refresh({ reportImport = false, keepTarget = false } = {}) {
   bookmarkTree = await chrome.bookmarks.getTree();
   ({ bookmarks: allBookmarks, folders: allFolders } = flattenBookmarks(bookmarkTree));
   lastKnownBookmarks = allBookmarks.map(item => ({ id: item.id, url: item.url }));
-  lastKnownFolders = allFolders.map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' }));
+  lastKnownFolders = allFolders.map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '', path: item.path || '' }));
   newBookmarkIds = bookmarksAddedSince(allBookmarks, data.newBookmarksSince).map(item => item.id);
   newBookmarkSet = new Set(newBookmarkIds);
   for (const row of history) {
@@ -12599,7 +12599,7 @@ function onBookmarkImportBegan() {
   }
   importSnapshot = {
     bookmarks: sourceBookmarks.map(item => ({ id: item.id, url: item.url })),
-    folders: sourceFolders.map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '' })),
+    folders: sourceFolders.map(item => ({ id: item.id, parentId: item.parentId, title: item.title || '', path: item.path || '' })),
   };
 }
 function bookmarkImportBaseline() {

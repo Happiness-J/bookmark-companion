@@ -75,6 +75,12 @@ export function describeBookmarkImport(before, after) {
   const folderPlace = folders => {
     const byId = new Map(folders.map(item => [item.id, item]));
     return item => {
+      if (typeof item.path === 'string' && item.path) {
+        const parentPath = item.path.endsWith(` / ${item.title || ''}`)
+          ? item.path.slice(0, -(item.title || '').length - 3)
+          : item.path;
+        return `${parentPath}\0${item.title || ''}`;
+      }
       const names = [];
       const seen = new Set();
       let parent = byId.get(item.parentId);
@@ -86,8 +92,9 @@ export function describeBookmarkImport(before, after) {
       return `${names.join(' / ')}\0${item.title || ''}`;
     };
   };
-  const beforePlace = folderPlace(previous.folders);
-  const afterPlace = folderPlace(next.folders);
+  const placed = list => list.length > 0 && list.every(item => typeof item.path === 'string' && item.path);
+  const beforePlace = placed(previous.folders) && placed(next.folders) ? folderPlace(previous.folders) : folderPlace(previous.folders.map(({ path, ...item }) => item));
+  const afterPlace = placed(previous.folders) && placed(next.folders) ? folderPlace(next.folders) : folderPlace(next.folders.map(({ path, ...item }) => item));
   const beforeFolderKeys = new Set(previous.folders.map(beforePlace));
   let sameFolderName = 0;
   const seenFolders = new Set();

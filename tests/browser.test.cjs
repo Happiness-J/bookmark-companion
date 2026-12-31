@@ -16783,6 +16783,7 @@ test('activity undo names listed rows apart from older ones, and a denied page l
     await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => (document.querySelector('#activity-undo-scope')?.textContent || '').includes('This page lists 101 rows'));
     assert.match(await page.locator('#activity-undo-scope').innerText(), /No older row can still be undone/);
+    await page.locator('[data-view="library"]').click();
     await page.locator('#search-input').fill('');
     await page.locator('#search-input').dispatchEvent('input');
     await page.reload();
@@ -35238,7 +35239,7 @@ test('importing the same netscape file again names only the new copies', { skip:
       assert.match(second, zh ? /新增 2 条/ : /2 added/);
       assert.match(second, zh ? /现在一共 5 条/ : /The library now has 5 bookmarks/);
       assert.match(second, zh ? /其中 2 个网址原来就有/ : /2 addresses already existed/);
-      assert.match(second, zh ? /同名目录有 1 个/ : /1 folder name now sits side by side/);
+      assert.match(second, zh ? /同名目录有 3 个/ : /3 folder names now sit side by side/);
       assert.match(second, zh ? /这次新增的空目录有 1 个/ : /1 empty folder was added/);
       assert.match(second, zh ? /这里不能撤销/ : /cannot be undone here/);
       assert.equal((second.match(zh ? /新增 2 条/g : /2 added/g) || []).length, 1);
@@ -39013,7 +39014,7 @@ test('html bookmark import journey keeps nested folders, skips unsafe rows, name
     assert.match(second, /新增 3 条/);
     assert.match(second, /现在一共 7 条/);
     assert.match(second, /其中 2 个网址原来就有/);
-    assert.match(second, /同名目录有 1 个/);
+    assert.match(second, /同名目录有 2 个/);
     assert.match(second, /这次没有新增空目录/);
     assert.equal((second.match(/新增 3 条/g) || []).length, 1);
     assert.doesNotMatch(second, /新增 6|一共 10|一共 4 条/);
@@ -42360,6 +42361,148 @@ test('empty state and long title journey names a blank title, an empty folder, a
     assert.equal(await page.locator('#library-list .bookmark-row', { hasText: longTitle.slice(0, 6) }).locator('.bookmark-title').innerText(), longTitle);
     assert.deepEqual(await places(), before);
     assert.equal(session.requests.some(url => url.includes('titles.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
+test('narrow move layout journey keeps the move menu and confirm inside 390 and 320, then moves one bookmark after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = 'Very long saved title '.repeat(8).trim();
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: longTitle, url: 'https://narrow-move.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://narrow-move.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://narrow-move.example/kept', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const seen = [];
+    const interesting = '#library-list .bookmark-row select, #library-list .bookmark-row button, #action-confirm button, #action-confirm .confirm-card, .toast';
+    for (const node of document.querySelectorAll(interesting)) {
+      if (node.closest('[hidden]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+      const inside = rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+      if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+    }
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const buttons = [...document.querySelectorAll('#action-confirm .button-row button')].map(node => {
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent.trim(), left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+    const row = document.querySelector('#action-confirm .button-row');
+    const rowRect = row ? row.getBoundingClientRect() : null;
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      seen,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      buttons,
+      row: rowRect ? { left: Math.round(rowRect.left), right: Math.round(rowRect.right), top: Math.round(rowRect.top), bottom: Math.round(rowRect.bottom), width: Math.round(rowRect.width), height: Math.round(rowRect.height) } : null,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('#search-input').fill('narrow-move.example/oak');
+    await row('Very long saved title').waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    const select = row('Very long saved title').locator('select.move-select');
+    await select.scrollIntoViewIfNeeded();
+    await select.focus();
+    const options = await select.locator('option').allTextContents();
+    assert.ok(options.some(text => text.includes('Drawer')));
+    assert.equal(options.some(text => text.includes('Shelf')), false);
+    const openBox = await measure();
+    assert.ok(openBox.overflow <= 1, `390 menu overflow ${openBox.overflow}`);
+    assert.deepEqual(openBox.seen, []);
+    await select.selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /Very long saved title/);
+    assert.match(dialog, /Shelf/);
+    assert.match(dialog, /Drawer/);
+    const confirmBox = await measure();
+    assert.ok(confirmBox.overflow <= 1, `390 confirm overflow ${confirmBox.overflow}`);
+    assert.deepEqual(confirmBox.seen, [], JSON.stringify(confirmBox.seen));
+    assert.ok(confirmBox.card);
+    assert.ok(confirmBox.card.left >= -1 && confirmBox.card.right <= confirmBox.view + 1);
+    assert.ok(confirmBox.card.top >= -1 && confirmBox.card.bottom <= confirmBox.height + 1);
+    if (confirmBox.buttons.length !== 3) throw new Error('BUTTONS ' + JSON.stringify({ view: confirmBox.view, height: confirmBox.height, card: confirmBox.card, row: confirmBox.row, buttons: confirmBox.buttons, seen: confirmBox.seen }));
+    await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.deepEqual(await places(), before);
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    await page.setViewportSize({ width: 320, height: 700 });
+    await select.scrollIntoViewIfNeeded();
+    await select.selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').waitFor();
+    const narrow = await measure();
+    assert.ok(narrow.overflow <= 1, `320 confirm overflow ${narrow.overflow}`);
+    assert.deepEqual(narrow.seen, [], JSON.stringify(narrow.seen));
+    assert.ok(narrow.card && narrow.card.left >= -1 && narrow.card.right <= narrow.view + 1);
+    assert.ok(narrow.card.top >= -1 && narrow.card.bottom <= narrow.height + 1);
+    assert.equal(narrow.buttons.length, 3);
+    for (const button of narrow.buttons) {
+      assert.ok(button.left >= -1 && button.right <= narrow.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= narrow.height + 1, button.text);
+      assert.ok(button.width >= 24 && button.height >= 24, button.text);
+    }
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /Very long saved title/);
+    assert.match(zh, /Drawer/);
+    assert.match(zh, /暂时不用/);
+    const zhBox = await measure();
+    assert.ok(zhBox.overflow <= 1, `320 zh overflow ${zhBox.overflow}`);
+    assert.deepEqual(zhBox.seen, [], JSON.stringify(zhBox.seen));
+    assert.equal(zhBox.buttons.length, 3);
+    for (const button of zhBox.buttons) {
+      assert.ok(button.left >= -1 && button.right <= zhBox.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= zhBox.height + 1, button.text);
+    }
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    await page.waitForFunction(() => {
+      const walk = node => node.url ? (node.id === 'oak' ? node.parentId : null) : (node.children || []).map(walk).find(Boolean);
+      return walk(window.testTree[0]) === 'drawer';
+    });
+    const moved = await places();
+    assert.equal(moved.find(item => item.id === 'oak').parentId, 'drawer');
+    assert.equal(moved.find(item => item.id === 'elm').parentId, 'shelf');
+    assert.equal(moved.find(item => item.id === 'kept').parentId, 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const after = await places();
+    assert.equal(after.find(item => item.id === 'oak').parentId, 'drawer');
+    assert.equal(after.find(item => item.id === 'elm').parentId, 'shelf');
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('narrow-move.example')), false);
     assert.deepEqual(session.errors, []);
   } finally {
     await session.close();
