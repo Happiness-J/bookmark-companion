@@ -1843,7 +1843,7 @@ test('local model presets fill the form and do not request or change bookmarks',
     await page.waitForFunction(() => [...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed'));
     await page.locator('#delete-local-preset').click();
     await page.waitForFunction(() => document.querySelector('#action-confirm') && /Desk renamed/.test(document.querySelector('#action-confirm').textContent || ''));
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => ![...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed' || option.textContent === 'Desk'));
     const builtinCount = await page.locator('#local-preset-select option').count();
     assert.equal(builtinCount, 7);
@@ -21019,7 +21019,7 @@ test('notes, tags, a local summary and a shared tag stay with the bookmark', { s
     await page.locator('#action-confirm').getByRole('button', { name: 'Not now' }).click();
     await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
     await page.locator('#search-tag-listed').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /Added “pond”/.test(document.querySelector('#toast')?.textContent || ''));
     await page.locator('#search-input').fill('Held page');
     await page.locator('#search-shared-tag').fill('pond');
@@ -21030,7 +21030,7 @@ test('notes, tags, a local summary and a shared tag stay with the bookmark', { s
     await page.locator('#search-move-listed').click();
     await page.locator('#search-move-folder').selectOption('drawer');
     await page.locator('#search-move-listed').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /Moved 1/.test(document.querySelector('#toast')?.textContent || ''));
     assert.equal(await page.evaluate(() => {
       const drawer = window.testTree[0].children[0].children.find(item => item.id === 'drawer');
@@ -22450,7 +22450,7 @@ test('import and export name a chosen file, an unreadable file, a large file, an
     assert.equal(await page.locator('#onboarding').isVisible(), false);
     assert.match(await page.locator('#library-count').innerText(), /4 bookmarks/);
     await page.locator('#revoke-bookmarks').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.locator('#onboarding').waitFor({ state: 'visible' });
     await page.locator('[data-view="library"]').click();
     assert.equal((await page.locator('#library-count').innerText()).trim(), '');
@@ -22601,7 +22601,7 @@ test('a full tag blocks the whole listed batch, and undo brings the note and tag
     await page.locator('#search-shared-tag').fill('guide');
     await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
     await page.locator('#search-tag-listed').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /Added “guide”/.test(document.querySelector('#toast')?.textContent || ''));
     const added = await page.evaluate(() => window.testData.metadata);
     assert.deepEqual(added.open.tags, ['Guide']);
@@ -22623,7 +22623,7 @@ test('a full tag blocks the whole listed batch, and undo brings the note and tag
     await page.waitForFunction(() => /already has 8 tags/.test(document.querySelector('#toast')?.textContent || ''));
     assert.deepEqual(await page.evaluate(() => window.testData.metadata.full.tags), fullTags);
     await page.locator('#library-list .bookmark-row').filter({ hasText: 'Full page' }).getByRole('button', { name: 'Remove bookmark' }).click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => !window.testData.metadata.full);
     await page.locator('[data-view="activity"]').click();
     await page.locator('#activity-list').getByRole('button', { name: 'Restore' }).click();
@@ -23720,7 +23720,7 @@ test('a note, summary and tags survive a long refusal, a move, export, and a res
     await page.locator('#language-toggle').click();
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     await page.locator('#search-tag-listed').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /Added “pond”/.test(document.querySelector('#toast')?.textContent || ''));
     assert.deepEqual(await page.evaluate(() => window.testData.metadata.reed.tags), ['Guide', 'local', 'pond']);
     assert.equal(await page.evaluate(() => window.testData.metadata.held), undefined);
@@ -23734,7 +23734,7 @@ test('a note, summary and tags survive a long refusal, a move, export, and a res
     await page.locator('#search-move-folder').waitFor();
     await page.locator('#search-move-folder').selectOption('drawer');
     await page.locator('#search-move-listed').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /Moved 1/.test(document.querySelector('#toast')?.textContent || ''));
     assert.equal(await page.evaluate(() => {
       const drawer = window.testTree[0].children[0].children.find(item => item.id === 'drawer');
@@ -29995,7 +29995,7 @@ test('a refused bookmark grant keeps the view chosen while access was off', { sk
     assert.ok(before > 0);
     await page.locator('[data-view="settings"]').click();
     await page.locator('#revoke-bookmarks').click();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.locator('#onboarding').waitFor({ state: 'visible' });
     await page.evaluate(() => { window.permissionDecision = false; });
     await page.locator('#grant-bookmarks').click();
@@ -30248,7 +30248,7 @@ test('local preset cluster journey renames, applies, cancels delete and keeps th
     assert.equal(await page.locator('#local-preset-select').inputValue(), deskId);
     await page.locator('#delete-local-preset').click();
     await page.waitForFunction(() => document.querySelector('#action-confirm') && /Delete this preset/.test(document.querySelector('#action-confirm').textContent || ''));
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /“Desk renamed” is deleted/.test(document.querySelector('#toast')?.textContent || '') && ![...document.querySelector('#local-preset-select').options].some(option => option.textContent === 'Desk renamed'));
     assert.equal(await page.locator('#ai-endpoint').inputValue(), 'http://127.0.0.1:9/v1');
     assert.equal(await page.locator('#ai-model').inputValue(), 'sample-model');
@@ -30257,7 +30257,7 @@ test('local preset cluster journey renames, applies, cancels delete and keeps th
     await page.locator('#local-preset-select').selectOption(otherId);
     await page.locator('#delete-local-preset').click();
     await page.waitForFunction(() => document.querySelector('#action-confirm') && /Other desk/.test(document.querySelector('#action-confirm').textContent || ''));
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => /“Other desk” is deleted/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#local-preset-select').options.length === 7);
     const stored = await page.evaluate(() => ({
       presets: window.testData.localModelPresets || [],
@@ -39786,7 +39786,7 @@ test('settings journey keeps reminder, page fetch and theme, then restore leaves
     await page.locator('#analysis-page-content').check();
     await page.locator('#toggle-search').click();
     await page.locator('#action-confirm').waitFor();
-    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm button.primary').click();
     await page.waitForFunction(() => window.testData.searchEnabled === true);
     await page.reload();
     await page.locator('#workspace').waitFor({ state: 'visible' });
@@ -41431,6 +41431,7 @@ test('batch move delete journey keeps an honest count when the destination disap
     await page.locator('#action-confirm').waitFor();
     await page.clickConfirm(false);
     await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.waitForFunction(() => !/Nothing was changed/.test(document.querySelector('#toast')?.textContent || '') || document.querySelector('#toast')?.hidden);
     assert.deepEqual(await places(), after);
     assert.deepEqual(session.errors, []);
     assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
@@ -44759,6 +44760,94 @@ test('interleaved bookmark and folder round trip journey keeps the blank title, 
     ]);
     assert.deepEqual(session.errors, []);
     assert.equal(session.requests.some(url => url.includes('order.example')), false);
+  } finally {
+    await session.close();
+  }
+});
+
+test('folder delete tidy journey cancels a non-empty folder, then records each bookmark and drops its note', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://folder-tidy.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'bin', title: 'Bin', parentId: 'shelf', index: 1, children: [
+        { id: 'elm', title: 'Elm page', url: 'https://folder-tidy.example/elm', parentId: 'bin', index: 0, dateAdded: 3 },
+      ] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://folder-tidy.example/reed', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const folderRow = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const bookmarkRow = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const meta = () => page.evaluate(() => window.testData.metadata || {});
+  const saveTags = async (title, value) => {
+    await bookmarkRow(title).getByRole('button', { name: 'Add tags', exact: true }).click();
+    await bookmarkRow(title).locator('[data-tag-editor] input').fill(value);
+    await bookmarkRow(title).locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => /Tags saved/.test(document.querySelector('#toast')?.textContent || ''));
+  };
+  try {
+    await saveTags('Oak page', 'maple');
+    await saveTags('Elm page', 'cedar');
+    await saveTags('Reed page', 'birch');
+    await bookmarkRow('Oak page').getByRole('button', { name: 'Add note' }).click();
+    await bookmarkRow('Oak page').locator('[data-note-editor] textarea').fill('oak note stays');
+    await bookmarkRow('Oak page').locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
+    await page.locator('#search-input').fill('Shelf');
+    const shelf = folderRow('Shelf').filter({ has: page.locator('.bookmark-path', { hasText: 'Bookmarks bar / Shelf' }) });
+    await shelf.waitFor();
+    const before = await places();
+    await shelf.getByRole('button', { name: 'Delete folder' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const asked = await page.locator('#action-confirm').innerText();
+    assert.match(asked, /Delete this folder and the bookmarks inside/);
+    assert.match(asked, /2 bookmarks/);
+    assert.match(asked, /1 folder/);
+    assert.match(asked, /not moved somewhere else/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.equal((await meta()).oak.note, 'oak note stays');
+    assert.deepEqual(await page.evaluate(() => (window.testData.history || []).filter(item => item && item.action === 'remove')), []);
+    await page.waitForFunction(() => document.querySelector('#toast')?.hidden === true);
+    await shelf.getByRole('button', { name: 'Delete folder' }).click();
+    await page.locator('#action-confirm').waitFor();
+    await page.locator('#action-confirm button.primary').click();
+    await page.waitForFunction(() => /2 records were written/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Notes did not stay on the deleted bookmarks/);
+    const left = await places();
+    assert.equal(left.some(item => item.id === 'oak' || item.id === 'elm'), false);
+    assert.equal(left.some(item => item.id === 'reed'), true);
+    const stored = await meta();
+    assert.equal(stored.oak, undefined);
+    assert.equal(stored.elm, undefined);
+    assert.deepEqual(stored.reed.tags, ['birch']);
+    assert.equal(stored.reed.note, undefined);
+    const records = await page.evaluate(() => (window.testData.history || []).filter(item => item && item.action === 'remove' && item.state === 'applied').map(item => ({ title: item.title, note: item.removedMeta?.note || '' })).sort((leftItem, rightItem) => leftItem.title.localeCompare(rightItem.title)));
+    assert.deepEqual(records, [{ title: 'Elm page', note: '' }, { title: 'Oak page', note: 'oak note stays' }]);
+    await page.locator('[data-view="activity"]').click();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /Removed “Oak page”/);
+    assert.match(activity, /Removed “Elm page”/);
+    assert.equal(/Removed “Reed page”/.test(activity), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const after = await meta();
+    assert.equal(after.oak, undefined);
+    assert.equal(after.elm, undefined);
+    assert.deepEqual(after.reed.tags, ['birch']);
+    assert.deepEqual((await places()).map(item => item.id), ['reed']);
+    assert.equal(session.requests.some(url => url.includes('folder-tidy.example')), false);
+    assert.deepEqual(session.errors, []);
   } finally {
     await session.close();
   }

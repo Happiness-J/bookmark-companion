@@ -6654,19 +6654,71 @@ async function deleteLibraryFolder(folder, button) {
   }))) return toast(t('canceled'));
   button.disabled = true;
   operationActive = true;
+  let removedIds = [];
   try {
-    await lockMutation(async () => {
+    await withMetadataLock(() => lockMutation(async () => {
       const again = await chrome.bookmarks.getSubTree(folder.id);
       const node = again?.[0];
       if (!node || node.url) throw new Error('gone');
       const recount = current => (current.children || []).reduce((sum, child) => sum + (child.url ? 1 : recount(child)), 0);
       if (recount(node) !== bookmarkCount) throw new Error('changed');
+      const live = flattenBookmarks(again);
+      const nestedIds = new Set([liveFolder.id]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const item of live.folders) {
+          if (!nestedIds.has(item.id) && nestedIds.has(item.parentId)) { nestedIds.add(item.id); grew = true; }
+        }
+      }
+      const folderIds = nestedIds;
+      const inside = bookmarkCount ? live.bookmarks.filter(item => folderIds.has(item.parentId)) : [];
+      if (inside.length !== bookmarkCount) throw new Error('changed');
+      const stored = await chrome.storage.local.get({ history: [] });
+      const prior = Array.isArray(stored.history) ? stored.history : [];
+      let unresolved = prior.filter(item => !item || ![undefined, 'applied', 'undone'].includes(item.state)).length;
+      if (unresolved + inside.length > 500) throw new Error('history full');
+      const kept = [];
+      for (const item of prior) {
+        if (!item || ![undefined, 'applied', 'undone'].includes(item.state)) { kept.push(item); unresolved -= 1; }
+        else if (kept.length + unresolved < 500 - inside.length) kept.push(item);
+      }
+      const entries = inside.map(bookmark => {
+        const removedMeta = metadata[bookmark.id];
+        const savedCheck = readableHealthCheck(checks[bookmark.id]) ? checks[bookmark.id] : null;
+        return {
+          id: crypto.randomUUID(), action: 'remove', bookmarkId: bookmark.id, title: bookmark.title, url: bookmark.url,
+          fromId: bookmark.parentId, fromIndex: bookmark.index, fromPath: bookmark.path, at: Date.now(), undone: false, state: 'pending',
+          removedMeta: removedMeta && typeof removedMeta === 'object' ? removedMeta : null,
+          linkCheck: savedCheck,
+        };
+      });
+      history = [...entries, ...kept];
+      await chrome.storage.local.set({ history });
       await chrome.bookmarks.removeTree(node.id);
-    });
+      for (const bookmark of inside) dropRemovedLocal(bookmark.id);
+      history = history.map(item => entries.some(entry => entry.id === item.id) ? { ...item, state: 'applied' } : item);
+      await chrome.storage.local.set({ history, checks });
+      if (entries.some(entry => entry.removedMeta)) {
+        const stored = await chrome.storage.local.get({ metadata: {} });
+        const next = { ...storedObject(stored.metadata) };
+        for (const bookmark of inside) delete next[bookmark.id];
+        metadata = next;
+        await chrome.storage.local.set({ metadata: next });
+      }
+      removedIds = inside.map(bookmark => bookmark.id);
+      if (entries[0]) recentActivityId = entries[0].id;
+    }));
+    clearTimeout(refreshTimer);
     await refresh();
+    const recordLine = language === 'zh'
+      ? `操作记录记下 ${removedIds.length} 条。笔记没有留在已删的书签上。`
+      : `${removedIds.length === 1 ? '1 record was written' : removedIds.length + ' records were written'}. Notes did not stay on the deleted bookmarks.`;
     toast(empty
       ? (language === 'zh' ? `已删除空目录「${liveFolder.title}」。` : `Deleted the empty folder “${liveFolder.title}”.`)
-      : (language === 'zh' ? `已删除「${liveFolder.title}」。里面 ${bookmarkCount} 条书签一起删了，没有挪走。` : `Deleted “${liveFolder.title}”. ${bookmarkCount} bookmark${bookmarkCount === 1 ? '' : 's'} inside went with it and were not moved.`));
+      : (language === 'zh'
+        ? `已删除「${liveFolder.title}」。里面 ${bookmarkCount} 条书签一起删了，没有挪走。${recordLine}`
+        : `Deleted “${liveFolder.title}”. ${bookmarkCount} bookmark${bookmarkCount === 1 ? '' : 's'} inside went with it and were not moved. ${recordLine}`));
   } catch {
     toast(language === 'zh' ? '这个目录已经变了或不在了。这次没有删。' : 'That folder changed or is gone. Nothing was deleted.');
     await refresh();
