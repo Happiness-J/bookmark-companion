@@ -584,7 +584,7 @@ function toast(message, options = {}) {
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
   const languageSwitch = document.documentElement.dataset.languageSave === '1';
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || options.key === 'healthSearchRemoved' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
+  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || options.key === 'moveTargetMissing' || options.key === 'healthSearchRemoved' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -6767,7 +6767,12 @@ async function moveSearchResults(shown, button, options = {}) {
     try {
       const live = flattenBookmarks(await chrome.bookmarks.getTree());
       const liveFolder = live.folders.find(item => item.id === folderId);
-      if (!liveFolder || liveFolder.path !== expectedPath) {
+      if (!liveFolder) {
+        stopped = t('moveTargetMissing');
+        renamed = false;
+        break;
+      }
+      if (liveFolder.path !== expectedPath) {
         stopped = t('searchMoveFolderRenamed', { moved, protected: language === 'zh' ? protectedRows.length : englishCount(protectedRows.length, 'bookmark') });
         renamed = true;
         break;
@@ -6792,11 +6797,13 @@ async function moveSearchResults(shown, button, options = {}) {
     const movedIds = new Set(ready.slice(0, moved).map(bookmark => bookmark.id));
     for (const id of movedIds) libraryPageSelection.delete(id);
   }
+  const missing = Boolean(stopped) && !renamed && !moved;
   if (moved && moved === ready.length) {
     toast([t('searchMoveDone', { moved, left: protectedCount }), searchMoveRecountCopy(query, { moved, stayed: protectedRows.length, undone: false })].filter(Boolean).join(' '), { key: 'searchMoveRecount', args: { moved, stayed: protectedRows.length, undone: false, query } });
   }
   else if (moved) toast([renamed ? t('searchMoveFolderRenamed', { moved, protected: stayed }) : t('searchMoveStopped', { moved, protected: stayed }), searchMoveRecountCopy(query, { moved, stayed: protectedRows.length, undone: false })].filter(Boolean).join(' '), { key: 'searchMoveRecount', args: { moved, stayed: protectedRows.length, undone: false, query, stopped: true, renamed } });
   else if (renamed) toast(t('searchMoveFolderRenamed', { moved, protected: stayed }));
+  else if (missing) toast(t('moveTargetMissing'), { key: 'moveTargetMissing' });
   else if (!stopped) toast(t('searchMoveNone', { protected: protectedCount }));
   } finally { moveBookmark.skipConfirm = false; moveBookmark.searchBatch = null; }
 }

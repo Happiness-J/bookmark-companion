@@ -41358,3 +41358,82 @@ test('no-check rule journey leaves the locked folder unopened, names that count,
     await session.close();
   }
 });
+
+test('batch move delete journey keeps an honest count when the destination disappears after confirm', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://batchgap.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://batchgap.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://batchgap.example/reed', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.locator('#search-input').fill('batchgap.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    await page.evaluate(() => {
+      window.chrome.bookmarks.removeTree = async () => {};
+    });
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Choose a destination folder first'));
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /3 bookmarks can move/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /Reed page/);
+    await page.evaluate(() => {
+      const bin = (function find(node) {
+        if (node.id === 'bin') return node;
+        for (const child of node.children || []) {
+          const nested = find(child);
+          if (nested) return nested;
+        }
+        return null;
+      })(window.testTree[0]);
+      const parent = (function find(node) {
+        if ((node.children || []).some(child => child.id === 'bin')) return node;
+        for (const child of node.children || []) {
+          const nested = find(child);
+          if (nested) return nested;
+        }
+        return null;
+      })(window.testTree[0]);
+      parent.children = parent.children.filter(child => child.id !== 'bin');
+    });
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /no longer here/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    const after = await places();
+    assert.equal(after.oak, 'shelf');
+    assert.equal(after.elm, 'shelf');
+    assert.equal(after.reed, 'drawer');
+    assert.equal(/Moved|renamed/.test(toast), false);
+    assert.match(toast, /Nothing was moved/);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), after);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});
