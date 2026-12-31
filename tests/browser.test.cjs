@@ -41759,3 +41759,61 @@ test('row analyze entry journey names a missing setup, a bad address, a refused 
   } finally { await session.close(); }
 });
 
+test('sort journey orders by newest, title and folder, pauses while a search is typed, and keeps the order after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 0, children: [
+      { id: 'zeta', title: 'Zeta page', url: 'https://sort.example/zeta', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 1, children: [
+      { id: 'mango', title: 'Mango page', url: 'https://sort.example/mango', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'apple', title: 'Apple page', url: 'https://sort.example/apple', parentId: 'shelf', index: 1, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.locator('#library-list .bookmark-row .bookmark-title').allInnerTexts();
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [[node.id, node.parentId, node.index, node.title]]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.locator('#library-list .bookmark-title').first().waitFor();
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    assert.match(await page.locator('#library-list .list-label').first().innerText(), /Recently added/);
+    assert.deepEqual(await titles(), ['Mango page', 'Apple page', 'Zeta page']);
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => document.querySelector('#library-sort').value === 'title');
+    assert.match(await page.locator('#library-list .list-label').first().innerText(), /By title/);
+    assert.deepEqual(await titles(), ['Apple page', 'Mango page', 'Zeta page']);
+    await page.locator('#library-sort').selectOption('folder');
+    await page.waitForFunction(() => /By folder/.test(document.querySelector('#library-list .list-label')?.textContent || ''));
+    assert.deepEqual(await titles(), ['Zeta page', 'Apple page', 'Mango page']);
+    assert.deepEqual(await places(), before);
+    await page.locator('#search-input').fill('page');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === true);
+    const paused = `${await page.locator('#library-count').innerText()} ${await page.locator('#library-sort').getAttribute('title')}`;
+    assert.match(paused, /Results follow the closest match/);
+    assert.match(paused, /Clear the search to use that order again/);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.match(await page.locator('#library-list .list-label').first().innerText(), /Bookmarks/);
+    const searched = await titles();
+    assert.equal(searched.length, 3);
+    assert.equal(new Set(searched).size, 3);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === false);
+    assert.equal(await page.locator('#library-sort').getAttribute('title'), '');
+    assert.deepEqual(await titles(), ['Zeta page', 'Apple page', 'Mango page']);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#library-sort').value === 'folder' && document.querySelector('#library-sort').disabled === false);
+    assert.match(await page.locator('#library-list .list-label').first().innerText(), /By folder/);
+    assert.deepEqual(await titles(), ['Zeta page', 'Apple page', 'Mango page']);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
