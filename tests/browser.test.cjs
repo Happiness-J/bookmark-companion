@@ -44852,3 +44852,85 @@ test('folder delete tidy journey cancels a non-empty folder, then records each b
     await session.close();
   }
 });
+
+test('provider test entry journey keeps the folder it opened after another folder and another language, and a cancel sends nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://sample.test/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'elm', title: 'Elm page', url: 'https://sample.test/elm', parentId: 'drawer', index: 0, dateAdded: 3 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        if (href.startsWith('http://127.0.0.1:9/')) return Promise.resolve(new Response('no', { status: 500 }));
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('entry-model');
+    await page.locator('#ai-key').fill('entry-fake-key');
+    await page.locator('#test-provider').click();
+    await page.locator('#action-confirm').waitFor();
+    const asked = await page.locator('#action-confirm').innerText();
+    assert.match(asked, /Test this provider/);
+    assert.match(asked, /No real bookmark is sent/);
+    assert.equal(asked.includes('Oak page'), false);
+    assert.equal(asked.includes('entry-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#action-confirm'));
+    const moved = await page.locator('#action-confirm').innerText();
+    assert.match(moved, /测试这个服务/);
+    assert.match(moved, /不发送你的真实书签/);
+    assert.match(moved, /开始时/);
+    assert.match(moved, /Shelf/);
+    assert.equal(/全部书签|Drawer/.test(moved), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#test-provider').click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /The test did not succeed/.test(document.querySelector('#ai-status')?.textContent || ''));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').evaluate(node => node.click());
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const failed = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(failed, /测试没有成功/);
+    assert.match(failed, /服务返回了错误/);
+    assert.match(failed, /没有发送你的书签/);
+    assert.match(failed, /开始时/);
+    assert.match(failed, /Shelf/);
+    assert.equal(/全部书签|Drawer/.test(failed), false);
+    assert.equal(failed.includes('entry-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 1);
+    assert.deepEqual(await places(), before);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#ai-key').inputValue(), '');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});

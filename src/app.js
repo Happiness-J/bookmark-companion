@@ -422,10 +422,16 @@ function providerFieldGap(baseUrl, model, apiKey) {
     ? `还缺${list}。`
     : `The ${list} ${missing.length === 1 ? 'is' : 'are'} still missing.`;
 }
-function currentTestFailure(code) {
+function currentTestFailure(code, held = null) {
   const [what, next] = providerFailureCopy(code, language);
   const kept = language === 'zh' ? '没有发送你的书签。' : 'None of your bookmarks were sent.';
-  return language === 'zh' ? `测试没有成功。${what}${kept}${next}` : `The test did not succeed. ${what} ${kept} ${next}`;
+  const scope = held?.scope || '';
+  const owned = scope
+    ? (language === 'zh'
+      ? `这句属于开始时的「${scope}」，不是现在下拉框里的范围。`
+      : `This line belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`)
+    : '';
+  return language === 'zh' ? `测试没有成功。${what}${kept}${next}${owned}` : `The test did not succeed. ${what} ${kept} ${next} ${owned}`.trim();
 }
 function providerStatus(kind, text) {
   const status = $('#ai-status');
@@ -543,7 +549,11 @@ function currentProviderStatus() {
   if (kind === 'profile') return profileSwitchedCopy();
   if (kind === 'profile-saved') return profileSavedCopy(status?.dataset.profileRenamed === '1');
   if (kind === 'profile-deleted') return profileDeletedCopy();
-  if (kind.startsWith('test:')) return currentTestFailure(kind.slice(5));
+  if (kind.startsWith('test:')) {
+    const held = rememberAnalysisScope(status);
+    if (held?.scopeId) held.scope = analysisScopeTitle(held.scopeId);
+    return currentTestFailure(kind.slice(5), held);
+  }
   return '';
 }
 let toastAction = null;
@@ -9583,7 +9593,13 @@ function settingsConfirmCopy(kind, facts) {
     lines.push(...facts.rows, '', `${zh ? '可选目录' : 'Available folders'} (${facts.folders}):`, ...facts.folderPaths.map(path => `• ${path}`));
     return { title: zh ? '分析这些书签？' : 'Analyze these bookmarks?', body: lines.join('\n') };
   }
-  if (kind === 'provider-test') return { title: zh ? '测试这个服务？' : 'Test this provider?', body: zh ? '测试会向所配置服务发送一条固定的模拟书签数据，可能产生费用。不发送你的真实书签。' : 'Test sends one fixed synthetic bookmark to your provider and may incur a charge. No real bookmark is sent.' };
+  if (kind === 'provider-test') {
+    const scope = facts.scope || (zh ? '全部书签' : 'All bookmarks');
+    const owned = zh
+      ? `这句属于开始时的「${scope}」，不是现在下拉框里的范围。`
+      : `This line belongs to “${scope}”, the folder when it started, not whatever the folder menu shows now.`;
+    return { title: zh ? '测试这个服务？' : 'Test this provider?', body: zh ? `测试会向所配置服务发送一条固定的模拟书签数据，可能产生费用。不发送你的真实书签。${owned}` : `Test sends one fixed synthetic bookmark to your provider and may incur a charge. No real bookmark is sent. ${owned}` };
+  }
   if (kind === 'index-clear') return { title: zh ? '删除这一份本地索引？' : 'Delete this local index?', body: zh ? '只删除当前填的这一份地址和模型的本地索引。别的地址或模型已经建立的索引还在。笔记、摘要、标签、检查结果、操作记录、保护规则、配置、授权起点和语言都不会清掉。书签也不会改。' : 'Delete only the local index for the address and model filled in now. An index already built for another address or model stays. Notes, summaries, tags, check results, activity, protection rules, profiles, the access baseline and language stay. Bookmarks are not changed.' };
   return { title: '', body: '' };
 }
@@ -10729,7 +10745,8 @@ $('#test-provider').addEventListener('click',async()=>{
     return toast(message);
   }
   try { validateProvider({baseUrl,model,apiKey}); } catch { providerStatus('address', t('aiAddressInvalid')); return toast(t('aiAddressInvalid')); }
-  if (!(await confirmLive('provider-test', {}))) return;
+  const openedScope = analysisScopeNow();
+  if (!(await confirmLive('provider-test', openedScope))) return;
   try {
     if (!(await authorizeProvider(baseUrl))) return toast(t('aiOriginDenied'));
     await analyzeBookmarks({baseUrl,model,apiKey,language,bookmarks:[{id:'test',title:'Example',url:'https://example.com/',folder:'Example'}],folders:[{id:'folder',path:'Example'}]});
@@ -10740,7 +10757,10 @@ $('#test-provider').addEventListener('click',async()=>{
     const denied = /permission|not granted|未获得/i.test(String(error?.message || ''));
     if (denied) return toast(t('aiOriginDenied'));
     const code = classifyProviderError(error);
-    const line = currentTestFailure(code);
+    const held = openedScope;
+    const status = $('#ai-status');
+    if (status) status.dataset.analysisScope = JSON.stringify(held);
+    const line = currentTestFailure(code, { ...held, scope: analysisScopeTitle(held.scopeId) });
     providerStatus(`test:${code}`, line);
     toast(line);
   }
