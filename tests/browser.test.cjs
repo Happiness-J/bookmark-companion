@@ -41158,6 +41158,91 @@ test('protected bookmarks stay out of bulk moves, deletes and suggestions, keep 
   }
 });
 
+test('search filter combo journey keeps a folder only until the search changes, and added-since still applies after it widens', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 0, children: [
+      { id: 'fresh', title: 'Maple fresh page', url: 'https://combo.example/fresh', parentId: 'shelf', index: 0, dateAdded: cutoff + 4 },
+      { id: 'old', title: 'Maple old page', url: 'https://combo.example/old', parentId: 'shelf', index: 1, dateAdded: cutoff - 8 },
+    ] },
+    { id: 'drawer', title: 'Maple drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Maple aside page', url: 'https://combo.example/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 6 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort());
+  try {
+    await page.evaluate(since => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({ language: 'en', newBookmarksSince: since }));
+    }, cutoff);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await titles(), ['Maple aside page', 'Maple fresh page', 'Maple old page']);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Maple fresh page|Maple old page');
+    await page.locator('#search-input').fill('maple');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list a.bookmark-title').length === 3);
+    assert.deepEqual(await titles(), ['Maple aside page', 'Maple fresh page', 'Maple old page']);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 3/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Searching every bookmark/);
+    assert.equal(await page.locator('#library-sort').isDisabled(), true);
+    assert.match(await page.locator('#library-count').innerText(), /closest match/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Maple fresh page|Maple old page');
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Only “Bookmarks bar \/ Cedar shelf”/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Maple aside page'), false);
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).join('|') === 'Maple fresh page');
+    assert.match(await page.locator('#library-count').innerText(), /Showing 1 of 1/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    await page.locator('#search-input').fill('maple ');
+    await page.locator('#search-input').fill('maple');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Maple aside page|Maple fresh page');
+    assert.equal((await page.locator('#library-list').innerText()).includes('Maple old page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 2 of 2/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /added since access, in every folder/);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await page.locator('#search-input').fill('missing-combo');
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('missing-combo'));
+    const empty = await page.locator('#library-list .empty').innerText();
+    assert.match(empty, /No bookmarks match that search among ones added since access/);
+    assert.match(empty, /Still on: the search word “missing-combo”, added since access\./);
+    assert.equal(empty.includes('Cedar shelf'), false);
+    assert.equal(await page.locator('#library-list a.bookmark-title').count(), 0);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /every folder/);
+    await page.getByRole('button', { name: 'Clear added since access' }).click();
+    await page.waitForFunction(() => document.querySelector('#new-only')?.checked === false && (document.querySelector('#library-list .empty')?.textContent || '').includes('No bookmarks match that search.'));
+    const afterRecent = await page.locator('#library-list .empty').innerText();
+    assert.match(afterRecent, /Still on: the search word “missing-combo”\./);
+    assert.equal(afterRecent.includes('added since access'), false);
+    assert.equal(afterRecent.includes('Cedar shelf'), false);
+    assert.equal(await page.evaluate(() => window.testData.newOnly), false);
+    await page.getByRole('button', { name: 'Clear search' }).click();
+    await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '' && document.querySelectorAll('#library-list a.bookmark-title').length === 2);
+    assert.deepEqual(await titles(), ['Maple fresh page', 'Maple old page']);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Maple aside page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 2 of 3/);
+    assert.equal(await page.locator('#library-sort').isDisabled(), false);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    const places = await page.evaluate(() => {
+      const rows = [];
+      const walk = node => { for (const child of node.children || []) { if (child.url) rows.push({ id: child.id, parentId: child.parentId }); walk(child); } };
+      walk(window.testTree[0]);
+      return rows.sort((left, right) => left.id.localeCompare(right.id));
+    });
+    assert.deepEqual(places, [
+      { id: 'aside', parentId: 'drawer' },
+      { id: 'fresh', parentId: 'shelf' },
+      { id: 'old', parentId: 'shelf' },
+    ]);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
 test('no-check rule journey leaves the locked folder unopened, names that count, and checks it after the rule is gone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const hits = [];
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
