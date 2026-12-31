@@ -34584,7 +34584,7 @@ test('a failed note and tag write keeps the draft, then one retry saves it', { s
       await row('Oak page').getByRole('button', { name: zh ? '改标签' : 'Edit tags' }).click();
       await page.locator('[data-tag-editor="oak"] input').fill('fresh');
       await page.locator('[data-tag-editor="oak"]').getByRole('button', { name: zh ? '保存标签' : 'Save tags' }).click();
-      await toastHas(zh ? '标签这次没有写上' : 'the tags was not saved');
+      await toastHas(zh ? '标签这次没有写上' : 'the tag was not saved');
       const failedTags = await page.locator('#toast').innerText();
       assert.match(failedTags, zh ? /插件存储快满了/ : /nearly full/);
       assert.doesNotMatch(failedTags, zh ? /标签已保存/ : /Tags saved/);
@@ -43933,4 +43933,91 @@ test('described netscape import export round trip journey keeps the nested copy,
     assert.deepEqual(session.errors, []);
     assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
   } finally { await session.close(); }
+});
+
+test('tag folder tidy journey keeps the failed write on the folder it started, then one retry saves only that tag', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://tag-tidy.example/reed', parentId: 'shelf', index: 0, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://tag-tidy.example/aside', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const meta = () => page.evaluate(() => {
+    const reed = window.testData.metadata?.reed || {};
+    const aside = window.testData.metadata?.aside || {};
+    return { reedTags: reed.tags || [], reedNote: reed.note || '', asideTags: aside.tags || [] };
+  });
+  try {
+    await row('Reed page').waitFor();
+    const before = await places();
+    await row('Reed page').getByRole('button', { name: 'Add note' }).click();
+    await row('Reed page').locator('[data-note-editor] textarea').fill('reed note stays');
+    await row('Reed page').locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note stays');
+    await page.locator('#scope-select').selectOption('shelf');
+    await row('Reed page').waitFor();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'metadata')) {
+          window.tagWrites = (window.tagWrites || 0) + 1;
+          if (window.tagWrites === 1) throw new Error('write failed');
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await row('Reed page').getByRole('button', { name: 'Add tags', exact: true }).click();
+    await row('Reed page').locator('[data-tag-editor] input').fill('harbor');
+    await row('Reed page').locator('[data-tag-editor]').getByRole('button', { name: 'Save tags' }).click();
+    await page.waitForFunction(() => /The tag was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Use “Retry this write”/);
+    assert.match(await page.locator('#toast').innerText(), /Bookmarks bar \/ Shelf/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.deepEqual((await meta()).reedTags, []);
+    assert.equal((await meta()).reedNote, 'reed note stays');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Aside page'));
+    assert.match(await page.locator('#toast').innerText(), /Bookmarks bar \/ Shelf/);
+    assert.match(await page.locator('#toast').innerText(), /not whatever the folder menu shows now/);
+    assert.doesNotMatch(await page.locator('#toast').innerText(), /Drawer|All bookmarks/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /标签这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(zh, /不是现在下拉框里的范围/);
+    assert.doesNotMatch(zh, /Drawer|全部书签/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => (window.testData.metadata?.reed?.tags || []).join() === 'harbor');
+    assert.equal(await page.evaluate(() => window.tagWrites), 2);
+    await page.locator('#scope-select').selectOption('shelf');
+    await row('Reed page').waitFor();
+    assert.match(await row('Reed page').innerText(), /harbor/);
+    assert.match(await row('Reed page').innerText(), /reed note stays/);
+    assert.deepEqual((await meta()).asideTags, []);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await row('Reed page').waitFor();
+    const kept = await meta();
+    assert.deepEqual(kept.reedTags, ['harbor']);
+    assert.equal(kept.reedNote, 'reed note stays');
+    assert.deepEqual(kept.asideTags, []);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('tag-tidy.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
 });

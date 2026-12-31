@@ -226,7 +226,7 @@ function storageWriteKind(kind) {
   const names = {
     note: ['笔记', 'the note'],
     summary: ['摘要', 'the summary'],
-    tags: ['标签', 'the tags'],
+    tags: ['标签', 'the tag'],
     preset: ['本地预设', 'the local preset'],
     profile: ['这条配置', 'this setup'],
     rule: ['这条目录规则', 'this folder rule'],
@@ -3635,12 +3635,14 @@ async function saveUserTags(bookmark, value, button) {
   } catch (error) {
     button.disabled = false;
     const failed = error?.message !== 'too-many' && error?.message !== 'too-long';
-    if (failed) pendingStorageRetry = { kind: 'tags', id: bookmark.id, value, opened: openedTags };
+    const pending = pendingStorageRetry?.kind === 'tags' && pendingStorageRetry.id === bookmark.id ? pendingStorageRetry : null;
+    const started = pending?.scope ? { scopeId: pending.scopeId, scope: pending.scope } : analysisScopeNow();
+    if (failed) pendingStorageRetry = { kind: 'tags', id: bookmark.id, value, opened: openedTags, scopeId: started.scopeId, scope: started.scope };
     toast(error?.message === 'too-many'
       ? (language === 'zh' ? '超过 8 个标签，没有保存。' : 'More than 8 tags, so they were not saved.')
       : error?.message === 'too-long'
         ? (language === 'zh' ? '有一个标签超过 40 字，没有保存。' : 'One tag is over 40 characters, so they were not saved.')
-        : storageFailureText(error, 'tags'), failed ? { key: 'tagWriteFailed', storageFailure: `${storageQuotaError(error) ? 'quota' : 'write'}:tags`, action: { labelKey: 'storageRetry', run: () => retryStorageWrite('tags') } } : undefined);
+        : storageFailureText(error, 'tags', started.scopeId, started.scope), failed ? { key: 'tagWriteFailed', storageFailure: `${storageQuotaError(error) ? 'quota' : 'write'}:tags`, args: { scopeId: started.scopeId, scope: started.scope }, action: { labelKey: 'storageRetry', run: () => retryStorageWrite('tags') } } : undefined);
   } finally { operationActive = false; }
 }
 async function saveUserNote(bookmark, value, button) {
@@ -3721,15 +3723,18 @@ function libraryDraftDroppedCopy(args = {}) {
   if (args.tag) { zhParts.push('没保存的标签'); enParts.push('unsaved tags'); }
   if (args.summary) { zhParts.push('没保存的摘要'); enParts.push('an unsaved summary'); }
   const scope = args.scope || libraryScopeName();
+  const verb = enParts.length === 1 && enParts[0] !== 'unsaved tags' ? 'was' : 'were';
   return language === 'zh'
     ? `这条已经不在「${scope}」里。${zhParts.join('、')}没有保存，书签没有改动。回到原来的范围可以再写。`
-    : `That bookmark is no longer in “${scope}”. ${enParts.join(', ')} ${enParts.length === 1 ? 'was' : 'were'} not saved, and the bookmark was not changed. Go back to the earlier folder to write it again.`;
+    : `That bookmark is no longer in “${scope}”. ${enParts.join(', ')} ${verb} not saved, and the bookmark was not changed. Go back to the earlier folder to write it again.`;
 }
 function noteDroppedLibraryDrafts(drafts) {
   const dropped = (drafts || []).filter(draft => draft.changed && (draft.value || '').trim() && !draft.told);
   if (!dropped.length) return;
   holdLibraryDrafts(dropped.map(draft => ({ ...draft, told: true })));
   const kinds = new Set(dropped.map(draft => draft.kind));
+  const toastNode = $('#toast');
+  if (toastNode && !toastNode.hidden && toastNode.dataset.toastKey === 'tagWriteFailed') return;
   const args = { scope: libraryScopeName(), note: kinds.has('note'), tag: kinds.has('tag'), summary: kinds.has('summary') };
   toast(libraryDraftDroppedCopy(args), { key: 'libraryDraftDropped', args });
 }
