@@ -43202,3 +43202,66 @@ test('unassigned shortcut focus journey keeps the empty key after a failed copy,
     await session.close();
   }
 });
+
+test('sort persistence journey keeps the previous order when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'newer', title: 'Zebra page', url: 'https://sort-persist.example/zebra', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'older', title: 'Alder page', url: 'https://sort-persist.example/alder', parentId: 'shelf', index: 1, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.locator('#library-list .bookmark-title').allInnerTexts();
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId, index: node.index }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await page.locator('#library-list .bookmark-row').first().waitFor();
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    assert.deepEqual(await titles(), ['Zebra page', 'Alder page']);
+    const before = await places();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'librarySort')) {
+          window.sortWrites = (window.sortWrites || 0) + 1;
+          if (window.sortWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#library-sort').selectOption('title');
+    await page.waitForFunction(() => /Extension storage is nearly full, so the sort was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /use “Retry this write”/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'sort');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    assert.deepEqual(await titles(), ['Zebra page', 'Alder page']);
+    assert.equal(await page.evaluate(() => window.testData.librarySort || 'recent'), 'recent');
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /插件存储快满了，排序这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'recent');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => window.testData.librarySort === 'title' && document.querySelector('#library-sort').value === 'title');
+    assert.deepEqual(await titles(), ['Alder page', 'Zebra page']);
+    assert.equal(await page.evaluate(() => window.sortWrites), 2);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#library-sort').inputValue(), 'title');
+    assert.deepEqual(await titles(), ['Alder page', 'Zebra page']);
+    assert.equal(await page.evaluate(() => window.testData.librarySort), 'title');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('sort-persist.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
