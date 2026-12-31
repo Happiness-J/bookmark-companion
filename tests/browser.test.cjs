@@ -39513,7 +39513,11 @@ test('note journey keeps multiline text through an edit and a refresh, clears it
     await libraryRow('Quiet page').getByRole('button', { name: 'Edit note', exact: true }).click();
     await page.locator('[data-note-editor="noted"] textarea').fill(edited);
     await page.locator('[data-note-editor="noted"]').getByRole('button', { name: 'Save note' }).click();
-    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('#library-list .bookmark-row')].find(node => node.querySelector('a.bookmark-title')?.textContent === 'Quiet page');
+      const text = row?.innerText || '';
+      return text.includes('Only the edited line remains') && !text.includes('第二行') && !row.querySelector('[data-note-editor]');
+    });
     assert.match(await libraryRow('Quiet page').innerText(), /Only the edited line remains/);
     assert.equal((await libraryRow('Quiet page').innerText()).includes('第二行'), false);
     await page.reload();
