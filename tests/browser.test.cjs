@@ -40621,3 +40621,133 @@ test('large library journey counts the first page, every loaded row, a folder sw
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('keyboard journey reaches search and main buttons, opens the arrow choice without leaving, and toggles a row with Space', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',parentId:'0',children:[
+    {id:'2',title:'Shelf',parentId:'1',children:[
+      {id:'a',title:'Alpha page',url:'https://pair.example/alpha',parentId:'2',index:0,dateAdded:2},
+      {id:'b',title:'Beta page',url:'https://pair.example/beta',parentId:'2',index:1,dateAdded:1}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(() => {
+      window.__opened = [];
+      document.addEventListener('click', event => {
+        const link = event.target.closest && event.target.closest('a.bookmark-title');
+        if (!link) return;
+        event.preventDefault();
+        window.__opened.push(link.getAttribute('href') || '');
+      }, true);
+    });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => requests.push(request.url()));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').focus();
+    const grantFocus = await page.evaluate(() => {
+      const node = document.activeElement;
+      const style = getComputedStyle(node);
+      return { id: node.id, outline: style.outlineStyle, width: style.outlineWidth };
+    });
+    assert.equal(grantFocus.id, 'grant-bookmarks');
+    assert.notEqual(grantFocus.outline, 'none');
+    assert.notEqual(parseFloat(grantFocus.width), 0);
+    await page.keyboard.press('Enter');
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').focus();
+    const searchFocus = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.notEqual(searchFocus, 'none');
+    for (const id of ['refresh-button', 'library-sort', 'scope-select', 'export-bookmarks']) {
+      const node = page.locator('#' + id);
+      if (!(await node.count())) continue;
+      await node.focus();
+      const seen = await page.evaluate(target => {
+        const active = document.activeElement;
+        if (!active || active.id !== target) return null;
+        const style = getComputedStyle(active);
+        const rect = active.getBoundingClientRect();
+        return { outline: style.outlineStyle, width: rect.width, overflow: rect.right > window.innerWidth + 1 || rect.left < -1 };
+      }, id);
+      if (!seen) continue;
+      assert.notEqual(seen.outline, 'none', id);
+      assert.ok(seen.width > 0, id);
+      assert.equal(seen.overflow, false, id);
+    }
+    await page.locator('#search-input').focus();
+    await page.keyboard.type('page');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.locator('#library-list [aria-selected="true"] .bookmark-title').innerText(), 'Beta page');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.__opened || []).length === 1);
+    assert.deepEqual(await page.evaluate(() => window.__opened), ['https://pair.example/beta']);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.equal(context.pages().length, 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#search-input').inputValue(), 'page');
+    assert.equal(await page.locator('#library-list [aria-selected="true"]').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'search-input');
+    assert.equal(await page.locator('#search-input').getAttribute('aria-expanded'), 'false');
+    const box = page.locator('#library-list input[data-library-pick]').first();
+    await box.focus();
+    const before = await page.locator('#library-selection').innerText();
+    assert.match(before, /0 selected/);
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => /1 selected/.test(document.querySelector('#library-selection')?.textContent || ''));
+    assert.equal(await box.isChecked(), true);
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => /0 selected/.test(document.querySelector('#library-selection')?.textContent || ''));
+    assert.equal(await box.isChecked(), false);
+    const remove = page.locator('#library-list .bookmark-row').filter({ hasText: 'Alpha page' }).getByRole('button', { name: 'Remove bookmark' });
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole('button', { name: 'Not now' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await remove.evaluate(node => document.activeElement === node), true);
+    const still = await page.evaluate(() => {
+      const found = [];
+      (function walk(node) { if (node.url) found.push(node.id); for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found.sort();
+    });
+    assert.deepEqual(still, ['a', 'b']);
+    await remove.focus();
+    await page.keyboard.press('Enter');
+    await dialog.waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await dialog.getByRole('button', { name: 'Continue' }).evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => {
+      const found = [];
+      (function walk(node) { if (node.url) found.push(node.id); for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found.join(',') === 'b';
+    });
+    assert.equal(requests.some(url => url.includes('pair.example')), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
