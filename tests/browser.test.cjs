@@ -38697,3 +38697,120 @@ test('language switch journey rewrites the library, search, filters, settings an
     void narrow;
   } finally { await session.close(); }
 });
+
+test('html bookmark import journey keeps nested folders, skips unsafe rows, names a repeat, and stays after reload', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const file = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks</TITLE>',
+    '<H1>Bookmarks</H1>',
+    '<DL><p>',
+    '    <DT><H3>Shelf &amp; notes</H3>',
+    '    <DL><p>',
+    '        <DT><A HREF="https://example.com/kept">Kept &lt;page&gt;</A>',
+    '        <DT><H3>Inner</H3>',
+    '        <DL><p>',
+    '            <DT><A HREF="https://example.com/kept">Same address</A>',
+    '            <DT><A HREF="https://example.com/blank"></A>',
+    '        </DL><p>',
+    '        <DT><A HREF="">Empty address</A>',
+    '        <DT><A HREF="javascript:void(0)">Script page</A>',
+    '        <DT><A HREF="not a url">Broken page</A>',
+    '    </DL><p>',
+    '</DL><p>',
+    '',
+  ].join('\n');
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'oak', title: 'Oak page', url: 'https://example.com/oak', parentId: '1', index: 0 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => {
+    const folders = [];
+    const links = [];
+    const walk = (node, names) => {
+      for (const child of node.children || []) {
+        const title = child.title || '';
+        if (child.url) links.push({ title, url: child.url, path: names.join(' / ') });
+        else {
+          const next = child.id === '0' ? names : [...names, title];
+          if (child.id !== '0' && child.id !== '1') folders.push({ title, path: names.join(' / ') });
+          walk(child, next);
+        }
+      }
+    };
+    walk(window.testTree[0], []);
+    return { folders, links };
+  });
+  try {
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, file);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const first = await page.locator('#import-notice').innerText();
+    const afterFirst = await shape();
+    const added = afterFirst.links.filter(item => item.url !== 'https://example.com/oak');
+    const shelf = afterFirst.folders.find(item => item.title === 'Shelf & notes');
+    const inner = afterFirst.folders.find(item => item.title === 'Inner');
+    assert.ok(shelf);
+    assert.equal(shelf.path, 'Bookmarks bar');
+    assert.ok(inner);
+    assert.equal(inner.path, 'Bookmarks bar / Shelf & notes');
+    assert.equal(added.length, 3);
+    assert.deepEqual(added.map(item => item.url).sort(), [
+      'https://example.com/blank',
+      'https://example.com/kept',
+      'https://example.com/kept',
+    ]);
+    assert.equal(added.filter(item => item.title === 'Kept <page>' && item.path === 'Bookmarks bar / Shelf & notes').length, 1);
+    assert.equal(added.filter(item => item.title === 'Same address' && item.path === 'Bookmarks bar / Shelf & notes / Inner').length, 1);
+    assert.equal(added.filter(item => item.title === '' && item.url === 'https://example.com/blank' && item.path === 'Bookmarks bar / Shelf & notes / Inner').length, 1);
+    assert.equal(afterFirst.links.some(item => /javascript:|not a url|Empty address|Script page|Broken page/.test(`${item.title} ${item.url}`)), false);
+    assert.match(first, /新增 3 条/);
+    assert.match(first, /现在一共 4 条/);
+    assert.match(first, /没有和原来重复的网址/);
+    assert.match(first, /同名目录没有并排留下/);
+    assert.match(first, /这次没有新增空目录/);
+    assert.equal((first.match(/新增 3 条/g) || []).length, 1);
+    await page.locator('[data-view="settings"]').click();
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, file);
+    await page.locator('#import-bookmarks').click();
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#import-notice')?.textContent || '';
+      return text.includes('其中 2 个网址原来就有') && text.includes('7');
+    });
+    const second = await page.locator('#import-notice').innerText();
+    const toast = await page.locator('#toast').innerText();
+    const afterSecond = await shape();
+    assert.equal(afterSecond.links.filter(item => item.url !== 'https://example.com/oak').length, 6);
+    assert.equal(afterSecond.links.filter(item => item.url === 'https://example.com/kept').length, 4);
+    assert.equal(afterSecond.links.filter(item => item.url === 'https://example.com/blank').length, 2);
+    assert.equal(afterSecond.folders.filter(item => item.title === 'Shelf & notes').length, 2);
+    assert.equal(afterSecond.folders.filter(item => item.title === 'Inner').length, 2);
+    assert.equal(afterSecond.folders.filter(item => item.title === 'Inner').every(item => item.path === 'Bookmarks bar / Shelf & notes'), true);
+    assert.match(second, /新增 3 条/);
+    assert.match(second, /现在一共 7 条/);
+    assert.match(second, /其中 2 个网址原来就有/);
+    assert.match(second, /同名目录有 1 个/);
+    assert.match(second, /这次没有新增空目录/);
+    assert.equal((second.match(/新增 3 条/g) || []).length, 1);
+    assert.doesNotMatch(second, /新增 6|一共 10|一共 4 条/);
+    assert.match(toast, /新增 3 条/);
+    assert.match(toast, /其中 2 个网址原来就有/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#import-notice').waitFor();
+    const keptNotice = await page.locator('#import-notice').innerText();
+    const afterReload = await shape();
+    assert.match(keptNotice, /新增 3 条/);
+    assert.match(keptNotice, /现在一共 7 条/);
+    assert.match(keptNotice, /其中 2 个网址原来就有/);
+    assert.equal(afterReload.links.length, 7);
+    assert.equal(afterReload.folders.filter(item => item.title === 'Shelf & notes').length, 2);
+    assert.equal(afterReload.folders.filter(item => item.title === 'Inner' && item.path === 'Bookmarks bar / Shelf & notes').length, 2);
+    assert.match(await page.locator('#library-count').innerText(), /7 条书签/);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
