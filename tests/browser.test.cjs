@@ -43203,6 +43203,114 @@ test('unassigned shortcut focus journey keeps the empty key after a failed copy,
   }
 });
 
+test('summary edit journey keeps a canceled draft off the bookmark, clears only the summary, and retries one failed write', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://summary-journey.example/reed', parentId: 'shelf', index: 0, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://summary-journey.example/aside', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const meta = () => page.evaluate(() => {
+    const item = window.testData.metadata?.reed || {};
+    return { note: item.note || '', summary: item.summary || '', tags: item.tags || [], edited: item.summaryEdited === true };
+  });
+  try {
+    await row('Reed page').waitFor();
+    const before = await places();
+    await row('Reed page').getByRole('button', { name: 'Add note' }).click();
+    await row('Reed page').locator('[data-note-editor] textarea').fill('reed note stays');
+    await row('Reed page').locator('[data-note-editor]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.note === 'reed note stays');
+    await row('Reed page').getByRole('button', { name: 'Write summary' }).click();
+    const editor = row('Reed page').locator('[data-summary-editor]');
+    await editor.locator('textarea').fill('draft that should stay off the bookmark');
+    await editor.getByRole('button', { name: 'Cancel' }).click();
+    await editor.waitFor({ state: 'detached' });
+    assert.equal((await meta()).summary, '');
+    assert.equal((await meta()).edited, false);
+    assert.equal((await row('Reed page').innerText()).includes('draft that should stay off the bookmark'), false);
+    assert.deepEqual(await places(), before);
+
+    await row('Reed page').getByRole('button', { name: 'Write summary' }).click();
+    await row('Reed page').locator('[data-summary-editor] textarea').fill('hand brief about reeds');
+    await row('Reed page').locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => /Summary saved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /The note and tags were not changed/);
+    assert.equal((await meta()).summary, 'hand brief about reeds');
+    assert.equal((await meta()).note, 'reed note stays');
+    assert.equal((await meta()).edited, true);
+    assert.match(await row('Reed page').innerText(), /hand brief about reeds/);
+
+    await row('Reed page').getByRole('button', { name: 'Edit summary' }).click();
+    await row('Reed page').locator('[data-summary-editor] textarea').fill('   ');
+    await row('Reed page').locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => /Summary removed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /The note and tags are still there/);
+    assert.match(await page.locator('#toast').innerText(), /will not write a summary back/);
+    assert.equal((await meta()).summary, '');
+    assert.equal((await meta()).note, 'reed note stays');
+    assert.equal((await meta()).edited, true);
+    assert.equal((await row('Reed page').innerText()).includes('hand brief about reeds'), false);
+
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Reed page'));
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'metadata')) {
+          window.summaryWrites = (window.summaryWrites || 0) + 1;
+          if (window.summaryWrites === 1) throw new Error('write failed');
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await row('Reed page').getByRole('button', { name: 'Write summary' }).click();
+    await row('Reed page').locator('[data-summary-editor] textarea').fill('brief after the failed write');
+    await row('Reed page').locator('[data-summary-editor]').getByRole('button', { name: 'Save summary' }).click();
+    await page.waitForFunction(() => /The summary was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Use “Retry this write”/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal((await meta()).summary, '');
+    assert.equal((await meta()).note, 'reed note stays');
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /摘要这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(await page.locator('#toast').innerText(), /All bookmarks|全部书签/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => window.testData.metadata?.reed?.summary === 'brief after the failed write');
+    assert.equal(await page.evaluate(() => window.summaryWrites), 2);
+    await row('Reed page').waitFor();
+    assert.match(await row('Reed page').innerText(), /brief after the failed write/);
+    assert.match(await row('Reed page').innerText(), /reed note stays/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await row('Reed page').waitFor();
+    const kept = await meta();
+    assert.equal(kept.summary, 'brief after the failed write');
+    assert.equal(kept.note, 'reed note stays');
+    assert.equal(kept.edited, true);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('summary-journey.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('sort persistence journey keeps the previous order when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [

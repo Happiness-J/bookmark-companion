@@ -3547,7 +3547,8 @@ async function saveUserSummary(bookmark, value, button) {
     render();
   } catch (error) {
     button.disabled = false;
-    const started = analysisScopeNow();
+    const pending = pendingStorageRetry?.kind === 'summary' && pendingStorageRetry.id === bookmark.id ? pendingStorageRetry : null;
+    const started = pending?.scope ? { scopeId: pending.scopeId, scope: pending.scope } : analysisScopeNow();
     if (error?.message !== 'too-long') pendingStorageRetry = { kind: 'summary', id: bookmark.id, value, opened: openedSummary, scopeId: started.scopeId, scope: started.scope };
     const failed = error?.message !== 'too-long';
     toast(error?.message === 'too-long'
