@@ -42769,3 +42769,115 @@ test('search sort combo journey pauses folder order while a search is typed, kee
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('folder scope export import round trip journey adds only that folder, leaves the rest uncounted, and matches the second file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf & notes', parentId: '1', index: 0, dateAdded: 1700000001000, children: [
+      { id: 'inner', title: 'Inner <bin>', parentId: 'shelf', index: 0, dateAdded: 1700000001100, children: [
+        { id: 'kept', title: 'Kept "page"', url: 'https://scope.example/kept?q=1&x=2', parentId: 'inner', index: 0, dateAdded: 1700000002000 },
+      ] },
+      { id: 'hollow', title: 'Hollow', parentId: 'shelf', index: 1, dateAdded: 1700000001200, children: [] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, dateAdded: 1700000001400, children: [
+      { id: 'other', title: 'Other page', url: 'https://scope.example/other', parentId: 'drawer', index: 0, dateAdded: 1700000003000 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => {
+    const folders = [];
+    const links = [];
+    const walk = (node, names) => {
+      for (const child of node.children || []) {
+        const title = child.title || '';
+        if (child.url) links.push({ id: child.id, title, url: child.url, path: names.join(' / ') });
+        else {
+          const next = child.id === '0' ? names : [...names, title];
+          if (child.id !== '0' && child.id !== '1') folders.push({ id: child.id, title, path: names.join(' / ') });
+          walk(child, next);
+        }
+      }
+    };
+    walk(window.testTree[0], []);
+    return { folders, links };
+  });
+  const save = async () => {
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return { bytes: readFileSync(await file.path()), name: file.suggestedFilename() };
+  };
+  try {
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#export-bookmarks')?.textContent || '').includes('Shelf & notes'));
+    await page.locator('[data-view="settings"]').click();
+    const first = await save();
+    const html = first.bytes.toString('utf8');
+    assert.match(first.name, /Shelf & notes\.html$/);
+    assert.equal((html.match(/<H3/g) || []).length, 3);
+    assert.equal((html.match(/<A /g) || []).length, 1);
+    assert.equal(html.includes('Shelf &amp; notes'), true);
+    assert.equal(html.includes('Inner &lt;bin&gt;'), true);
+    assert.equal(html.includes('Kept &quot;page&quot;'), true);
+    assert.equal(html.includes('https://scope.example/kept?q=1&amp;x=2'), true);
+    assert.equal(html.includes('>Hollow</H3>'), true);
+    assert.equal(html.includes('Other page'), false);
+    assert.equal(html.includes('Drawer'), false);
+    assert.equal(html.includes('sk-'), false);
+    const before = await shape();
+    assert.equal(before.links.length, 2);
+    assert.equal(before.folders.length, 4);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => document.querySelector('#export-bookmarks')?.textContent === 'Export bookmarks (HTML)');
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    const after = await shape();
+    const copies = after.links.filter(item => item.url === 'https://scope.example/kept?q=1&x=2');
+    assert.equal(copies.length, 2);
+    assert.equal(copies.filter(item => item.id === 'kept' && item.path === 'Bookmarks bar / Shelf & notes / Inner <bin>').length, 1);
+    assert.equal(copies.filter(item => item.id !== 'kept' && item.title === 'Kept "page"' && item.path === 'Bookmarks bar / Shelf & notes / Inner <bin>').length, 1);
+    assert.equal(after.links.filter(item => item.id === 'other' && item.path === 'Bookmarks bar / Drawer').length, 1);
+    assert.equal(after.links.filter(item => item.title === 'Other page').length, 1);
+    assert.equal(after.folders.filter(item => item.id === 'drawer').length, 1);
+    assert.equal(after.folders.filter(item => item.title === 'Drawer').length, 1);
+    assert.equal(after.folders.filter(item => item.title === 'Shelf & notes' && item.path === 'Bookmarks bar').length, 2);
+    assert.equal(after.folders.filter(item => item.title === 'Inner <bin>' && item.path === 'Bookmarks bar / Shelf & notes').length, 2);
+    assert.equal(after.folders.filter(item => item.title === 'Hollow' && item.path === 'Bookmarks bar / Shelf & notes').length, 2);
+    assert.equal(after.links.length, 3);
+    assert.equal(after.folders.length, 7);
+    assert.match(notice, /1 added/);
+    assert.match(notice, /3 bookmarks/);
+    await page.evaluate(() => {
+      const keep = new Set(['0', '1', 'shelf', 'inner', 'kept', 'hollow', 'drawer', 'other']);
+      const prune = node => {
+        if (!node.children) return;
+        node.children = node.children.filter(child => keep.has(child.id));
+        node.children.forEach((child, index) => { child.index = index; prune(child); });
+      };
+      prune(window.testTree[0]);
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#export-bookmarks')?.textContent || '').includes('Shelf & notes'));
+    await page.locator('[data-view="settings"]').click();
+    const second = await save();
+    assert.equal(Buffer.compare(first.bytes, second.bytes), 0);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally { await session.close(); }
+});
