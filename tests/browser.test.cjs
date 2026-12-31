@@ -44934,3 +44934,98 @@ test('provider test entry journey keeps the folder it opened after another folde
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+
+test('unassigned shortcut open failure focus journey keeps the empty key after a failed open, returns focus to open, and opens nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://openfail.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://openfail.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    await context.addInitScript(() => {
+      window.testShortcutCommands = [{ name: '_execute_action', shortcut: '' }];
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => window.testShortcutCommands };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          if (window.testShortcutOpenFail) throw new Error('shortcuts page blocked');
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => /has no shortcut/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const empty = await page.locator('#shortcut-status').innerText();
+    assert.match(empty, /This Chrome profile has no shortcut for Open Bookmark Companion yet/);
+    assert.equal(/Alt\+Shift\+U|Alt\+B/.test(empty), false);
+    const open = page.locator('#open-shortcuts');
+    await open.focus();
+    await page.evaluate(() => { window.testShortcutOpenFail = true; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Could not open the shortcuts page/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const failed = await page.locator('#shortcut-status').innerText();
+    assert.match(failed, /Could not open the shortcuts page\. Type chrome:\/\/extensions\/shortcuts into the address bar/);
+    assert.equal(/has no shortcut|Alt\+|Copied|Could not copy/.test(failed), false);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens), []);
+    assert.equal(context.pages().length, 1);
+    await page.keyboard.press('Tab');
+    const copy = page.locator('#copy-shortcuts');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    assert.equal(/has no shortcut|Alt\+/.test(await page.locator('#shortcut-status').innerText()), false);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /没能打开快捷键页面/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhFailed = await page.locator('#shortcut-status').innerText();
+    assert.match(zhFailed, /没能打开快捷键页面。请在地址栏输入 chrome:\/\/extensions\/shortcuts/);
+    assert.equal(/还没有给|Alt\+|已复制|没能复制/.test(zhFailed), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /还没有给「打开 Bookmark Companion」分配快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhEmpty = await page.locator('#shortcut-status').innerText();
+    assert.match(zhEmpty, /这个 Chrome 档案还没有给「打开 Bookmark Companion」分配快捷键/);
+    assert.equal(/Alt\+|没能打开|已复制|没能复制/.test(zhEmpty), false);
+    await open.focus();
+    await page.evaluate(() => { window.testShortcutOpenFail = false; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.testShortcutOpens || []).length === 1);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts']);
+    assert.match(await page.locator('#shortcut-status').innerText(), /这个 Chrome 档案还没有给「打开 Bookmark Companion」分配快捷键/);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(context.pages().length, 1);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /还没有给「打开 Bookmark Companion」分配快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('openfail.example')), false);
+  } finally {
+    await session.close();
+  }
+});
