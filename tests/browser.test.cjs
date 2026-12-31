@@ -42278,3 +42278,90 @@ test('settings persistence journey keeps a failed theme on the previous choice, 
     await session.close();
   }
 });
+
+test('empty state and long title journey names a blank title, an empty folder, and keeps the long title whole in the list and the export', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = '超长中文标题'.repeat(30) + ' VeryLongEnglishTitle'.repeat(12);
+  const tree = [{ id: '0', title: '', children: [
+    { id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+      { id: 'blank', title: '   ', url: 'https://titles.example/blank', parentId: '1', index: 0, dateAdded: 5 },
+      { id: 'long', title: longTitle, url: 'https://titles.example/long?q=1&x=2', parentId: '1', index: 1, dateAdded: 4 },
+      { id: 'bare', title: 'Bare shelf', parentId: '1', index: 2, children: [] },
+      { id: 'nested', title: 'Nested shelf', parentId: '1', index: 3, children: [
+        { id: 'inner-empty', title: 'Inner empty', parentId: 'nested', index: 0, children: [] },
+      ] },
+    ] },
+    { id: '2', title: 'Other bookmarks', parentId: '0', children: [] },
+  ] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found;
+  });
+  try {
+    const blank = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'No title' }) });
+    const long = page.locator('#library-list .bookmark-row', { hasText: longTitle.slice(0, 12) });
+    await blank.waitFor();
+    await long.waitFor();
+    assert.equal(await blank.locator('.bookmark-title').innerText(), 'No title');
+    assert.equal(await long.locator('.bookmark-title').innerText(), longTitle);
+    const wrapped = await long.locator('.bookmark-title').evaluate(node => ({
+      text: node.textContent,
+      wrap: getComputedStyle(node).overflowWrap,
+      inside: node.getBoundingClientRect().right <= window.innerWidth + 2,
+    }));
+    assert.equal(wrapped.text, longTitle);
+    assert.equal(wrapped.wrap, 'anywhere');
+    assert.equal(wrapped.inside, true);
+    await page.locator('#scope-select').selectOption('bare');
+    await page.waitForFunction(() => /This folder is empty/.test(document.querySelector('#library-list')?.textContent || ''));
+    assert.match(await page.locator('#library-list').innerText(), /There are no bookmarks or folders inside it/);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    await page.locator('#library-list').getByRole('button', { name: 'Back to all bookmarks' }).click();
+    await page.waitForFunction(() => (document.querySelector('#library-list .bookmark-title')?.textContent || '') === 'No title');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'all');
+    await page.locator('#scope-select').selectOption('nested');
+    await page.waitForFunction(() => /only contains empty folders/.test(document.querySelector('#library-list')?.textContent || ''));
+    await page.locator('#library-list').getByRole('button', { name: 'Show empty folders' }).click();
+    await page.locator('#empty-folder-list').waitFor();
+    assert.match(await page.locator('#empty-folder-list').innerText(), /Inner empty/);
+    assert.match(await page.locator('#empty-folder-list').innerText(), /nothing will be deleted/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === '没有标题'));
+    assert.equal(await page.locator('#library-list .bookmark-row', { hasText: '没有标题' }).locator('.bookmark-title').innerText(), '没有标题');
+    assert.equal(await page.locator('#library-list .bookmark-row', { hasText: longTitle.slice(0, 6) }).locator('.bookmark-title').innerText(), longTitle);
+    await page.locator('#scope-select').selectOption('bare');
+    await page.waitForFunction(() => /这个目录是空的/.test(document.querySelector('#library-list')?.textContent || ''));
+    assert.match(await page.locator('#library-list').innerText(), /里面没有书签，也没有文件夹/);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#library-list .bookmark-title', { hasText: '没有标题' }).waitFor();
+    await page.locator('[data-view="settings"]').click();
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    const html = readFileSync(await file.path(), 'utf8');
+    assert.equal(html.includes(longTitle), true);
+    assert.equal(html.includes('https://titles.example/long?q=1&amp;x=2'), true);
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('>   <'), false);
+    const before = await places();
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#library-list .bookmark-title', { hasText: '没有标题' }).waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row', { hasText: longTitle.slice(0, 6) }).locator('.bookmark-title').innerText(), longTitle);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('titles.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
