@@ -33370,6 +33370,134 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '',
 
 
 
+test('delete journey cancels once, removes a batch, restores an earlier delete with its note, and keeps the record after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://journey.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://journey.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://journey.example/reed', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://journey.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]).sort((left, right) => left.title.localeCompare(right.title));
+  });
+  const notes = () => page.evaluate(() => {
+    const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+    const live = walk(window.testTree[0]);
+    return Object.fromEntries(live.map(item => {
+      const meta = window.testData.metadata?.[item.id] || {};
+      return [item.title, { parentId: item.parentId, index: item.index, note: meta.note || '', tags: meta.tags || [] }];
+    }));
+  });
+  const countText = () => page.locator('#library-count').innerText();
+  try {
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        oak: { note: 'oak note stays', tags: ['maple'] },
+        elm: { note: 'elm note stays', tags: ['cedar'] },
+        reed: { note: 'reed note stays', tags: ['birch'] },
+      };
+    });
+    await page.locator('#search-input').fill('journey.example');
+    await row('Oak page').waitFor();
+    assert.match(await countText(), /^Showing 4 of 4/);
+    const before = await places();
+    assert.deepEqual(before.map(item => [item.title, item.parentId, item.index]), [
+      ['Elm page', 'shelf', 1],
+      ['Kept page', 'drawer', 0],
+      ['Oak page', 'shelf', 0],
+      ['Reed page', 'shelf', 2],
+    ]);
+
+    await row('Oak page').getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').waitFor();
+    assert.match(await page.locator('#action-confirm').innerText(), /Remove this bookmark/);
+    await page.clickConfirm(false);
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    const canceledNotes = await notes();
+    assert.equal(canceledNotes['Oak page'].note, 'oak note stays');
+    assert.deepEqual(await page.evaluate(() => (window.testData.history || []).filter(item => item && item.action === 'remove')), []);
+    assert.match(await countText(), /^Showing 4 of 4/);
+
+    await row('Oak page').getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed from these search results/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal((await places()).some(item => item.id === 'oak'), false);
+    assert.match(await countText(), /^Showing 3 of 3/);
+    const afterOak = await notes();
+    assert.deepEqual(afterOak['Elm page'], { parentId: 'shelf', index: 0, note: 'elm note stays', tags: ['cedar'] });
+    assert.deepEqual(afterOak['Reed page'], { parentId: 'shelf', index: 1, note: 'reed note stays', tags: ['birch'] });
+    assert.deepEqual(afterOak['Kept page'], { parentId: 'drawer', index: 0, note: '', tags: [] });
+    assert.equal(afterOak['Oak page'], undefined);
+
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /removes 3 bookmarks/);
+    assert.match(dialog, /Elm page/);
+    assert.match(dialog, /Reed page/);
+    assert.match(dialog, /Kept page/);
+    assert.equal(/Oak page/.test(dialog), false);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed 3/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /Left 0 bookmarks/);
+    assert.deepEqual(await places(), []);
+    assert.match(await countText(), /^Showing 0 of 0/);
+
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    await activity.getByText('Removed “Oak page”').waitFor();
+    assert.match(await activity.innerText(), /Removed “Elm page”/);
+    assert.match(await activity.innerText(), /Removed “Reed page”/);
+    assert.match(await activity.innerText(), /Removed “Kept page”/);
+    const oakRow = activity.locator('.bookmark-row', { hasText: 'Oak page' });
+    await oakRow.getByRole('button', { name: 'Restore' }).click();
+    await page.waitForFunction(() => /Restored/.test(document.querySelector('#toast')?.textContent || ''));
+    const restoredNotes = await notes();
+    const restoredOak = restoredNotes['Oak page'];
+    assert.equal(restoredOak.parentId, 'shelf');
+    assert.equal(restoredOak.index, 0);
+    assert.equal(restoredOak.note, 'oak note stays');
+    assert.deepEqual(restoredOak.tags, ['maple']);
+    const stillGone = await places();
+    assert.equal(stillGone.some(item => item.title === 'Elm page'), false);
+    assert.equal(stillGone.some(item => item.title === 'Reed page'), false);
+    assert.equal(stillGone.some(item => item.title === 'Kept page'), false);
+    assert.match(await page.locator('#activity-undo-scope').innerText(), /This folder now has 1 bookmark/);
+
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="activity"]').click();
+    const kept = page.locator('#activity-list');
+    await kept.getByText('Removed “Oak page”').waitFor();
+    const afterReload = await kept.innerText();
+    assert.match(afterReload, /Already restored|already restored/);
+    assert.match(afterReload, /Removed “Elm page”/);
+    assert.match(afterReload, /You can restore this bookmark/);
+    assert.equal((await notes())['Oak page'].note, 'oak note stays');
+    assert.equal((await places()).length, 1);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('journey.example');
+    await row('Oak page').waitFor();
+    assert.match(await countText(), /^Showing 1 of 1/);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});
+
 test('a bad analysis reply names the failure, keeps finished work, and does not move bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
