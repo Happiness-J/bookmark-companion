@@ -44495,3 +44495,98 @@ test('narrow selected move layout journey keeps the selection tools and confirm 
     await session.close();
   }
 });
+
+test('summary added-since filter journey lists only the new summary hit, keeps that filter after Chinese, and returns to the folder when the search clears', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 0, children: [
+      { id: 'fresh', title: 'Plain fresh page', url: 'https://summary-filter.example/fresh', parentId: 'shelf', index: 0, dateAdded: cutoff + 4 },
+      { id: 'old', title: 'Plain old page', url: 'https://summary-filter.example/old', parentId: 'shelf', index: 1, dateAdded: cutoff - 8 },
+      { id: 'note', title: 'Plain note page', url: 'https://summary-filter.example/note', parentId: 'shelf', index: 2, dateAdded: cutoff + 5 },
+    ] },
+    { id: 'drawer', title: 'Maple drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Plain aside page', url: 'https://summary-filter.example/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 6 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort());
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.evaluate(since => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({
+        language: 'en',
+        newBookmarksSince: since,
+        metadata: {
+          fresh: { summary: 'Pressed orchid petals' },
+          old: { summary: 'Pressed orchid archive' },
+          note: { note: 'Pressed orchid in the note' },
+          aside: { tags: ['orchid'] },
+        },
+      }));
+    }, cutoff);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    assert.deepEqual(await titles(), ['Plain aside page', 'Plain fresh page', 'Plain note page', 'Plain old page']);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain fresh page|Plain note page|Plain old page');
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 4/);
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain fresh page|Plain note page');
+    assert.match(await page.locator('#library-count').innerText(), /Showing 2 of 4/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    await page.locator('#search-input').fill('orchid');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain aside page|Plain fresh page|Plain note page');
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain old page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 3/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Searching bookmarks added since access, in every folder/);
+    const rows = await page.locator('#library-list .bookmark-row').evaluateAll(nodes => nodes.map(node => ({
+      title: node.querySelector('a.bookmark-title')?.textContent || '',
+      why: node.querySelector('.bookmark-why')?.textContent || '',
+    })));
+    const byTitle = Object.fromEntries(rows.map(row => [row.title, row.why]));
+    assert.match(byTitle['Plain fresh page'], /summary/);
+    assert.match(byTitle['Plain note page'], /note/);
+    assert.match(byTitle['Plain aside page'], /tag/);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#search-input').fill('orchid ');
+    await page.locator('#search-input').fill('orchid');
+    await page.waitForFunction(() => /正在搜索授权后新添加的书签/.test(document.querySelector('#search-scope-hint')?.textContent || ''));
+    assert.deepEqual(await titles(), ['Plain aside page', 'Plain fresh page', 'Plain note page']);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain old page'), false);
+    const zhRows = await page.locator('#library-list .bookmark-row').evaluateAll(nodes => nodes.map(node => ({
+      title: node.querySelector('a.bookmark-title')?.textContent || '',
+      why: node.querySelector('.bookmark-why')?.textContent || '',
+    })));
+    const zhWhy = Object.fromEntries(zhRows.map(row => [row.title, row.why]));
+    assert.match(zhWhy['Plain fresh page'], /摘要/);
+    assert.match(zhWhy['Plain note page'], /笔记/);
+    assert.match(zhWhy['Plain aside page'], /标签/);
+    assert.match(await page.locator('#library-count').innerText(), /显示 3 \/ 共 3/);
+    assert.match(await page.locator('#library-count').innerText(), /授权后新添加/);
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#new-only')?.checked === true && document.querySelector('#library-sort')?.disabled === false && [...document.querySelectorAll('#library-list a.bookmark-title')].length === 2);
+    assert.deepEqual(await titles(), ['Plain fresh page', 'Plain note page']);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain aside page'), false);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain old page'), false);
+    const hint = await page.locator('#search-scope-hint').innerText();
+    assert.match(hint, /正在看「Bookmarks bar \/ Cedar shelf」/);
+    assert.match(hint, /输入关键词会搜索全部书签/);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => /summary-filter\.example/.test(url)), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
