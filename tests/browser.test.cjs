@@ -42365,3 +42365,99 @@ test('empty state and long title journey names a blank title, an empty folder, a
     await session.close();
   }
 });
+
+test('duplicate detection journey splits exact and near matches, leaves lookalikes out, and recounts after the folder changes', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'exact-a', title: 'Exact left', url: 'https://dup.example/page', parentId: 'shelf', index: 0, dateAdded: 9 },
+      { id: 'anchor', title: 'Anchor page', url: 'https://dup.example/page#section', parentId: 'shelf', index: 1, dateAdded: 8 },
+      { id: 'plain', title: 'Plain page', url: 'https://dup.example/trail', parentId: 'shelf', index: 2, dateAdded: 7 },
+      { id: 'alone', title: 'Alone page', url: 'https://dup.example/only', parentId: 'shelf', index: 3, dateAdded: 6 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'exact-b', title: 'Exact right', url: 'https://dup.example/page', parentId: 'drawer', index: 0, dateAdded: 5 },
+      { id: 'slash', title: 'Slash page', url: 'https://dup.example/trail/', parentId: 'drawer', index: 1, dateAdded: 4 },
+      { id: 'tracked', title: 'Tracked page', url: 'https://dup.example/trail?utm_source=mail', parentId: 'drawer', index: 2, dateAdded: 3 },
+      { id: 'http', title: 'Http page', url: 'http://dup.example/page', parentId: 'drawer', index: 3, dateAdded: 2 },
+      { id: 'same-title', title: 'Exact left', url: 'https://dup.example/other-title', parentId: 'drawer', index: 4, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 2 of 2 groups/);
+    assert.match(list, /Exact duplicate · 3/);
+    assert.match(list, /Possible duplicate · 2/);
+    assert.match(list, /Only the part after # is ignored/);
+    assert.match(list, /a trailing slash/);
+    assert.match(list, /a different protocol/);
+    assert.match(list, /same title with a different address is not/);
+    const exact = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    const near = page.locator('.duplicate-group').filter({ hasText: 'Possible duplicate' });
+    const exactText = await exact.innerText();
+    assert.match(exactText, /Exact left/);
+    assert.match(exactText, /Anchor page/);
+    assert.match(exactText, /Exact right/);
+    assert.match(exactText, /https:\/\/dup\.example\/page#section/);
+    assert.equal(exactText.includes('Plain page'), false);
+    assert.equal(exactText.includes('Http page'), false);
+    assert.equal(exactText.includes('other-title'), false);
+    const nearText = await near.innerText();
+    assert.match(nearText, /Plain page/);
+    assert.match(nearText, /Tracked page/);
+    assert.equal(nearText.includes('Slash page'), false);
+    assert.equal(nearText.includes('Exact left'), false);
+    assert.equal(list.includes('Alone page'), false);
+    assert.equal(list.includes('Http page'), false);
+    assert.equal(list.includes('Slash page'), false);
+    assert.equal(list.includes('other-title'), false);
+    assert.equal(await page.locator('.duplicate-group').count(), 2);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /No duplicate groups in this scope/.test(document.querySelector('#duplicates-list')?.textContent || ''));
+    const drawerOnly = await page.locator('#duplicates-list').innerText();
+    assert.equal(drawerOnly.includes('Exact right'), false);
+    assert.equal(drawerOnly.includes('Tracked page'), false);
+    assert.equal(await page.locator('.duplicate-group').count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Exact duplicate · 3/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /完全重复 · 3/);
+    assert.match(zh, /可能重复 · 2/);
+    assert.match(zh, /显示 2 \/ 2 组/);
+    assert.match(zh, /Anchor page/);
+    assert.equal(zh.includes('Alone page'), false);
+    assert.equal(zh.includes('Http page'), false);
+    assert.equal(zh.includes('Slash page'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const afterReload = await page.locator('#duplicates-list').innerText();
+    assert.match(afterReload, /完全重复 · 3/);
+    assert.match(afterReload, /可能重复 · 2/);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('dup.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
