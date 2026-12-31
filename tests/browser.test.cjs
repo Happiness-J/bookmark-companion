@@ -41437,3 +41437,124 @@ test('batch move delete journey keeps an honest count when the destination disap
     await session.close();
   }
 });
+
+test('export import round trip journey keeps nested folders, escaped titles, an empty folder and a repeated address, then matches the first file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Docs & notes', parentId: '1', index: 0, dateAdded: 1700000001000, children: [
+      { id: 'inner', title: 'A <guide>', parentId: 'shelf', index: 0, dateAdded: 1700000001100, children: [
+        { id: 'quoted', title: ' "Quotes" & <b>', url: 'https://round.example/a?q=1&x=2', parentId: 'inner', index: 0, dateAdded: 1700000002000 },
+        { id: 'again', title: 'Same address', url: 'https://round.example/a?q=1&x=2', parentId: 'inner', index: 1, dateAdded: 1700000002100 },
+      ] },
+      { id: 'hollow', title: 'Empty "shelf"', parentId: 'shelf', index: 1, dateAdded: 1700000001200, children: [] },
+    ] },
+    { id: 'loose', title: 'Loose page', url: 'https://round.example/loose', parentId: '1', index: 1, dateAdded: 1700000003000 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'zh', language: 'zh' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => {
+    const folders = [];
+    const links = [];
+    const walk = (node, names) => {
+      for (const child of node.children || []) {
+        const title = child.title || '';
+        if (child.url) links.push({ title, url: child.url, path: names.join(' / ') });
+        else {
+          const next = child.id === '0' ? names : [...names, title];
+          if (child.id !== '0' && child.id !== '1') folders.push({ title, path: names.join(' / ') });
+          walk(child, next);
+        }
+      }
+    };
+    walk(window.testTree[0], []);
+    return { folders, links };
+  });
+  const save = async () => {
+    await page.evaluate(() => {
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__exportNameHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__exportNameHook = true;
+      }
+    });
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path());
+  };
+  try {
+    await page.locator('[data-view="settings"]').click();
+    const first = await save();
+    const html = first.toString('utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 3);
+    assert.equal((html.match(/<A /g) || []).length, 3);
+    assert.equal(html.includes('Docs &amp; notes'), true);
+    assert.equal(html.includes('A &lt;guide&gt;'), true);
+    assert.equal(html.includes('&quot;Quotes&quot; &amp; &lt;b&gt;'), true);
+    assert.equal(html.includes('Empty &quot;shelf&quot;'), true);
+    assert.equal(html.includes('https://round.example/a?q=1&amp;x=2'), true);
+    assert.equal(html.includes('Loose page'), true);
+    assert.equal((html.match(/round\.example\/a\?q=1&amp;x=2/g) || []).length, 2);
+    assert.equal(html.includes('sk-'), false);
+    const before = await shape();
+    assert.equal(before.links.length, 3);
+    assert.equal(before.folders.length, 3);
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    const toast = await page.locator('#toast').innerText();
+    const after = await shape();
+    const copies = after.links.filter(item => item.url.startsWith('https://round.example/'));
+    assert.equal(copies.length, 6);
+    assert.equal(copies.filter(item => item.title === ' "Quotes" & <b>' && item.path === 'Bookmarks bar / Docs & notes / A <guide>').length, 2);
+    assert.equal(copies.filter(item => item.title === 'Same address' && item.path === 'Bookmarks bar / Docs & notes / A <guide>').length, 2);
+    assert.equal(copies.filter(item => item.title === 'Loose page' && item.path === 'Bookmarks bar').length, 2);
+    assert.equal(after.folders.filter(item => item.title === 'Docs & notes' && item.path === 'Bookmarks bar').length, 2);
+    assert.equal(after.folders.filter(item => item.title === 'A <guide>' && item.path === 'Bookmarks bar / Docs & notes').length, 2);
+    assert.equal(after.folders.filter(item => item.title === 'Empty "shelf"' && item.path === 'Bookmarks bar / Docs & notes').length, 2);
+    assert.equal(after.links.length, 6);
+    assert.match(notice, /新增 3 条/);
+    assert.match(notice, /现在一共 6 条/);
+    assert.match(notice, /其中 2 个网址原来就有/);
+    assert.match(notice, /同名目录有 3 个/);
+    assert.match(notice, /这次新增的空目录有 1 个/);
+    assert.equal((notice.match(/新增 3 条/g) || []).length, 1);
+    assert.match(toast, /新增 3 条/);
+    assert.match(toast, /其中 2 个网址原来就有/);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('round.example');
+    await page.locator('#library-list .bookmark-row').first().waitFor();
+    assert.match(await page.locator('#library-count').innerText(), /6/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#import-notice').waitFor();
+    const kept = await page.locator('#import-notice').innerText();
+    const reloaded = await shape();
+    assert.match(kept, /新增 3 条/);
+    assert.match(kept, /现在一共 6 条/);
+    assert.match(kept, /其中 2 个网址原来就有/);
+    assert.equal(reloaded.links.length, 6);
+    assert.equal(reloaded.folders.filter(item => item.title === 'Empty "shelf"').length, 2);
+    await page.evaluate(() => {
+      const keep = new Set(['0', '1', 'shelf', 'inner', 'quoted', 'again', 'hollow', 'loose']);
+      const prune = node => {
+        if (!node.children) return;
+        node.children = node.children.filter(child => keep.has(child.id));
+        node.children.forEach((child, index) => { child.index = index; prune(child); });
+      };
+      prune(window.testTree[0]);
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    const second = await save();
+    assert.equal(second.equals(first), true);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});

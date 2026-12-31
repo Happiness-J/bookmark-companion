@@ -72,11 +72,27 @@ export function describeBookmarkImport(before, after) {
   }
   const beforeFolderIds = new Set(previous.folders.map(item => item.id));
   const addedFolders = next.folders.filter(item => !beforeFolderIds.has(item.id));
-  const beforeFolderKeys = new Set(previous.folders.map(item => `${item.parentId}\0${item.title || ''}`));
+  const folderPlace = folders => {
+    const byId = new Map(folders.map(item => [item.id, item]));
+    return item => {
+      const names = [];
+      const seen = new Set();
+      let parent = byId.get(item.parentId);
+      while (parent && !seen.has(parent.id)) {
+        seen.add(parent.id);
+        if (!['0', '1', '2', '3'].includes(String(parent.id)) && parent.title) names.unshift(parent.title);
+        parent = byId.get(parent.parentId);
+      }
+      return `${names.join(' / ')}\0${item.title || ''}`;
+    };
+  };
+  const beforePlace = folderPlace(previous.folders);
+  const afterPlace = folderPlace(next.folders);
+  const beforeFolderKeys = new Set(previous.folders.map(beforePlace));
   let sameFolderName = 0;
   const seenFolders = new Set();
   for (const folder of addedFolders) {
-    const key = `${folder.parentId}\0${folder.title || ''}`;
+    const key = afterPlace(folder);
     if (!beforeFolderKeys.has(key) || seenFolders.has(key)) continue;
     seenFolders.add(key);
     sameFolderName += 1;

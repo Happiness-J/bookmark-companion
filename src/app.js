@@ -12155,7 +12155,8 @@ async function appendNetscapeBookmarks(text) {
         const url = (link.getAttribute('href') || '').trim();
         if (/^https?:\/\//i.test(url)) {
           let created;
-          try { created = await chrome.bookmarks.create({ parentId, title: (link.textContent || '').trim(), url }); }
+          try { const title = link.textContent || '';
+          created = await chrome.bookmarks.create({ parentId, title: title.trim() ? title : '', url }); }
           catch (error) {
             error.importLanded = { written, addedIds: [...addedIds], addedFolderIds: [...addedFolderIds] };
             throw error;

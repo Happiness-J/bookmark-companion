@@ -72,7 +72,9 @@ function writeBookmark(lines, bookmark, depth) {
     added ? ` ADD_DATE="${added}"` : '',
     modified ? ` LAST_MODIFIED="${modified}"` : '',
   ].join('');
-  lines.push(`${indent}<DT><A HREF="${escapeHtml(bookmark.url)}"${dates}>${escapeHtml(String(bookmark.title || '').trim())}</A>`);
+  const title = String(bookmark.title || '');
+  const shown = title.trim() ? title : '';
+  lines.push(`${indent}<DT><A HREF="${escapeHtml(bookmark.url)}"${dates}>${escapeHtml(shown)}</A>`);
 }
 
 export function buildBookmarkHtml({ bookmarks = [], folders = [], scopeId = 'all' } = {}) {

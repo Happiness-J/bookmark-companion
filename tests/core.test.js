@@ -231,17 +231,31 @@ test('describeBookmarkImport counts added bookmarks, repeated addresses, and sam
     folders: [
       ...before.folders,
       { id: '10', parentId: '1', title: 'Recipes' },
+      { id: '12', parentId: '10', title: 'Notes' },
       { id: '11', parentId: '1', title: 'Notes' },
+    ],
+  };
+  const nestedBefore = {
+    bookmarks: before.bookmarks,
+    folders: [...before.folders, { id: '8', parentId: '9', title: 'Notes' }],
+  };
+  const nested = {
+    bookmarks: before.bookmarks,
+    folders: [
+      ...nestedBefore.folders,
+      { id: '10', parentId: '1', title: 'Recipes' },
+      { id: '12', parentId: '10', title: 'Notes' },
     ],
   };
   assert.deepEqual(describeBookmarkImport(before, after), {
     added: 3,
     removed: 0,
     sameAddress: 1,
-    addedFolders: 2,
+    addedFolders: 3,
     sameFolderName: 1,
     total: 5,
   });
+  assert.equal(describeBookmarkImport(nestedBefore, nested).sameFolderName, 2);
   assert.deepEqual(describeBookmarkImport(before, before), {
     added: 0,
     removed: 0,
