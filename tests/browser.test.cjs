@@ -44590,3 +44590,91 @@ test('summary added-since filter journey lists only the new summary hit, keeps t
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('search keeps cross-folder picks journey keeps a checked row from another folder after a search, then moves only that row', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'north', title: 'North', parentId: '1', index: 0, children: [
+      { id: 'alder', title: 'Alder page', url: 'https://keeppick.example/alder', parentId: 'north', index: 0, dateAdded: 4 },
+      { id: 'birch', title: 'Birch page', url: 'https://keeppick.example/birch', parentId: 'north', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'south', title: 'South', parentId: '1', index: 1, children: [
+      { id: 'cypress', title: 'Cypress page', url: 'https://keeppick.example/cypress', parentId: 'south', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const pick = id => page.locator(`#library-list input[data-library-pick="${id}"]`);
+  try {
+    await page.locator('#scope-select').selectOption('north');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    await pick('alder').check();
+    await page.locator('#scope-select').selectOption('south');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    await pick('cypress').check();
+    assert.match(await page.locator('#library-selection').innerText(), /2 selected/);
+    const before = await places();
+    await page.locator('#search-input').fill('cypress');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    assert.match(await page.locator('#library-selection').innerText(), /2 selected/);
+    assert.equal(await pick('cypress').isChecked(), true);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    assert.match(await page.locator('#library-selection').innerText(), /2 selected/);
+    await page.locator('#library-move-selected').click();
+    await page.waitForFunction(() => /Choose a destination folder first/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#library-move-selected').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /2 bookmarks can move/);
+    assert.match(ask, /Alder page/);
+    assert.match(ask, /Cypress page/);
+    assert.equal(ask.includes('Birch page'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.match(await page.locator('#library-selection').innerText(), /2 selected/);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#library-move-selected').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#toast')?.textContent || '';
+      if (!/Moved 2/.test(text)) return false;
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found.alder === 'bin' && found.cypress === 'bin' && found.birch === 'north';
+    });
+    const after = await places();
+    assert.equal(after.alder, 'bin');
+    assert.equal(after.cypress, 'bin');
+    assert.equal(after.birch, 'north');
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Moved 2/);
+    assert.equal(/Moved 3|Moved 1/.test(toast), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已移动 2/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), after);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), after);
+    assert.equal(session.requests.some(url => url.includes('keeppick.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});

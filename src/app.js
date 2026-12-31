@@ -4429,7 +4429,7 @@ function renderLibrary() {
   libraryDuplicateFacts = duplicateInSearch;
   libraryWindowList = pageRows;
   container.dataset.libraryTotal = String(list.length);
-  const stillSaved = new Set((query ? list : allBookmarks).map(item => item.id));
+  const stillSaved = new Set(allBookmarks.map(item => item.id));
   for (const id of [...libraryPageSelection]) if (!stillSaved.has(id)) libraryPageSelection.delete(id);
   libraryWindowStart = 0;
   libraryWindowHoldTop = null;
