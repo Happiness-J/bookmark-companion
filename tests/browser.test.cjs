@@ -42605,6 +42605,104 @@ test('duplicate detection journey splits exact and near matches, leaves lookalik
   }
 });
 
+
+test('selected move skip journey leaves the row already in the destination and the protected row, then moves only the rest', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'north', title: 'North', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://skipmove.example/oak', parentId: 'north', index: 0, dateAdded: 5 },
+      { id: 'reed', title: 'Reed page', url: 'https://skipmove.example/reed', parentId: 'north', index: 1, dateAdded: 4 },
+    ] },
+    { id: 'south', title: 'South', parentId: '1', index: 1, children: [
+      { id: 'elm', title: 'Elm page', url: 'https://skipmove.example/elm', parentId: 'south', index: 0, dateAdded: 3 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [
+      { id: 'pine', title: 'Pine page', url: 'https://skipmove.example/pine', parentId: 'bin', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const pick = id => page.locator(`#library-list input[data-library-pick="${id}"]`);
+  try {
+    await page.evaluate(() => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({
+        language: 'en',
+        protectionRules: { reed: { protect: true, noCloud: false, noCheck: false, noSearch: false } },
+      }));
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('north');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 2);
+    await pick('oak').check();
+    await pick('reed').check();
+    await page.locator('#scope-select').selectOption('bin');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    await pick('pine').check();
+    assert.match(await page.locator('#library-selection').innerText(), /3 selected/);
+    const before = await places();
+    await page.locator('#library-move-selected').click();
+    await page.waitForFunction(() => /Choose a destination folder first/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#library-move-selected').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /1 bookmark can move/);
+    assert.match(ask, /1 bookmark already in that folder stays/);
+    assert.match(ask, /1 bookmark cannot be moved or removed/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Reed page/);
+    assert.equal(ask.includes('Pine page'), false);
+    assert.equal(ask.includes('Elm page'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.match(await page.locator('#library-selection').innerText(), /3 selected/);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#library-move-selected').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const text = document.querySelector('#toast')?.textContent || '';
+      if (!/Moved 1/.test(text)) return false;
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found.oak === 'bin' && found.pine === 'bin' && found.reed === 'north' && found.elm === 'south';
+    });
+    const after = await places();
+    assert.equal(after.oak, 'bin');
+    assert.equal(after.pine, 'bin');
+    assert.equal(after.reed, 'north');
+    assert.equal(after.elm, 'south');
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Moved 1/);
+    assert.equal(/Moved 3|Moved 2/.test(toast), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已移动 1/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /已移动 1/);
+    assert.equal(/已移动 3|已移动 2/.test(zh), false);
+    assert.deepEqual(await places(), after);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});
+
 test('search sort combo journey pauses folder order while a search is typed, keeps added-since after the folder widens, and restores that order when the search clears', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const cutoff = 1700000000000;
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
