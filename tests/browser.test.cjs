@@ -16783,6 +16783,8 @@ test('activity undo names listed rows apart from older ones, and a denied page l
     await page.locator('#language-toggle').evaluate(node => node.click());
     await page.waitForFunction(() => (document.querySelector('#activity-undo-scope')?.textContent || '').includes('This page lists 101 rows'));
     assert.match(await page.locator('#activity-undo-scope').innerText(), /No older row can still be undone/);
+    await page.locator('#search-input').fill('');
+    await page.locator('#search-input').dispatchEvent('input');
     await page.reload();
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('[data-view="activity"]').click();
@@ -40873,5 +40875,152 @@ test('narrow screen journey keeps nav, search, rows and confirms inside 390 and 
   } finally {
     if (browser) await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
+
+test('activity undo order journey restores a delete, a move and an empty folder newest first, then keeps the count after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://order.example/oak', parentId: 'shelf', index: 0, dateAdded: 30 },
+      { id: 'elm', title: 'Elm page', url: 'https://order.example/elm', parentId: 'shelf', index: 1, dateAdded: 20 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [] },
+    { id: 'blank', title: 'Blank', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: new RegExp(`^${title}$`) }) });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : [{ id: node.id, title: node.title || '', parentId: node.parentId || '', index: node.index, folder: true }].concat((node.children || []).flatMap(walk));
+    return walk(window.testTree[0]);
+  });
+  const notesOf = title => page.evaluate(name => {
+    const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+    const found = walk(window.testTree[0]).find(item => item.title === name);
+    const meta = found ? (window.testData.metadata?.[found.id] || {}) : null;
+    return found ? { id: found.id, parentId: found.parentId, index: found.index, note: meta.note || '', tags: meta.tags || [] } : null;
+  }, title);
+  try {
+    await page.evaluate(() => { window.testData.metadata = { oak: { note: 'oak note stays', tags: ['maple'] }, elm: { note: 'elm note stays', tags: ['cedar'] } }; });
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('#search-input').fill('order.example');
+    await row('Oak page').waitFor();
+    const before = await places();
+    assert.equal(before.filter(item => item.url).length, 2);
+    assert.equal(before.some(item => item.folder && item.title === 'Blank' && item.parentId === '1'), true);
+
+    await row('Oak page').getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Removed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal((await places()).some(item => item.id === 'oak'), false);
+
+    await chooseMove(row('Elm page').locator('select.move-select'), 'drawer');
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Bookmark moved/.test(document.querySelector('#toast')?.textContent || ''));
+    const moved = (await places()).find(item => item.title === 'Elm page' && item.url);
+    assert.equal(moved.parentId, 'drawer');
+    assert.equal(moved.index, 0);
+
+    await page.locator('[data-view="organize"]').click();
+    const blankRow = page.locator('#empty-folder-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: /^Blank$/ }) });
+    await blankRow.waitFor();
+    await blankRow.getByRole('button', { name: 'Delete empty folder' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Blank/);
+    assert.match(ask, /no bookmark to delete/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Deleted .*empty folder/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal((await places()).some(item => item.title === 'Blank'), false);
+    const afterActions = await places();
+    assert.equal(afterActions.filter(item => item.url).map(item => item.title).join(','), 'Elm page');
+    assert.equal(afterActions.find(item => item.title === 'Elm page' && item.url).parentId, 'drawer');
+
+    await page.locator('[data-view="activity"]').click();
+    const activity = page.locator('#activity-list');
+    const rows = activity.locator('.bookmark-row');
+    await rows.nth(2).waitFor();
+    const order = await rows.evaluateAll(nodes => nodes.map(node => node.innerText.replace(/\s+/g, ' ').slice(0, 80)));
+    assert.match(order[0], /Blank/);
+    assert.match(order[1], /Elm page/);
+    assert.match(order[2], /Oak page/);
+    const scopeBefore = await page.locator('#activity-undo-scope').innerText();
+    assert.match(scopeBefore, /This folder now has 1 bookmark/);
+    assert.match(scopeBefore, /This page lists 3 rows that can be undone/);
+
+    await rows.nth(0).getByRole('button', { name: 'Put folder back' }).click();
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'emptyFolderRestored');
+    assert.match(await page.locator('#toast').innerText(), /Empty folder restored/);
+    assert.match(await page.locator('#toast').innerText(), /same depth as before/);
+    assert.match(await page.locator('#toast').innerText(), /now lists 2 empty folders/);
+    const blankBack = (await places()).find(item => item.folder && item.title === 'Blank');
+    assert.equal(blankBack.parentId, '1');
+    assert.equal((await places()).filter(item => item.url).length, 1);
+    assert.match(await page.locator('#activity-undo-scope').innerText(), /This page lists 2 rows that can be undone/);
+    assert.match(await rows.nth(0).innerText(), /Already undone|cannot be undone again/);
+
+    await rows.nth(1).getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('#toast')?.dataset.toastKey === 'searchMoveRecount' && /Undone/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.match(await page.locator('#toast').innerText(), /search text stays/);
+    assert.match(await page.locator('#toast').innerText(), /recount to 1 result/);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list .bookmark-row', { hasText: 'Oak page' }).waitFor();
+    const elm = await notesOf('Elm page');
+    assert.equal(elm.parentId, 'shelf');
+    assert.equal(elm.index, 0);
+    assert.equal(elm.note, 'elm note stays');
+    assert.deepEqual(elm.tags, ['cedar']);
+    assert.equal(await notesOf('Oak page'), null);
+    assert.match(await page.locator('#activity-undo-scope').innerText(), /This folder now has 1 bookmark/);
+    assert.match(await page.locator('#activity-undo-scope').innerText(), /This page lists 1 row that can be undone/);
+
+    const oakRow = activity.locator('.bookmark-row', { hasText: 'Removed “Oak page”' });
+    await oakRow.locator('button', { hasText: 'Restore' }).evaluate(node => node.click());
+    await page.waitForFunction(() => /Restored/.test(document.querySelector('#toast')?.textContent || ''));
+    const oak = await notesOf('Oak page');
+    assert.equal(oak.parentId, 'shelf');
+    assert.equal(oak.index, 0);
+    assert.equal(oak.note, 'oak note stays');
+    assert.deepEqual(oak.tags, ['maple']);
+    const elmAfter = await notesOf('Elm page');
+    assert.equal(elmAfter.parentId, 'shelf');
+    assert.equal(elmAfter.index, 1);
+    assert.match(await page.locator('#activity-undo-scope').innerText(), /This folder now has 2 bookmarks/);
+    assert.match(await page.locator('#activity-undo-scope').innerText(), /This page lists 0 rows that can be undone/);
+    const afterRows = page.locator('#activity-list .bookmark-row');
+    assert.equal(await afterRows.filter({ hasText: 'Oak page' }).locator('button', { hasText: 'Restored' }).isDisabled(), true);
+    assert.equal(await afterRows.filter({ hasText: 'Elm page' }).locator('button', { hasText: 'Undone' }).isDisabled(), true);
+
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="activity"]').click();
+    const kept = page.locator('#activity-list');
+    await kept.getByText('Oak page').first().waitFor();
+    const afterReload = await kept.innerText();
+    assert.match(afterReload, /Already restored/);
+    assert.match(afterReload, /Already undone/);
+    assert.match(afterReload, /cannot be undone again/);
+    const recount = await page.locator('#activity-undo-scope').innerText();
+    assert.match(recount, /This folder now has 2 bookmarks/);
+    assert.match(recount, /This page lists 0 rows that can be undone/);
+    const finalPlaces = await places();
+    const oakFinal = finalPlaces.find(item => item.title === 'Oak page' && item.url);
+    const elmFinal = finalPlaces.find(item => item.title === 'Elm page' && item.url);
+    const blankFinal = finalPlaces.find(item => item.folder && item.title === 'Blank');
+    assert.equal(oakFinal.parentId, 'shelf');
+    assert.equal(oakFinal.index, 0);
+    assert.equal(oakFinal.url, 'https://order.example/oak');
+    assert.equal(elmFinal.parentId, 'shelf');
+    assert.equal(elmFinal.index, 1);
+    assert.equal(elmFinal.url, 'https://order.example/elm');
+    assert.equal(blankFinal.parentId, '1');
+    assert.equal((await notesOf('Oak page')).note, 'oak note stays');
+    assert.equal((await notesOf('Elm page')).note, 'elm note stays');
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
   }
 });

@@ -6238,7 +6238,7 @@ function activityLine(entry) {
 }
 
 function activityUndoFacts() {
-  const undoableEntry = entry => entry && !entry.undone && !entry.undoBlocked && activitySettled(entry) && (entry.action === 'remove' || (entry.fromPath && entry.toPath && entry.action !== 'remove-folder'));
+  const undoableEntry = entry => entry && !entry.undone && !entry.undoBlocked && activitySettled(entry) && (entry.action === 'remove' || entry.action === 'remove-folder' || Boolean(entry.fromPath && entry.toPath));
   const listed = history.slice(0, historyLimit);
   return {
     listed: listed.filter(undoableEntry).length,
