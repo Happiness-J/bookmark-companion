@@ -39701,3 +39701,115 @@ test('settings journey keeps reminder, page fetch and theme, then restore leaves
     await new Promise(resolveClose => server.close(resolveClose));
   }
 });
+
+
+
+
+test('inbox journey files each new bookmark, skips one, then keeps the count after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const { chromium } = playwright;
+  const root = resolve(__dirname, '..');
+  const started = 1_700_000_000_000;
+  const tree = [{id:'0',title:'',children:[{id:'1',title:'书签栏',parentId:'0',children:[
+    {id:'2',title:'待整理',parentId:'1',children:[
+      {id:'old-loose',title:'旧散页',url:'https://kept.example/loose',parentId:'2',index:0,dateAdded:started-50000}
+    ]},
+    {id:'3',title:'食谱',parentId:'1',children:[
+      {id:'old-recipe',title:'旧食谱',url:'https://recipes.example/old',parentId:'3',index:0,dateAdded:started-100000},
+      {id:'old-recipe-2',title:'家常菜',url:'https://recipes.example/home',parentId:'3',index:1,dateAdded:started-90000}
+    ]},
+    {id:'4',title:'地图',parentId:'1',children:[
+      {id:'old-map',title:'旧地图',url:'https://maps.example/old',parentId:'4',index:0,dateAdded:started-80000},
+      {id:'old-map-2',title:'城区图',url:'https://maps.example/city',parentId:'4',index:1,dateAdded:started-70000}
+    ]}
+  ]}]}];
+  const server = createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const path = resolve(root, `.${pathname}`);
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const type = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css' }[extname(path)] || 'text/plain';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(readFileSync(path));
+    } catch { if (!res.headersSent) res.writeHead(404).end(); }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
+    const context = await browser.newContext({ locale: 'zh-CN' });
+    await context.addInitScript(chromeMock, tree);
+    await context.addInitScript(startedAt => { window.testData.newBookmarksSince = startedAt; }, started + 1000);
+    const page = await context.newPage();
+    installPageDialog(page);
+    const errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
+    await page.locator('#grant-bookmarks').click();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="inbox"]').click();
+    await page.waitForFunction(() => (document.querySelector('#inbox-list .empty')?.textContent || '').includes('没有符合当前视图的待处理'));
+    assert.match(await page.locator('#inbox-count').innerText(), /0 条待处理/);
+    await page.evaluate(addedAt => {
+      const loose = window.testTree[0].children[0].children.find(item => item.id === '2');
+      loose.children.push(
+        { id: 'fresh-a', title: '新食谱', url: 'https://recipes.example/new', parentId: '2', index: loose.children.length, dateAdded: addedAt },
+        { id: 'fresh-b', title: '新地图', url: 'https://maps.example/new', parentId: '2', index: loose.children.length + 1, dateAdded: addedAt + 1 },
+        { id: 'fresh-c', title: '新散记', url: 'https://notes.example/new', parentId: '2', index: loose.children.length + 2, dateAdded: addedAt + 2 }
+      );
+      window.emitBookmark('created');
+    }, started + 5000);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('新食谱', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('新地图', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('新散记', { exact: true }).waitFor();
+    assert.equal(await page.locator('#inbox-list').getByText('旧散页', { exact: true }).count(), 0);
+    assert.match(await page.locator('#inbox-count').innerText(), /3 条待处理/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    const recipe = page.locator('#inbox-list .bookmark-row').filter({ hasText: '新食谱' });
+    assert.match(await recipe.innerText(), /新书签/);
+    assert.match(await recipe.innerText(), /建议放进 书签栏 \/ 食谱/);
+    await recipe.getByRole('button', { name: '移到这里' }).click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /食谱/);
+    await dialog.getByRole('button', { name: '继续' }).click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === '3').children.some(item => item.id === 'fresh-a'));
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('#inbox-list .bookmark-row')].find(item => item.textContent.includes('新食谱'));
+      return row && !row.querySelector('button') && row.textContent.includes('书签栏 / 食谱');
+    });
+    const map = page.locator('#inbox-list .bookmark-row').filter({ hasText: '新地图' });
+    assert.match(await map.innerText(), /建议放进 书签栏 \/ 地图/);
+    await map.getByRole('button', { name: '先不处理' }).click();
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('#inbox-list .bookmark-row')].find(item => item.textContent.includes('新地图'));
+      return row && row.textContent.includes('没有移动') && !row.querySelector('button');
+    });
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === '2').children.some(item => item.id === 'fresh-b')), true);
+    const note = page.locator('#inbox-list .bookmark-row').filter({ hasText: '新散记' });
+    assert.equal(await note.getByRole('button', { name: '移到这里' }).count(), 0);
+    assert.match(await page.locator('#inbox-count').innerText(), /3 条待处理/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="inbox"]').click();
+    await page.locator('#inbox-list').getByText('新食谱', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('新地图', { exact: true }).waitFor();
+    await page.locator('#inbox-list').getByText('新散记', { exact: true }).waitFor();
+    const filed = page.locator('#inbox-list .bookmark-row').filter({ hasText: '新食谱' });
+    const skipped = page.locator('#inbox-list .bookmark-row').filter({ hasText: '新地图' });
+    assert.match(await filed.innerText(), /书签栏 \/ 食谱/);
+    assert.equal(await filed.getByRole('button').count(), 0);
+    assert.match(await skipped.innerText(), /没有移动/);
+    assert.equal(await skipped.getByRole('button').count(), 0);
+    assert.match(await page.locator('#inbox-count').innerText(), /3 条待处理/);
+    assert.equal(await page.locator('#inbox-list .bookmark-row').count(), 3);
+    assert.equal(await page.evaluate(() => window.testData.emptyFolderActions['bookmark:fresh-b'].action), 'skipped');
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === '3').children.some(item => item.id === 'fresh-a')), true);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.find(item => item.id === '4').children.some(item => item.id === 'fresh-b')), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolveClose => server.close(resolveClose));
+  }
+});
