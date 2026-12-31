@@ -44104,3 +44104,85 @@ test('row analyze timeout and bad reply journey names a slow reply and an unusab
     assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
   } finally { await session.close(); }
 });
+
+test('assigned shortcut copy focus journey keeps the key after an open failure, then leaves focus on copy', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'focus-page', title: 'Focus page', url: 'https://shortcut-focus.example/page', parentId: '1', index: 0, dateAdded: 1 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => {
+      window.testShortcutCommands = [{ name: '_execute_action', shortcut: 'Alt+Shift+U' }];
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => window.testShortcutCommands };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          if (window.testShortcutOpenFail) throw new Error('shortcuts page blocked');
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => (document.querySelector('#shortcut-status')?.textContent || '').includes('Alt+Shift+U'));
+    const open = page.locator('#open-shortcuts');
+    await open.focus();
+    await page.evaluate(() => { window.testShortcutOpenFail = true; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Could not open the shortcuts page/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const failedOpen = await page.locator('#shortcut-status').innerText();
+    assert.match(failedOpen, /Could not open the shortcuts page\. Type chrome:\/\/extensions\/shortcuts into the address bar/);
+    assert.equal(/Alt\+Shift\+U/.test(failedOpen), false);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens), []);
+    assert.equal(context.pages().length, 1);
+    await page.keyboard.press('Tab');
+    const copy = page.locator('#copy-shortcuts');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    assert.equal(/Alt\+Shift\+U/.test(await page.locator('#shortcut-status').innerText()), false);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Copied/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const copied = await page.locator('#shortcut-status').innerText();
+    assert.match(copied, /Copied\. Paste it into the address bar/);
+    assert.equal(/Alt\+Shift\+U|Could not open/.test(copied), false);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'chrome://extensions/shortcuts');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已复制/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhCopied = await page.locator('#shortcut-status').innerText();
+    assert.match(zhCopied, /已复制。粘贴到地址栏即可/);
+    assert.equal(/Alt\+|没能打开|没能复制/.test(zhCopied), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /Alt\+Shift\+U/.test(document.querySelector('#shortcut-status')?.textContent || '') && /打开 Bookmark Companion/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const restored = await page.locator('#shortcut-status').innerText();
+    assert.match(restored, /这个 Chrome 档案用 Alt\+Shift\+U 打开 Bookmark Companion/);
+    assert.equal(/已复制|没能打开|没能复制/.test(restored), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /Alt\+Shift\+U/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.equal(context.pages().length, 1);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('shortcut-focus.example')), false);
+  } finally {
+    await session.close();
+  }
+});
