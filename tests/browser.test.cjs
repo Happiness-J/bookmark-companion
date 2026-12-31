@@ -39349,3 +39349,91 @@ test('search journey matches each field, names an empty search, then restores th
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('note journey keeps multiline text through an edit and a refresh, clears it, and leaves a new bookmark at the same address without that note', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 0, children: [
+      { id: 'noted', title: 'Quiet page', url: 'https://notes.example/same', parentId: 'shelf', index: 0 },
+      { id: 'other', title: 'Other page', url: 'https://notes.example/other', parentId: 'shelf', index: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const libraryRow = title => page.locator('#library-list .bookmark-row').filter({ has: page.locator('a.bookmark-title', { hasText: title }) });
+  const note = 'Line one "quotes" & <angle>\n第二行 café / slash\n' + 'x'.repeat(180);
+  const edited = 'Only the edited line remains & stays\n第三行';
+  try {
+    await libraryRow('Quiet page').getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.locator('[data-note-editor="noted"] textarea').fill(note);
+    await page.locator('[data-note-editor="noted"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
+    assert.match(await libraryRow('Quiet page').innerText(), /Line one "quotes" & <angle>/);
+    assert.match(await libraryRow('Quiet page').innerText(), /第二行 café \/ slash/);
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.innerText || '').includes('第二行 café'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.noted.note), note);
+    await page.locator('#search-input').fill('café / slash');
+    await page.waitForFunction(() => {
+      const titles = [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent);
+      const why = document.querySelector('#library-list .bookmark-why')?.textContent || '';
+      return titles.length === 1 && titles[0] === 'Quiet page' && /\bnote\b/i.test(why);
+    });
+    assert.equal((await page.locator('#library-list').innerText()).includes('Other page'), false);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => (document.querySelector('#search-input')?.value || '') === '' && [...document.querySelectorAll('#library-list a.bookmark-title')].length === 2);
+    await libraryRow('Quiet page').getByRole('button', { name: 'Edit note', exact: true }).click();
+    await page.locator('[data-note-editor="noted"] textarea').fill(edited);
+    await page.locator('[data-note-editor="noted"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
+    assert.match(await libraryRow('Quiet page').innerText(), /Only the edited line remains/);
+    assert.equal((await libraryRow('Quiet page').innerText()).includes('第二行'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.match(await libraryRow('Quiet page').innerText(), /第三行/);
+    assert.equal(await page.evaluate(() => window.testData.metadata.noted.note), edited);
+    await libraryRow('Quiet page').getByRole('button', { name: 'Edit note', exact: true }).click();
+    await page.locator('[data-note-editor="noted"] textarea').fill('   \n  ');
+    await page.locator('[data-note-editor="noted"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note removed'));
+    assert.equal((await libraryRow('Quiet page').innerText()).includes('Note:'), false);
+    assert.equal(await page.evaluate(() => window.testData.metadata.noted), undefined);
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].some(node => node.textContent === 'Quiet page'));
+    assert.equal((await libraryRow('Quiet page').innerText()).includes('第三行'), false);
+    await libraryRow('Quiet page').getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.locator('[data-note-editor="noted"] textarea').fill('token-only-in-the-note');
+    await page.locator('[data-note-editor="noted"]').getByRole('button', { name: 'Save note' }).click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Note saved'));
+    await page.locator('#search-input').fill('token-only-in-the-note');
+    await page.waitForFunction(() => document.querySelector('#library-list .bookmark-row')?.innerText.includes('token-only-in-the-note'));
+    await libraryRow('Quiet page').getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Removed'));
+    assert.equal(await page.evaluate(() => window.testData.metadata.noted), undefined);
+    await page.locator('#search-input').fill('');
+    await page.evaluate(async () => {
+      await window.chrome.bookmarks.create({ parentId: 'shelf', title: 'Quiet page again', url: 'https://notes.example/same' });
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].some(node => node.textContent === 'Quiet page again'));
+    const fresh = await page.evaluate(() => {
+      const rows = [];
+      const walk = node => { for (const child of node.children || []) { if (child.url) rows.push(child); walk(child); } };
+      walk(window.testTree[0]);
+      const created = rows.find(item => item.title === 'Quiet page again');
+      const shown = [...document.querySelectorAll('#library-list .bookmark-row')].find(row => row.innerText.includes('Quiet page again'));
+      return { id: created?.id || '', note: created ? (window.testData.metadata[created.id]?.note || '') : 'missing', old: window.testData.metadata.noted?.note || '', text: shown?.innerText || '' };
+    });
+    assert.notEqual(fresh.id, '');
+    assert.notEqual(fresh.id, 'noted');
+    assert.equal(fresh.note, '');
+    assert.equal(fresh.old, '');
+    assert.equal(fresh.text.includes('token-only-in-the-note'), false);
+    await page.locator('#search-input').fill('token-only-in-the-note');
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('token-only-in-the-note'));
+    assert.equal(await page.locator('#library-list a.bookmark-title').count(), 0);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
