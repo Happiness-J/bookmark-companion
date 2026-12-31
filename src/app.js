@@ -868,6 +868,7 @@ function syncBookmarkDenial() {
   if (rewritten && rewritten !== toastNode.dataset.toastKey) toastNode.textContent = rewritten;
   placeToastAction(toastNode, { keep: true });
 }
+const folderRenameDrafts = new Map();
 function editorDrafts() {
   return [...document.querySelectorAll('[data-note-editor], [data-tag-editor], [data-summary-editor]')].map(editor => {
     const field = editor.querySelector('textarea, input');
@@ -3432,7 +3433,7 @@ function bookmarkRow(bookmark) {
   row.append(icon,main); return { row, main };
 }
 function noteDraftsOpen() {
-  return Boolean(document.querySelector('[data-note-editor], [data-tag-editor], [data-summary-editor]'));
+  return Boolean(document.querySelector('[data-note-editor], [data-tag-editor], [data-summary-editor], [data-folder-rename]'));
 }
 function noteEditor(bookmark, actions) {
   const button = el('button', 'button subtle small-button', noteText(metadata[bookmark.id]).trim() ? (language === 'zh' ? '编辑笔记' : 'Edit note') : (language === 'zh' ? '加笔记' : 'Add note'));
@@ -4109,6 +4110,9 @@ function deniedImportLine() {
   line.textContent = text;
 }
 function renderLibrary() {
+  document.querySelectorAll('[data-folder-rename]').forEach(field => {
+    if (field.dataset.folderRename) folderRenameDrafts.set(field.dataset.folderRename, field.value);
+  });
   const drafts = editorDrafts();
   if (!hasBookmarkPermission) {
     $('#library-count').textContent = ''; $('#search-scope-hint').textContent = '';
@@ -4359,8 +4363,27 @@ function renderLibrary() {
         : `Same folder name, side by side. This row is “${folder.path}”.`);
       main.append(el('div', 'bookmark-why', folderWhy.join(language === 'zh' ? ' · ' : ' · ')));
       row.append(main);
+      const actions = el('div', 'bookmark-actions');
       const button = el('button', 'button subtle small-button', language === 'zh' ? '打开目录' : 'Open folder');
-      button.addEventListener('click', async () => { searchScopeOverride = false; $('#search-input').value = ''; $('#scope-select').value = folder.id; $('#scope-select').dataset.pendingScope = storedLibraryScope(folder.id); chrome.storage.local.set({ libraryScope: storedLibraryScope(folder.id) }).catch(() => {}); await updateScope(); }); row.append(button); container.append(row);
+      button.addEventListener('click', async () => { searchScopeOverride = false; $('#search-input').value = ''; $('#scope-select').value = folder.id; $('#scope-select').dataset.pendingScope = storedLibraryScope(folder.id); chrome.storage.local.set({ libraryScope: storedLibraryScope(folder.id) }).catch(() => {}); await updateScope(); });
+      const rename = el('button', 'button subtle small-button', language === 'zh' ? '重命名' : 'Rename');
+      rename.type = 'button';
+      rename.addEventListener('click', () => renameLibraryFolder(folder, rename));
+      if (folderRenameDrafts.has(folder.id)) {
+        const kept = el('input');
+        kept.type = 'text';
+        kept.maxLength = 80;
+        kept.value = folderRenameDrafts.get(folder.id);
+        kept.dataset.folderRename = folder.id;
+        kept.setAttribute('aria-label', language === 'zh' ? '目录新名字' : 'New folder name');
+        kept.addEventListener('input', () => folderRenameDrafts.set(folder.id, kept.value));
+        rename.before(kept);
+      }
+      const remove = el('button', 'button subtle small-button', language === 'zh' ? '删除目录' : 'Delete folder');
+      remove.type = 'button';
+      remove.addEventListener('click', () => deleteLibraryFolder(folder, remove));
+      actions.append(button, rename, remove);
+      row.append(actions); container.append(row);
     }
     if (matchedFolders.length > folderLimit) { const button = el('button', 'load-more', `${language === 'zh' ? '显示更多目录' : 'Show more folders'} (${folderLimit} / ${matchedFolders.length})`); button.addEventListener('click', () => { folderLimit += 50; renderLibrary(); }); container.append(button); }
   }
@@ -6464,6 +6487,155 @@ function libraryMoveControl(bookmark) {
   return actions;
 }
 
+async function renameLibraryFolder(folder, button) {
+  if (operationActive || !folder) return;
+  if (folder.managed || hasRule(folder, 'protect')) return toast(language === 'zh' ? '这个目录不能改名。这次没有改。' : 'This folder cannot be renamed. Nothing was changed.');
+  const host = button.parentElement;
+  let input = host?.querySelector('[data-folder-rename]');
+  if (!input) {
+    input = el('input');
+    input.type = 'text';
+    input.maxLength = 80;
+    input.value = folderRenameDrafts.get(folder.id) ?? (folder.title || '');
+    input.dataset.folderRename = folder.id;
+    input.setAttribute('aria-label', language === 'zh' ? '目录新名字' : 'New folder name');
+    input.addEventListener('input', () => folderRenameDrafts.set(folder.id, input.value));
+    button.before(input);
+    folderRenameDrafts.set(folder.id, input.value);
+    input.focus();
+    return;
+  }
+  folderRenameDrafts.set(folder.id, input.value);
+  const nextTitle = String(input.value || '').trim().slice(0, 80);
+  if (!nextTitle) return toast(language === 'zh' ? '先写下目录名。这次没有改。' : 'Type a folder name first. Nothing was changed.');
+  let currentFolder = folder;
+  let siblingFolders = allFolders;
+  let liveBookmarks = allBookmarks;
+  try {
+    const live = flattenBookmarks(await chrome.bookmarks.getTree());
+    const found = live.folders.find(item => item.id === folder.id);
+    if (found) currentFolder = found;
+    siblingFolders = live.folders;
+    liveBookmarks = live.bookmarks;
+  } catch { /* the confirm path checks the live tree again */ }
+  if (siblingFolders.some(item => item.id !== currentFolder.id && item.parentId === currentFolder.parentId && (item.title || '').trim() === nextTitle)) {
+    return toast(language === 'zh' ? '旁边已经有这个名字。这次没有改。' : 'A folder beside it already has this name. Nothing was changed.');
+  }
+  if (nextTitle === (currentFolder.title || '').trim()) return toast(language === 'zh' ? '名字没变。这次没有改。' : 'That is already the name. Nothing was changed.');
+  const inside = liveBookmarks.filter(item => item.parentId === currentFolder.id).length;
+  const nested = siblingFolders.filter(item => item.parentId === currentFolder.id).length;
+  const ask = language === 'zh'
+    ? `只改这个目录的名字。里面 ${inside} 条书签和 ${nested} 个子目录还在原来的位置。`
+    : `Only this folder name changes. ${inside} bookmark${inside === 1 ? '' : 's'} and ${nested} folder${nested === 1 ? '' : 's'} inside stay where they are.`;
+  if (!(await confirmAction({
+    title: language === 'zh' ? '重命名这个目录？' : 'Rename this folder?',
+    body: ask,
+    rows: [
+      { label: language === 'zh' ? '现在' : 'Now', value: currentFolder.title || currentFolder.path },
+      { label: language === 'zh' ? '改为' : 'To', value: nextTitle },
+      { label: language === 'zh' ? '位置' : 'Path', value: currentFolder.path },
+    ],
+  }))) return toast(t('canceled'));
+  button.disabled = true;
+  operationActive = true;
+  try {
+    await lockMutation(async () => {
+      const live = flattenBookmarks(await chrome.bookmarks.getTree());
+      const liveFolders = new Map(live.folders.map(item => [item.id, item]));
+      const current = liveFolders.get(folder.id);
+      if (!current || current.managed || current.path !== folder.path || effectiveRules(current, liveFolders, protectionRules).protect) throw new Error('gone');
+      if ([...liveFolders.values()].some(item => item.id !== current.id && item.parentId === current.parentId && (item.title || '').trim() === nextTitle)) throw new Error('taken');
+      await chrome.bookmarks.update(current.id, { title: nextTitle });
+    });
+    folderRenameDrafts.delete(folder.id);
+    await refresh();
+    toast(language === 'zh' ? `已改名为「${nextTitle}」。里面的书签还在。` : `Renamed to “${nextTitle}”. The bookmarks inside stayed.`);
+  } catch (error) {
+    const taken = String(error?.message || error) === 'taken';
+    toast(taken
+      ? (language === 'zh' ? '旁边已经有这个名字。这次没有改。' : 'A folder beside it already has this name. Nothing was changed.')
+      : (language === 'zh' ? '这个目录已经不在，或不能改名。这次没有改。' : 'That folder is gone or cannot be renamed. Nothing was changed.'));
+    await refresh();
+  } finally {
+    operationActive = false;
+    if (button.isConnected) button.disabled = false;
+  }
+}
+async function deleteLibraryFolder(folder, button) {
+  if (operationActive || !folder) return;
+  if (folder.managed || hasRule(folder, 'protect')) return toast(language === 'zh' ? '这个目录不能删除。这次没有删。' : 'This folder cannot be deleted. Nothing was deleted.');
+  let chain = [];
+  let liveFolder = null;
+  let bookmarkCount = 0;
+  try {
+    const tree = await chrome.bookmarks.getSubTree(folder.id);
+    const node = tree?.[0];
+    if (!node || node.url || node.unmodifiable) throw new Error('gone');
+    const live = flattenBookmarks(await chrome.bookmarks.getTree());
+    const liveFolders = new Map(live.folders.map(item => [item.id, item]));
+    liveFolder = liveFolders.get(folder.id);
+    if (!liveFolder || liveFolder.managed || liveFolder.path !== folder.path || effectiveRules(liveFolder, liveFolders, protectionRules).protect) throw new Error('gone');
+    const countNode = current => {
+      let bookmarks = 0;
+      let folders = current.id === folder.id ? 0 : 1;
+      for (const child of current.children || []) {
+        if (child.url) bookmarks += 1;
+        else {
+          const nested = countNode(child);
+          bookmarks += nested.bookmarks;
+          folders += nested.folders;
+        }
+      }
+      return { bookmarks, folders };
+    };
+    const counted = countNode(node);
+    bookmarkCount = counted.bookmarks;
+    chain = counted;
+  } catch {
+    return toast(language === 'zh' ? '这个目录已经不在。这次没有删。' : 'That folder is no longer here. Nothing was deleted.');
+  }
+  const empty = bookmarkCount === 0;
+  const title = empty
+    ? (language === 'zh' ? '删除这个空目录？' : 'Delete this empty folder?')
+    : (language === 'zh' ? '删除这个目录和里面的书签？' : 'Delete this folder and the bookmarks inside?');
+  const body = empty
+    ? (language === 'zh'
+      ? `「${liveFolder.title || liveFolder.path}」里面没有书签。${chain.folders ? `里面 ${chain.folders} 个空目录会一起删掉。` : ''}确认后才会删。`
+      : `“${liveFolder.title || liveFolder.path}” has no bookmarks.${chain.folders ? ` ${chain.folders} empty folder${chain.folders === 1 ? '' : 's'} inside go with it.` : ''} It is deleted only after you continue.`)
+    : (language === 'zh'
+      ? `这会删掉「${liveFolder.title || liveFolder.path}」和里面的 ${bookmarkCount} 条书签${chain.folders ? `、${chain.folders} 个子目录` : ''}。这些书签不会挪到别处。确认后才会删。`
+      : `This deletes “${liveFolder.title || liveFolder.path}” and the ${bookmarkCount} bookmark${bookmarkCount === 1 ? '' : 's'} inside${chain.folders ? `, plus ${chain.folders} folder${chain.folders === 1 ? '' : 's'}` : ''}. Those bookmarks are not moved somewhere else. Nothing is deleted until you continue.`);
+  if (!(await confirmAction({
+    title,
+    body,
+    rows: [
+      { label: language === 'zh' ? '目录' : 'Folder', value: liveFolder.path },
+      { label: language === 'zh' ? '书签' : 'Bookmarks', value: String(bookmarkCount) },
+    ],
+  }))) return toast(t('canceled'));
+  button.disabled = true;
+  operationActive = true;
+  try {
+    await lockMutation(async () => {
+      const again = await chrome.bookmarks.getSubTree(folder.id);
+      const node = again?.[0];
+      if (!node || node.url) throw new Error('gone');
+      const recount = current => (current.children || []).reduce((sum, child) => sum + (child.url ? 1 : recount(child)), 0);
+      if (recount(node) !== bookmarkCount) throw new Error('changed');
+      await chrome.bookmarks.removeTree(node.id);
+    });
+    await refresh();
+    toast(empty
+      ? (language === 'zh' ? `已删除空目录「${liveFolder.title}」。` : `Deleted the empty folder “${liveFolder.title}”.`)
+      : (language === 'zh' ? `已删除「${liveFolder.title}」。里面 ${bookmarkCount} 条书签一起删了，没有挪走。` : `Deleted “${liveFolder.title}”. ${bookmarkCount} bookmark${bookmarkCount === 1 ? '' : 's'} inside went with it and were not moved.`));
+  } catch {
+    toast(language === 'zh' ? '这个目录已经变了或不在了。这次没有删。' : 'That folder changed or is gone. Nothing was deleted.');
+    await refresh();
+  } finally {
+    operationActive = false;
+    if (button.isConnected) button.disabled = false;
+  }
+}
 async function createSearchFolder(name, parentId) {
   const title = String(name || '').trim().slice(0, 80);
   if (!title) return null;
@@ -6546,6 +6718,7 @@ async function moveSearchResults(shown, button, options = {}) {
       shown: previewCount,
       hidden: Math.max(0, ready.length - previewCount),
     }),
+    creating ? (language === 'zh' ? `先在当前目录里新建「${folderTitle}」，再把这些书签移进去。` : `This first makes “${folderTitle}” in the current folder, then moves these bookmarks into it.`) : '',
     already ? (language === 'zh' ? `另外 ${already} 条已经在这个目录，不会再移动。` : `${englishCount(already, 'bookmark')} already in that folder stays.`) : '',
   ].filter(Boolean).join('\n');
   if (!(await confirmAction({
