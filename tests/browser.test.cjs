@@ -39081,7 +39081,14 @@ test('selected rows from several folders move together, then undo puts them back
     await page.clickConfirm(true);
     await page.waitForFunction(() => {
       const text = document.querySelector('#toast')?.textContent || '';
-      return text.includes('已移动') || text.includes('移动了');
+      const settled = text.includes('已移动') || text.includes('移动了');
+      if (!settled) return false;
+      const found = {};
+      (function walk(node) {
+        if (node.url) found[node.id] = node.parentId;
+        for (const child of node.children || []) walk(child);
+      })(window.testTree[0]);
+      return found.oak === 'bin' && found.elm === 'bin' && found.reed === 'north' && found.pine === 'south';
     });
     const moved = await places();
     assert.equal(moved.found.oak, 'bin');
