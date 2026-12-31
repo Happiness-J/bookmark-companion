@@ -9751,7 +9751,8 @@ function confirmAction({ title, body = '', rows = [], titleKey = '', bodyKey = '
     for (const row of rows) {
       const term = el('dt', '', row.label || '');
       if (row.labelKey) term.dataset.i18n = row.labelKey;
-      const value = el('dd', '', row.value || '');
+      const shown = row.labelKey === 'titleLabel' && !String(row.value || '').trim() ? displayTitle({}) : (row.value || '');
+      const value = el('dd', '', shown);
       if (row.bookmarkId) value.dataset.confirmBookmark = row.bookmarkId;
       list.append(term, value);
     }

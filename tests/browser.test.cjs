@@ -45109,3 +45109,116 @@ test('page content persistence journey keeps fetch off when the write fails, the
     await session.close();
   }
 });
+
+test('blank title and long title confirm journey names the blank row, keeps the long title whole, and changes nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = `${'超长中文标题'.repeat(24)} ${'VeryLongEnglishTitle'.repeat(8)}`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'blank', title: '   ', url: 'https://titles.example/blank', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'long', title: longTitle, url: 'https://titles.example/long?q=1&x=2', parentId: 'shelf', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const row = title => page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const title = document.querySelector('#action-confirm dd');
+    const titleRect = title ? title.getBoundingClientRect() : null;
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      title: titleRect ? {
+        left: Math.round(titleRect.left),
+        right: Math.round(titleRect.right),
+        height: Math.round(titleRect.height),
+        scroll: title.scrollHeight,
+        client: title.clientHeight,
+        text: title.textContent,
+      } : null,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('#search-input').fill('titles.example');
+    const blank = row('No title');
+    const long = row(longTitle.slice(0, 12));
+    await blank.waitFor();
+    await long.waitFor();
+    assert.equal(await blank.locator('.bookmark-title').innerText(), 'No title');
+    assert.equal(await long.locator('.bookmark-title').innerText(), longTitle);
+    assert.equal(await blank.locator('[data-copy-bookmark="title"]').isDisabled(), true);
+    assert.equal(await long.locator('[data-copy-bookmark="title"]').isDisabled(), false);
+    const listed = await long.locator('.bookmark-title').evaluate(node => ({
+      text: node.textContent,
+      wrap: getComputedStyle(node).overflowWrap,
+      inside: node.getBoundingClientRect().right <= window.innerWidth + 2,
+    }));
+    assert.equal(listed.text, longTitle);
+    assert.equal(listed.wrap, 'anywhere');
+    assert.equal(listed.inside, true);
+
+    await blank.getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const blankDialog = await page.locator('#action-confirm').innerText();
+    assert.match(blankDialog, /Remove this bookmark/);
+    assert.match(blankDialog, /No title/);
+    assert.equal(blankDialog.includes('titles.example/blank'), false);
+    const blankBox = await measure();
+    assert.equal(blankBox.title.text, 'No title');
+    assert.ok(blankBox.overflow <= 1, `blank confirm overflow ${blankBox.overflow}`);
+    assert.ok(blankBox.card.right <= blankBox.view + 1 && blankBox.title.right <= blankBox.view + 1);
+    await page.clickConfirm(false);
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+
+    const select = long.locator('select.move-select');
+    await select.scrollIntoViewIfNeeded();
+    await select.focus();
+    await select.selectOption({ label: 'Bookmarks bar / Drawer' });
+    await page.locator('#action-confirm').waitFor();
+    const longDialog = await page.locator('#action-confirm').innerText();
+    assert.match(longDialog, /Move this bookmark/);
+    assert.match(longDialog, /Drawer/);
+    const longBox = await measure();
+    assert.equal(longBox.title.text, longTitle);
+    assert.ok(longBox.title.scroll > longBox.title.client, 'long title should stay scrollable instead of being clipped without a way to read it');
+    assert.ok(longBox.overflow <= 1, `long confirm overflow ${longBox.overflow}`);
+    assert.ok(longBox.card.left >= -1 && longBox.card.right <= longBox.view + 1);
+    assert.ok(longBox.card.top >= -1 && longBox.card.bottom <= longBox.height + 1);
+    assert.ok(longBox.title.right <= longBox.view + 1);
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /确认移动此书签/);
+    assert.match(zh, /Drawer/);
+    assert.equal((await measure()).title.text, longTitle);
+    await page.clickConfirm(false);
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.locator('#search-input').fill('');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /这个目录是空的/.test(document.querySelector('#library-list')?.textContent || ''));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('titles.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
