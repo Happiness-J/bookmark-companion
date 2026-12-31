@@ -41157,3 +41157,119 @@ test('protected bookmarks stay out of bulk moves, deletes and suggestions, keep 
     await session.close();
   }
 });
+
+test('no-check rule journey leaves the locked folder unopened, names that count, and checks it after the rule is gone', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const hits = [];
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'locked', title: 'Locked page', url: 'http://nocheck.example/locked', parentId: 'shelf', index: 0, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'openA', title: 'Open one', url: 'http://nocheck.example/one', parentId: 'drawer', index: 0, dateAdded: 2 },
+      { id: 'openB', title: 'Open two', url: 'http://nocheck.example/two', parentId: 'drawer', index: 1, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  await page.addInitScript(() => {
+    window.chrome = window.chrome || {};
+    window.chrome.runtime = window.chrome.runtime || {};
+    window.chrome.runtime.id = 'testextension';
+    window.__BOOKMARK_COMPANION_TEST_EXTENSION__ = 'testextension';
+  });
+  await page.route('http://nocheck.example/**', async route => {
+    const url = new URL(route.request().url());
+    hits.push({ path: url.pathname, method: route.request().method() });
+    return route.fulfill({ status: 204, body: '' });
+  });
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const row = title => page.locator('#health-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: title }) });
+  try {
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      const stub = window.fetch;
+      const native = window.__nativeFetch;
+      window.fetch = (url, options) => String(url).includes('nocheck.example') ? native(url, options) : stub(url, options);
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-noCheck').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved'));
+    assert.equal(await page.evaluate(() => Boolean(window.testData.protectionRules?.shelf?.noCheck)), true);
+
+    await page.locator('[data-view="library"]').click();
+    const lockedLibrary = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Locked page' }) });
+    await lockedLibrary.waitFor();
+    assert.match(await lockedLibrary.innerText(), /This site is not contacted/);
+
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const dialog = page.locator('#health-confirm');
+    await dialog.waitFor();
+    const dialogText = await dialog.innerText();
+    assert.match(dialogText, /look at 2 bookmarks/);
+    assert.match(dialogText, /This scope has 3 bookmarks/);
+    assert.match(dialogText, /1 bookmark says this site is not contacted/);
+    assert.match(dialogText, /not part of the 2 bookmarks above/);
+    await dialog.locator('[data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('这次会查看 2 条'));
+    const chinese = await dialog.innerText();
+    assert.match(chinese, /这个范围一共 3 条/);
+    assert.match(chinese, /其中 1 条写了不访问这个网站/);
+    assert.match(chinese, /也不算进上面的 2 条/);
+    await dialog.locator('[data-confirm-language]').click();
+    await page.waitForFunction(() => (document.querySelector('#health-confirm')?.innerText || '').includes('look at 2 bookmarks'));
+    await dialog.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => /Check finished/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 20000 });
+    const finished = await page.locator('#check-progress').innerText();
+    assert.match(finished, /Looked at 2 bookmarks, and every one answered, with none skipped or left unchecked/);
+    assert.match(finished, /This check did not delete a bookmark/);
+    await row('Open one').waitFor();
+    await row('Open two').waitFor();
+    assert.equal(await row('Locked page').count(), 0);
+    assert.deepEqual(hits.map(item => item.path).sort(), ['/one', '/two']);
+    assert.equal(hits.some(item => item.path === '/locked'), false);
+    const afterCheck = await places();
+    assert.equal(afterCheck.locked, 'shelf');
+    assert.equal(afterCheck.openA, 'drawer');
+    assert.equal(afterCheck.openB, 'drawer');
+
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-noCheck').uncheck();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('no rule now'));
+    await page.locator('[data-view="health"]').click();
+    await page.locator('#check-links').click();
+    const again = page.locator('#health-confirm');
+    await again.waitFor();
+    const againText = await again.innerText();
+    assert.match(againText, /look at 3 bookmarks/);
+    assert.equal(/this site is not contacted/.test(againText), false);
+    await again.getByRole('button', { name: 'Continue the check' }).click();
+    await page.waitForFunction(() => /Check finished/.test(document.querySelector('#check-progress')?.textContent || ''), null, { timeout: 20000 });
+    const second = await page.locator('#check-progress').innerText();
+    assert.match(second, /Looked at 1 bookmark, skipped 2 bookmarks, could not check 0 bookmarks/);
+    assert.match(second, /This check did not delete a bookmark/);
+    await row('Locked page').waitFor();
+    assert.equal(hits.filter(item => item.path === '/locked').length, 1);
+    assert.deepEqual(hits.map(item => item.path).sort(), ['/locked', '/one', '/two']);
+    assert.equal((await places()).locked, 'shelf');
+
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.filter(url => !url.startsWith('http://nocheck.example/')).every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});

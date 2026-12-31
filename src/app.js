@@ -9687,8 +9687,11 @@ function healthConfirmSnapshot() {
   const plan = healthRunPlan(eligible);
   const imported = importNotice ? importScopeFacts(importNotice.change) : null;
   const alreadyChecked = scopedBookmarks.filter(item => !hasRule(item, 'noCheck') && readableHealthCheck(checks[item.id]) && checks[item.id].status !== 'not-checked').length;
+  const notContacted = scopedBookmarks.filter(item => hasRule(item, 'noCheck')).length;
   return {
     scope: libraryScopeName(),
+    scopeTotal: scopedBookmarks.length,
+    notContacted,
     eligible,
     planned: plan.planned,
     beyondLimit: plan.beyondLimit,
@@ -9735,13 +9738,22 @@ function healthConfirmCopy(snapshot = healthConfirmSnapshot()) {
     : '';
   const duplicateNote = healthDuplicateKeepCopy(snapshot.duplicates);
   const inboxMarks = inboxHealthMarkCopy(snapshot.inboxMarks);
+  const scopeTotal = Math.max(0, Number(snapshot.scopeTotal) || 0);
+  const notContacted = Math.max(0, Number(snapshot.notContacted) || 0);
+  const ruleNote = notContacted
+    ? (language === 'zh'
+      ? `这个范围一共 ${scopeTotal} 条。其中 ${notContacted} 条写了不访问这个网站，这次不打开，也不算进上面的 ${plan.planned} 条。`
+      : `This scope has ${englishCount(scopeTotal, 'bookmark')}. ${englishCount(notContacted, 'bookmark')} ${notContacted === 1 ? 'says' : 'say'} this site is not contacted, so ${notContacted === 1 ? 'it is' : 'they are'} not opened and ${notContacted === 1 ? 'is' : 'are'} not part of the ${englishCount(plan.planned, 'bookmark')} above.`)
+    : '';
   return `${t('confirmHealth', { scope: snapshot.scope, count: language === 'zh' ? plan.planned : englishCount(plan.planned, 'bookmark') })}${limitNote ? `
 
 ${limitNote}` : ''}${importNote ? `
 
 ${importNote}` : ''}${searchNote ? `
 
-${searchNote}` : ''}
+${searchNote}` : ''}${ruleNote ? `
+
+${ruleNote}` : ''}
 
 ${duplicateNote}
 
