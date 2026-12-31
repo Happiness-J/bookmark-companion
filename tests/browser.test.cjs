@@ -43594,3 +43594,84 @@ test('narrow search move layout journey keeps the listed-result tools and confir
     await session.close();
   }
 });
+
+
+test('folder-name search filter journey lists the matching folder beside only the new bookmark, then drops that folder when the search clears', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 0, children: [
+      { id: 'fresh', title: 'Plain fresh page', url: 'https://folder-filter.example/fresh', parentId: 'shelf', index: 0, dateAdded: cutoff + 4 },
+      { id: 'old', title: 'Plain old page', url: 'https://folder-filter.example/old', parentId: 'shelf', index: 1, dateAdded: cutoff - 8 },
+    ] },
+    { id: 'drawer', title: 'Other drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://folder-filter.example/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 6 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort());
+  const places = () => page.evaluate(() => {
+    const found = [];
+    (function walk(node) {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title });
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    const before = await places();
+    await page.evaluate(since => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({ language: 'en', newBookmarksSince: since, newOnly: true }));
+    }, cutoff);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.deepEqual(await titles(), ['Aside page', 'Plain fresh page']);
+    await page.locator('#search-input').fill('cedar');
+    await page.waitForFunction(() => {
+      const books = [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent);
+      const folders = [...document.querySelectorAll('#library-list .bookmark-row')].filter(row => !row.querySelector('a.bookmark-title')).map(row => row.querySelector('.bookmark-title')?.textContent || '');
+      return books.join('|') === 'Plain fresh page' && folders.join('|') === 'Cedar shelf';
+    });
+    assert.deepEqual(await titles(), ['Plain fresh page']);
+    const listed = await page.locator('#library-list').innerText();
+    assert.equal(listed.includes('Plain old page'), false);
+    assert.equal(listed.includes('Aside page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 1 of 1/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /added since access, in every folder/);
+    assert.equal(await page.locator('#library-sort').isDisabled(), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    assert.deepEqual(await titles(), ['Plain fresh page']);
+    assert.match(await page.locator('#library-list').innerText(), /Cedar shelf/);
+    assert.match(await page.locator('#library-count').innerText(), /显示 1 \/ 共 1/);
+    assert.match(await page.locator('#library-count').innerText(), /授权后新添加/);
+    await page.locator('#search-input').fill('missing-folder');
+    await page.waitForFunction(() => (document.querySelector('#library-list .empty')?.textContent || '').includes('missing-folder'));
+    const empty = await page.locator('#library-list .empty').innerText();
+    assert.match(empty, /没有匹配/);
+    assert.match(empty, /授权后新添加/);
+    assert.match(empty, /搜索词「missing-folder」/);
+    assert.equal(empty.includes('Cedar shelf'), false);
+    assert.equal(await page.locator('#library-list a.bookmark-title').count(), 0);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    await page.getByRole('button', { name: '清空搜索' }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Aside page|Plain fresh page');
+    assert.equal(await page.locator('#search-input').inputValue(), '');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain old page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /显示 2 \/ 共 3/);
+    await page.locator('#new-only').uncheck();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Aside page|Plain fresh page|Plain old page');
+    assert.equal(await page.locator('#new-only').isChecked(), false);
+    assert.match(await page.locator('#library-count').innerText(), /3 条书签/);
+    assert.equal((await page.locator('#library-count').innerText()).includes('授权后新添加'), false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('folder-filter.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
