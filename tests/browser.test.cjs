@@ -42604,3 +42604,70 @@ test('duplicate detection journey splits exact and near matches, leaves lookalik
     await session.close();
   }
 });
+
+test('search sort combo journey pauses folder order while a search is typed, keeps added-since after the folder widens, and restores that order when the search clears', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 0, children: [
+      { id: 'aside', title: 'Maple aside page', url: 'https://sortcombo.example/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 6 },
+    ] },
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 1, children: [
+      { id: 'old', title: 'Maple old page', url: 'https://sortcombo.example/old', parentId: 'shelf', index: 0, dateAdded: cutoff - 8 },
+      { id: 'fresh', title: 'Maple fresh page', url: 'https://sortcombo.example/fresh', parentId: 'shelf', index: 1, dateAdded: cutoff + 4 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent));
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]).sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    await page.evaluate(since => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({ language: 'en', newBookmarksSince: since, librarySort: 'folder' }));
+    }, cutoff);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.value === 'folder' && document.querySelector('#library-sort')?.disabled === false);
+    assert.deepEqual(await titles(), ['Maple fresh page', 'Maple old page', 'Maple aside page']);
+    assert.match(await page.locator('#library-list .list-label').first().innerText(), /By folder/);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).join('|') === 'Maple fresh page|Maple old page');
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#library-sort').isDisabled(), false);
+    await page.locator('#search-input').fill('maple');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === true && document.querySelectorAll('#library-list a.bookmark-title').length === 3);
+    assert.deepEqual((await titles()).sort(), ['Maple aside page', 'Maple fresh page', 'Maple old page']);
+    assert.equal((await page.locator('#library-list').innerText()).includes('By folder'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 3 of 3/);
+    assert.match(await page.locator('#library-count').innerText(), /closest match/);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Searching every bookmark/);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.match(await page.locator('#library-sort').getAttribute('title'), /Clear the search to use that order again/);
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Maple aside page|Maple fresh page');
+    assert.equal((await page.locator('#library-list').innerText()).includes('Maple old page'), false);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 2 of 2/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    assert.match(await page.locator('#library-count').innerText(), /closest match/);
+    assert.equal(await page.locator('#library-sort').isDisabled(), true);
+    assert.equal(await page.locator('#library-sort').inputValue(), 'folder');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#library-sort')?.disabled === false && document.querySelector('#new-only')?.checked === true);
+    assert.deepEqual(await titles(), ['Maple fresh page']);
+    assert.match(await page.locator('#library-list .list-label').first().innerText(), /By folder/);
+    assert.match(await page.locator('#library-count').innerText(), /Showing 1 of 3/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    assert.equal((await page.locator('#library-count').innerText()).includes('closest match'), false);
+    assert.equal(await page.locator('#library-sort').getAttribute('title'), '');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
