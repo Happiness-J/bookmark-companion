@@ -319,6 +319,18 @@ function retryStorageWrite(kind) {
   }
   if (kind === 'profile') return $('#save-profile')?.click();
   if (kind === 'profile-delete') return $('#delete-profile')?.click();
+  if (kind === 'rule') {
+    const select = $('#protected-folder');
+    if (select && pending?.id) select.value = pending.id;
+    if (pending?.checks) {
+      for (const rule of RULES) {
+        const box = $(`#rule-${rule}`);
+        if (box) box.checked = Boolean(pending.checks[rule]);
+      }
+    }
+    rememberProtectionDraft();
+    return $('#save-protection')?.click();
+  }
   if ((kind === 'summary' || kind === 'note' || kind === 'tags') && pending?.id) {
     const opened = pending.opened ?? '';
     const field = kind === 'summary' ? 'openedSummary' : kind === 'note' ? 'openedNote' : 'openedTags';
@@ -11222,9 +11234,15 @@ $('#save-protection').addEventListener('click',async()=>{
     renderInbox();
     render();
   } catch (error) {
-    toast(error?.message === 'busy'
-      ? (language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.')
-      : storageFailureText(error, 'rule'));
+    if (error?.message === 'busy') {
+      toast(language === 'zh' ? '整理正在进行，请稍后保存。' : 'A move is in progress. Try again later.');
+      return;
+    }
+    const pending = pendingStorageRetry?.kind === 'rule' ? pendingStorageRetry : null;
+    const started = pending?.scope ? { scopeId: pending.scopeId, scope: pending.scope } : analysisScopeNow();
+    pendingStorageRetry = { kind: 'rule', id, checks: values, scopeId: started.scopeId, scope: started.scope };
+    const failed = markStorageFailure(error, 'rule', 'rule', started.scopeId, started.scope);
+    if (failed) failed.dataset.toastKey = 'ruleWriteFailed';
   }
 });
 $('#save-profile').addEventListener('click',async()=>{

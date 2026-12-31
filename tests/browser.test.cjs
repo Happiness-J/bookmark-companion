@@ -44254,3 +44254,84 @@ test('assigned shortcut copy focus journey keeps the key after an open failure, 
     await session.close();
   }
 });
+
+test('folder rule save journey keeps the failed write on the folder it started, then one retry saves only that rule', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://rule-save.example/guide', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://rule-save.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await page.locator('#library-list .bookmark-row').first().waitFor();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('1'));
+    const before = await places();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').check();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'protectionRules')) {
+          window.ruleWrites = (window.ruleWrites || 0) + 1;
+          if (window.ruleWrites === 1) throw new Error('write failed');
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => /This folder rule was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /This folder rule was not saved/);
+    assert.match(failed, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.equal(failed.includes('All bookmarks'), false);
+    assert.equal(failed.includes('Drawer'), false);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'rule');
+    assert.equal(await page.locator('#rule-protect').isChecked(), true);
+    assert.equal(await page.evaluate(() => window.testData.protectionRules?.shelf || null), null);
+    assert.deepEqual(await places(), before);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#protected-folder').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /这条目录规则这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /这条目录规则这次没有写上/);
+    assert.match(zh, /这句属于开始时的「Bookmarks bar \/ Shelf」，不是现在下拉框里的范围/);
+    assert.equal(zh.includes('全部书签'), false);
+    assert.equal(zh.includes('All bookmarks'), false);
+    assert.equal(zh.includes('Drawer'), false);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#rule-protect').isChecked(), false);
+    await page.locator('#protected-folder').selectOption('shelf');
+    assert.equal(await page.locator('#rule-protect').isChecked(), true);
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => Boolean(window.testData.protectionRules?.shelf?.protect) && !window.testData.protectionRules?.drawer);
+    assert.equal(await page.evaluate(() => window.ruleWrites), 2);
+    assert.deepEqual(await page.evaluate(() => window.testData.protectionRules.shelf), { protect: true, noCloud: false, noCheck: false, noSearch: false });
+    assert.equal(await page.evaluate(() => window.testData.protectionRules.drawer || null), null);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    assert.equal(await page.locator('#rule-protect').isChecked(), true);
+    await page.locator('#protected-folder').selectOption('drawer');
+    assert.equal(await page.locator('#rule-protect').isChecked(), false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('rule-save.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
