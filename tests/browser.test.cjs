@@ -41960,6 +41960,121 @@ test('organize tidy journey keeps a canceled move selected, records one empty fo
   } finally { await session.close(); }
 });
 
+test('batch analyze entry journey names a missing setup, a bad address, a refused provider and a service error without sending bookmarks', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://sample.test/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'aside', title: 'Aside page', url: 'https://sample.test/aside', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://sample.test/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        if (href.startsWith('http://127.0.0.1:9/')) return Promise.resolve(new Response('no', { status: 500 }));
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => /still missing/.test(document.querySelector('#ai-status')?.textContent || '') && /Nothing was sent/.test(document.querySelector('#toast')?.textContent || ''));
+    const missing = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()} ${await page.locator('#start-analysis').innerText()}`;
+    assert.match(missing, /address, model and key are still missing/);
+    assert.match(missing, /Fill in whichever is empty/);
+    assert.match(missing, /Nothing was sent/);
+    assert.match(missing, /Start batch analysis/);
+    assert.equal((missing.match(/still missing/g) || []).length, 2);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#ai-endpoint').fill('ftp://model.example/v1');
+    await page.locator('#ai-model').fill('batch-model');
+    await page.locator('#ai-key').fill('batch-fake-key');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => /not a usable http/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const badAddress = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(badAddress, /not a usable http/);
+    assert.match(badAddress, /Nothing was sent/);
+    assert.equal(badAddress.includes('batch-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    const asked = await page.locator('#action-confirm').innerText();
+    assert.match(asked, /Start this analysis/);
+    assert.match(asked, /2 bookmarks/);
+    assert.match(asked, /Guide page|Shelf/);
+    assert.equal(asked.includes('Other page'), false);
+    assert.equal(asked.includes('batch-fake-key'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => !document.querySelector('#action-confirm'));
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.evaluate(() => { window.permissionDecision = false; window.permissionRequests = []; });
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /does not start/.test(document.querySelector('#analysis-progress')?.textContent || ''));
+    const refused = `${await page.locator('#analysis-progress').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(refused, /this analysis does not start/);
+    assert.match(refused, /“Shelf” has 2 bookmarks/);
+    assert.match(refused, /2 bookmarks can be analyzed/);
+    assert.match(refused, /this run would send 2 bookmarks/);
+    assert.match(refused, /0 bookmarks stay unsent/);
+    assert.match(refused, /No title, address or folder was sent/);
+    assert.match(refused, /Page text was not going to be fetched/);
+    assert.match(refused, /No bookmark was moved or deleted/);
+    assert.equal(/3 bookmarks/.test(refused), false);
+    assert.equal(refused.includes('batch-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => (window.permissionRequests || []).length), 1);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.evaluate(() => { window.permissionDecision = true; });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /这次分析不开始/.test(document.querySelector('#analysis-progress')?.textContent || ''));
+    const refusedZh = `${await page.locator('#analysis-progress').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(refusedZh, /当前范围「Shelf」有 2 条/);
+    assert.match(refusedZh, /其中可分析 2 条/);
+    assert.match(refusedZh, /这次会发送 2 条/);
+    assert.match(refusedZh, /不发送 0 条/);
+    assert.match(refusedZh, /这次本来就不抓网页正文/);
+    assert.match(refusedZh, /书签没有移动或删除/);
+    assert.equal(/3 条/.test(refusedZh), false);
+    await page.locator('#ai-key').fill('batch-fake-key');
+    await page.locator('#start-analysis').click();
+    await page.locator('#action-confirm').waitFor();
+    const askedZh = await page.locator('#action-confirm').innerText();
+    assert.match(askedZh, /2 条/);
+    assert.equal(askedZh.includes('batch-fake-key'), false);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /服务返回了错误|失败/.test(document.querySelector('#analysis-failures')?.textContent || document.querySelector('#analysis-progress')?.textContent || ''));
+    const failed = `${await page.locator('#analysis-progress').innerText()} ${await page.locator('#analysis-failures').innerText()}`;
+    assert.match(failed, /服务返回了错误/);
+    assert.match(failed, /没有移动，也没有删除/);
+    assert.equal(failed.includes('batch-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 1);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    assert.equal(overflow, false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
 test('other bookmarks root round trip journey keeps that root out of the file, then lands the copy on the bookmarks bar', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [
     { id: '1', title: 'Bookmarks bar', parentId: '0', index: 0, children: [
