@@ -41024,3 +41024,136 @@ test('activity undo order journey restores a delete, a move and an empty folder 
     await session.close();
   }
 });
+
+test('protected bookmarks stay out of bulk moves, deletes and suggestions, keep the rule after a refresh, and become movable again once un-protected', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 120000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'held', title: 'Held page', url: 'https://site.example/held', parentId: 'shelf', index: 0, dateAdded: 5 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'twinA', title: 'Twin A page', url: 'https://site.example/twinA', parentId: 'drawer', index: 0, dateAdded: 4 },
+      { id: 'twinB', title: 'Twin B page', url: 'https://site.example/twinB', parentId: 'drawer', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'pile', title: 'Pile', parentId: '1', index: 2, children: [
+      { id: 'free1', title: 'Free one', url: 'https://free.example/free1', parentId: 'pile', index: 0, dateAdded: 2 },
+      { id: 'free2', title: 'Free two', url: 'https://free.example/free2', parentId: 'pile', index: 1, dateAdded: 1 },
+    ] },
+    { id: 'solo', title: 'Solo', parentId: '1', index: 3, children: [
+      { id: 'free3', title: 'Free three', url: 'https://free.example/free3', parentId: 'solo', index: 0, dateAdded: 6 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 4, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    // 1. Protect Shelf through the settings UI (persists the rule).
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('Saved'));
+
+    // 2. Refresh: the rule survives and still blocks the held bookmark.
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#search-input').fill('site.example');
+    await page.waitForFunction(() => {
+      const count = document.querySelector('#library-count')?.textContent || '';
+      return count.includes('Showing 3 of 3') && count.includes('1 bookmark in this filter cannot be moved or removed');
+    });
+    const heldRow = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'Held page' }) });
+    assert.match(await heldRow.innerText(), /Cannot be moved or removed/);
+    assert.equal(await page.evaluate(() => Boolean(window.testData.protectionRules?.shelf?.protect)), true);
+
+    // 3. Organize: the unprotected candidate is listed, the protected one is not.
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.textContent || '').includes('Free three'));
+    const organizeText = await page.locator('#organize-list').innerText();
+    assert.match(organizeText, /Free three/);
+    assert.equal(organizeText.includes('Held page'), false);
+
+    // 4. Bulk move of the listed search results leaves the protected one behind.
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('site.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Choose a destination folder first'));
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    const moveDialog = await page.locator('#action-confirm').innerText();
+    assert.match(moveDialog, /2 bookmarks can move/);
+    assert.match(moveDialog, /1 bookmark cannot be moved or removed and stay/);
+    assert.match(moveDialog, /Held page/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const found = {};
+      (function walk(node) { if (node.url) found[node.id] = node.parentId; for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found.twinA === 'bin' && found.twinB === 'bin' && found.held === 'shelf';
+    });
+    const afterMove = await places();
+    assert.equal(afterMove.twinA, 'bin');
+    assert.equal(afterMove.twinB, 'bin');
+    assert.equal(afterMove.held, 'shelf');
+    assert.match(await page.locator('#toast').innerText(), /Left 1 bookmark/);
+
+    // 5. Bulk delete of the listed results removes the movable ones, keeps the protected one.
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    await page.locator('#search-delete-listed').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    const deleteDialog = await page.locator('#action-confirm').innerText();
+    assert.match(deleteDialog, /removes 2 bookmarks/);
+    assert.match(deleteDialog, /1 bookmark cannot be moved or removed and stay/);
+    assert.match(deleteDialog, /Held page/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const found = {};
+      (function walk(node) { if (node.url) found[node.id] = node.parentId; for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found.held === 'shelf' && !('twinA' in found) && !('twinB' in found);
+    });
+    const afterDelete = await places();
+    assert.equal(afterDelete.held, 'shelf');
+    assert.ok(!('twinA' in afterDelete));
+    assert.ok(!('twinB' in afterDelete));
+
+    // 6. Un-protect: the held bookmark is a normal target again and moves.
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('shelf');
+    await page.locator('#rule-protect').uncheck();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => (document.querySelector('#protection-status')?.textContent || '').includes('no rule now'));
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#search-input').fill('site.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 1 of 1'));
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('Choose a destination folder first'));
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor({ state: 'visible' });
+    const reopenDialog = await page.locator('#action-confirm').innerText();
+    assert.match(reopenDialog, /1 bookmark can move/);
+    assert.match(reopenDialog, /0 bookmarks cannot be moved or removed and stay/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => {
+      const found = {};
+      (function walk(node) { if (node.url) found[node.id] = node.parentId; for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found.held === 'bin';
+    });
+    assert.equal((await places()).held, 'bin');
+
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+  } finally {
+    await session.close();
+  }
+});
