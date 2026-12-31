@@ -43311,6 +43311,82 @@ test('summary edit journey keeps a canceled draft off the bookmark, clears only 
   }
 });
 
+test('duplicate default keep journey checks the first row, not the oldest, and keeps host case apart from path case', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'older', title: 'Older page', url: 'https://dup-keep.example/page', parentId: 'shelf', index: 0, dateAdded: 1 },
+      { id: 'host', title: 'Host page', url: 'https://DUP-KEEP.example/page', parentId: 'shelf', index: 1, dateAdded: 4 },
+      { id: 'path', title: 'Path page', url: 'https://dup-keep.example/Page', parentId: 'shelf', index: 2, dateAdded: 9 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'alone', title: 'Alone page', url: 'https://dup-keep.example/only', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]).sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const checkedTitle = card => card.evaluate(node => {
+    const row = node.querySelector('.bookmark-row:has(input[type="radio"]:checked)');
+    return (row?.querySelector('.bookmark-title')?.textContent || '').trim();
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    assert.match(list, /Exact duplicate · 2/);
+    assert.match(list, /not the earliest one saved/);
+    assert.match(list, /Capital letters in the site name still match/);
+    assert.match(list, /capital letter in the path/);
+    assert.equal(list.includes('Possible duplicate'), false);
+    assert.equal(list.includes('Path page'), false);
+    assert.equal(list.includes('Alone page'), false);
+    const exact = page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' });
+    const titles = await exact.locator('.bookmark-title').allInnerTexts();
+    assert.deepEqual(titles.map(item => item.trim()), ['Older page', 'Host page']);
+    assert.equal(await checkedTitle(exact), 'Older page');
+    assert.equal(await exact.locator('.bookmark-row', { hasText: 'Older page' }).getByRole('radio', { name: 'Keep this one' }).isChecked(), true);
+    assert.equal(await exact.locator('.bookmark-row', { hasText: 'Host page' }).getByRole('radio', { name: 'Keep this one' }).isChecked(), false);
+    assert.equal(await exact.getByRole('radio', { name: 'Keep this one' }).count(), 2);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /No duplicate groups in this scope/.test(document.querySelector('#duplicates-list')?.textContent || ''));
+    assert.equal(await page.locator('.duplicate-group').count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.equal(await checkedTitle(page.locator('.duplicate-group').filter({ hasText: 'Exact duplicate' })), 'Older page');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /完全重复 · 2/);
+    assert.match(zh, /不是最早添加的/);
+    assert.match(zh, /网站名的大小写仍算一样/);
+    assert.match(zh, /路径里的大小写/);
+    assert.equal(zh.includes('可能重复'), false);
+    assert.equal(zh.includes('Path page'), false);
+    assert.equal(zh.includes('Alone page'), false);
+    assert.equal(await checkedTitle(page.locator('.duplicate-group').filter({ hasText: '完全重复' })), 'Older page');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /完全重复 · 2/);
+    assert.equal(await checkedTitle(page.locator('.duplicate-group').filter({ hasText: '完全重复' })), 'Older page');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('dup-keep.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('sort persistence journey keeps the previous order when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
