@@ -40416,3 +40416,112 @@ test('analysis scope choice stays through language, theme and a failed connectio
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('bulk organize filter counts the listed rows, skips a protected bookmark, and a canceled confirm moves nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'loose', title: 'Loose', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak guide', url: 'https://guide.example/oak', parentId: 'loose', index: 0 },
+      { id: 'elm', title: 'Elm guide', url: 'https://guide.example/elm', parentId: 'loose', index: 1 },
+      { id: 'held', title: 'Held guide', url: 'https://guide.example/held', parentId: 'loose', index: 2 },
+      { id: 'other', title: 'Other page', url: 'https://other.example/page', parentId: 'loose', index: 3 },
+    ] },
+    { id: 'home', title: 'Home', parentId: '1', index: 1, children: [
+      { id: 'anchor', title: 'Anchor guide', url: 'https://guide.example/anchor', parentId: 'home', index: 0 },
+      { id: 'second', title: 'Second guide', url: 'https://guide.example/second', parentId: 'home', index: 1 },
+      { id: 'third', title: 'Third guide', url: 'https://guide.example/third', parentId: 'home', index: 2 },
+      { id: 'fourth', title: 'Fourth guide', url: 'https://guide.example/fourth', parentId: 'home', index: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 2, children: [
+      { id: 'aside', title: 'Aside guide', url: 'https://guide.example/aside', parentId: 'drawer', index: 0 },
+    ] },
+  ] }] }];
+  const places = page => page.evaluate(() => {
+    const found = [];
+    (function walk(node) {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, index: node.index, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.locator('#organize-list .bookmark-title').allTextContents();
+  try {
+    const before = await places(page);
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('loose');
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list .bookmark-row').length === 3);
+    const looseTitles = await titles();
+    assert.deepEqual(looseTitles.sort(), ['Elm guide', 'Held guide', 'Oak guide']);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Other page'), false);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Aside guide'), false);
+    assert.match(await page.locator('#organize-count').innerText(), /3 suggestions/);
+    assert.match(await page.locator('#suggestion-count').innerText(), /^3$/);
+    const listedRows = await page.locator('#organize-list .bookmark-row').count();
+    assert.equal(listedRows, 3);
+    await page.locator('#select-shown-suggestions').click();
+    await page.waitForFunction(() => /3 of 3 selected in this filter/.test(document.querySelector('#suggestion-selection')?.textContent || ''));
+    const selectedLine = await page.locator('#suggestion-selection').innerText();
+    assert.match(selectedLine, /3 listed/);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), listedRows);
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#protected-folder').selectOption('loose');
+    await page.locator('#rule-protect').check();
+    await page.locator('#save-protection').click();
+    await page.waitForFunction(() => window.testData?.protectionRules?.loose?.protect === true).catch(async error => {
+      const dump = await page.evaluate(() => ({
+        status: document.querySelector('#protection-status')?.textContent || '',
+        rules: window.testData?.protectionRules || null,
+        toast: document.querySelector('#toast')?.textContent || '',
+        folder: document.querySelector('#protected-folder')?.value || '',
+        checked: document.querySelector('#rule-protect')?.checked === true,
+      }));
+      throw new Error(error.message + ' ' + JSON.stringify(dump));
+    });
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => /0 suggestions/.test(document.querySelector('#organize-count')?.textContent || ''));
+    const skipped = await page.locator('#organize-count').innerText();
+    assert.match(skipped, /0 suggestions/);
+    assert.match(skipped, /4 more cannot be moved or removed/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Held guide'), false);
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list .bookmark-row').length === 1 && (document.querySelector('#organize-list .bookmark-title')?.textContent || '') === 'Aside guide');
+    const widened = await page.locator('#organize-count').innerText();
+    assert.match(widened, /1 suggestion/);
+    assert.match(widened, /4 more cannot be moved or removed/);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Oak guide'), false);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Held guide'), false);
+    await page.locator('#organize-list input[type="checkbox"]').check();
+    await page.waitForFunction(() => /1 of 1 selected in this filter/.test(document.querySelector('#suggestion-selection')?.textContent || ''));
+    await page.locator('#apply-suggestions').click();
+    const confirm = page.locator('#action-confirm');
+    await confirm.waitFor();
+    const ask = await confirm.innerText();
+    assert.match(ask, /Move 1 bookmark\?/);
+    assert.match(ask, /Aside guide/);
+    assert.match(ask, /4 bookmarks cannot be moved or removed and stay/);
+    assert.doesNotMatch(ask, /Oak guide|Elm guide|Held guide/);
+    await confirm.getByRole('button', { name: 'Not now', exact: true }).click();
+    await page.waitForFunction(() => /Nothing was moved/.test(document.querySelector('#toast')?.textContent || ''));
+    const canceled = await page.locator('#toast').innerText();
+    assert.match(canceled, /Nothing was moved/);
+    assert.match(canceled, /4 bookmarks cannot be moved or removed and stay/);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.equal(await page.locator('#organize-list input[type="checkbox"]:checked').count(), 1);
+    assert.deepEqual(await places(page), before);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('all');
+    await page.waitForFunction(() => (document.querySelector('#organize-list .bookmark-title')?.textContent || '') === 'Aside guide');
+    const afterReload = await page.locator('#organize-count').innerText();
+    assert.match(afterReload, /1 suggestion/);
+    assert.match(afterReload, /4 more cannot be moved or removed/);
+    assert.equal((await page.locator('#organize-list').innerText()).includes('Oak guide'), false);
+    assert.deepEqual(await places(page), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
