@@ -46979,3 +46979,78 @@ test('language persistence journey keeps the previous language when the write fa
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+
+test('long title delete confirm journey keeps the whole title readable, cancels without removing it, and stays in Chinese', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = `${'超长中文标题'.repeat(24)} ${'VeryLongEnglishTitle'.repeat(8)}`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'long', title: longTitle, url: 'https://long-delete.example/page?q=1&x=2', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://long-delete.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const doc = document.documentElement;
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const title = document.querySelector('#action-confirm dd');
+    const titleRect = title ? title.getBoundingClientRect() : null;
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right) } : null,
+      title: title ? {
+        text: title.textContent,
+        right: titleRect ? Math.round(titleRect.right) : 0,
+        scroll: title.scrollHeight,
+        client: title.clientHeight,
+      } : null,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('#search-input').fill('long-delete.example/page');
+    const row = page.locator('#library-list .bookmark-row', { has: page.locator('.bookmark-title', { hasText: longTitle.slice(0, 12) }) });
+    await row.waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.equal(await row.locator('.bookmark-title').innerText(), longTitle);
+    await row.getByRole('button', { name: 'Remove bookmark' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /Remove this bookmark/);
+    const box = await measure();
+    assert.equal(box.title.text, longTitle);
+    assert.ok(box.title.scroll > box.title.client, 'long title should stay scrollable');
+    assert.ok(box.overflow <= 1, `delete confirm overflow ${box.overflow}`);
+    assert.ok(box.card.right <= box.view + 1 && box.title.right <= box.view + 1);
+    assert.equal(dialog.includes('long-delete.example'), false);
+    await page.locator('#action-confirm').getByRole('button', { name: '中文' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /删除这条书签/);
+    assert.equal((await measure()).title.text, longTitle);
+    await page.clickConfirm(false);
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /没有进行任何修改|Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('long-delete.example')), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
