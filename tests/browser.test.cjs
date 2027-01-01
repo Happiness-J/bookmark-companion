@@ -49123,3 +49123,81 @@ test('narrow selected organize layout journey keeps the suggestion tools and con
     await session.close();
   }
 });
+
+test('address search filter combo journey keeps the folder until the address search changes, then added-since still leaves the old address out', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const cutoff = 1700000000000;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Cedar shelf', parentId: '1', index: 0, children: [
+      { id: 'fresh', title: 'Plain fresh page', url: 'https://address-combo.example/linen/fresh', parentId: 'shelf', index: 0, dateAdded: cutoff + 4 },
+      { id: 'old', title: 'Plain old page', url: 'https://address-combo.example/linen/old', parentId: 'shelf', index: 1, dateAdded: cutoff - 8 },
+    ] },
+    { id: 'drawer', title: 'Maple drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Plain aside page', url: 'https://address-combo.example/linen/aside', parentId: 'drawer', index: 0, dateAdded: cutoff + 6 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const titles = () => page.evaluate(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort());
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.evaluate(since => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({ language: 'en', newBookmarksSince: since }));
+    }, cutoff);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    assert.deepEqual(await titles(), ['Plain aside page', 'Plain fresh page', 'Plain old page']);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain fresh page|Plain old page');
+    await page.locator('#search-input').fill('linen');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain aside page|Plain fresh page|Plain old page');
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Searching every bookmark/);
+    const why = await page.locator('#library-list .bookmark-row').evaluateAll(nodes => Object.fromEntries(nodes.map(node => [node.querySelector('a.bookmark-title')?.textContent || '', node.querySelector('.bookmark-why')?.textContent || ''])));
+    assert.match(why['Plain fresh page'], /address/);
+    assert.match(why['Plain old page'], /address/);
+    assert.match(why['Plain aside page'], /address/);
+    assert.equal(Object.values(why).some(line => /title|folder|note|summary|tag/.test(line)), false);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain fresh page|Plain old page');
+    assert.match(await page.locator('#search-scope-hint').innerText(), /Only “Bookmarks bar \/ Cedar shelf”/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain aside page'), false);
+    await page.locator('#new-only').check();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).join('|') === 'Plain fresh page');
+    assert.match(await page.locator('#library-count').innerText(), /Showing 1 of 1/);
+    assert.match(await page.locator('#library-count').innerText(), /Added since access/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain old page'), false);
+    await page.locator('#search-input').fill('linen ');
+    await page.locator('#search-input').fill('linen');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list a.bookmark-title')].map(node => node.textContent).sort().join('|') === 'Plain aside page|Plain fresh page');
+    assert.equal((await page.locator('#library-list').innerText()).includes('Plain old page'), false);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /added since access, in every folder/);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'shelf');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#search-input').fill('linen');
+    await page.waitForFunction(() => /正在搜索授权后新添加的书签/.test(document.querySelector('#search-scope-hint')?.textContent || ''));
+    assert.deepEqual(await titles(), ['Plain aside page', 'Plain fresh page']);
+    const zhWhy = await page.locator('#library-list .bookmark-row').evaluateAll(nodes => Object.fromEntries(nodes.map(node => [node.querySelector('a.bookmark-title')?.textContent || '', node.querySelector('.bookmark-why')?.textContent || ''])));
+    assert.match(zhWhy['Plain fresh page'], /网址/);
+    assert.match(zhWhy['Plain aside page'], /网址/);
+    assert.equal(Object.values(zhWhy).some(line => /标题|目录|笔记|摘要|标签/.test(line)), false);
+    assert.match(await page.locator('#library-count').innerText(), /显示 2 \/ 共 2/);
+    assert.match(await page.locator('#library-count').innerText(), /授权后新添加/);
+    await page.locator('#search-input').fill('');
+    await page.waitForFunction(() => document.querySelector('#new-only')?.checked === true && [...document.querySelectorAll('#library-list a.bookmark-title')].length === 1);
+    assert.deepEqual(await titles(), ['Plain fresh page']);
+    assert.match(await page.locator('#search-scope-hint').innerText(), /正在看「Bookmarks bar \/ Cedar shelf」/);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => /address-combo\.example/.test(url)), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
