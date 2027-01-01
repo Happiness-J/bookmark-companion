@@ -46061,6 +46061,93 @@ test('restore defaults persistence journey keeps the changed view when the write
   }
 });
 
+test('case and encoding duplicate detection journey keeps host case together, leaves path case and percent encoding apart, and removes nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'plain', title: 'Plain page', url: 'https://Case.example/Page', parentId: 'shelf', index: 0, dateAdded: 6 },
+      { id: 'host', title: 'Host page', url: 'https://case.example/Page', parentId: 'shelf', index: 1, dateAdded: 5 },
+      { id: 'path', title: 'Path page', url: 'https://case.example/page', parentId: 'shelf', index: 2, dateAdded: 4 },
+      { id: 'coded', title: 'Coded page', url: 'https://case.example/P%61ge', parentId: 'shelf', index: 3, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'query', title: 'Query page', url: 'https://case.example/Page?id=%31', parentId: 'drawer', index: 0, dateAdded: 2 },
+      { id: 'spare', title: 'Spare page', url: 'https://case.example/other', parentId: 'drawer', index: 1, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]).sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    assert.match(list, /Exact duplicate · 2/);
+    assert.equal(list.includes('Possible duplicate'), false);
+    const group = await page.locator('.duplicate-group').innerText();
+    assert.match(group, /Plain page/);
+    assert.match(group, /Host page/);
+    assert.match(group, /https:\/\/Case\.example\/Page/);
+    assert.match(group, /https:\/\/case\.example\/Page/);
+    assert.match(group, /capital letter in the path/);
+    for (const title of ['Path page', 'Coded page', 'Query page', 'Spare page']) assert.equal(group.includes(title), false);
+    assert.equal(list.includes('Path page'), false);
+    assert.equal(list.includes('Coded page'), false);
+    assert.equal(list.includes('Query page'), false);
+    assert.equal(list.includes('Spare page'), false);
+    assert.equal(await page.locator('.duplicate-group').count(), 1);
+    assert.equal(await page.locator('.duplicate-group input[type="radio"]:checked').count(), 1);
+    const checked = await page.locator('.duplicate-group input[type="radio"]:checked').evaluate(node => node.closest('.bookmark-row')?.innerText || '');
+    assert.match(checked, /Plain page/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /No duplicate groups in this scope/.test(document.querySelector('#duplicates-list')?.textContent || ''));
+    const drawerOnly = await page.locator('#duplicates-list').innerText();
+    assert.equal(drawerOnly.includes('Query page'), false);
+    assert.equal(drawerOnly.includes('Spare page'), false);
+    assert.equal(await page.locator('.duplicate-group').count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('.duplicate-group').first().waitFor();
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /显示 1 \/ 1 组/);
+    assert.match(zh, /完全重复 · 2/);
+    assert.equal(zh.includes('可能重复'), false);
+    assert.match(zh, /路径里的大小写/);
+    assert.match(zh, /Plain page/);
+    assert.match(zh, /Host page/);
+    assert.equal(zh.includes('Path page'), false);
+    assert.equal(zh.includes('Coded page'), false);
+    assert.equal(zh.includes('Query page'), false);
+    assert.equal(zh.includes('Spare page'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const again = await page.locator('#duplicates-list').innerText();
+    assert.match(again, /完全重复 · 2/);
+    assert.equal(again.includes('可能重复'), false);
+    assert.match(again, /Plain page/);
+    assert.match(again, /Host page/);
+    assert.equal(again.includes('Path page'), false);
+    assert.equal(again.includes('Coded page'), false);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('case.example') || url.includes('Case.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('organize blank long title journey names the blank suggestion and the empty folder, keeps the long title whole, and changes nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const longTitle = `${'超长中文标题'.repeat(24)} ${'VeryLongEnglishTitle'.repeat(8)}`;
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
