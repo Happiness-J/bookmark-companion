@@ -12312,6 +12312,10 @@ async function appendNetscapeBookmarks(text) {
   }
   const rootList = [...doc.querySelectorAll('dl')].find(list => !list.parentElement?.closest('dl')) || doc.querySelector('dl');
   if (!rootList) return;
+  const fileDate = node => {
+    const raw = Number(node?.getAttribute?.('add_date'));
+    return Number.isInteger(raw) && raw >= 0 ? raw * 1000 : undefined;
+  };
   const walk = async (list, parentId) => {
     for (const item of list.children) {
       if (item.tagName !== 'DT') continue;
@@ -12320,7 +12324,12 @@ async function appendNetscapeBookmarks(text) {
       const nested = [...item.children].find(child => child.tagName === 'DL');
       if (folder) {
         let created;
-        try { created = await chrome.bookmarks.create({ parentId, title: folder.textContent || '' }); }
+        try {
+          const props = { parentId, title: folder.textContent || '' };
+          const added = fileDate(folder);
+          if (added !== undefined) props.dateAdded = added;
+          created = await chrome.bookmarks.create(props);
+        }
         catch (error) {
           error.importLanded = { written, addedIds: [...addedIds], addedFolderIds: [...addedFolderIds] };
           throw error;
@@ -12332,7 +12341,10 @@ async function appendNetscapeBookmarks(text) {
         if (/^https?:\/\//i.test(url)) {
           let created;
           try { const title = link.textContent || '';
-          created = await chrome.bookmarks.create({ parentId, title: title.trim() ? title : '', url }); }
+          const props = { parentId, title: title.trim() ? title : '', url };
+          const added = fileDate(link);
+          if (added !== undefined) props.dateAdded = added;
+          created = await chrome.bookmarks.create(props); }
           catch (error) {
             error.importLanded = { written, addedIds: [...addedIds], addedFolderIds: [...addedFolderIds] };
             throw error;
