@@ -7540,7 +7540,7 @@ function duplicateConfirmBody(plans, protectedCount) {
 }
 function duplicateConfirmValue(bookmark) {
   if (!bookmark) return '';
-  return `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}`;
+  return `${displayTitle(bookmark)}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}`;
 }
 function duplicateConfirmStartedLine(scopeId, scopeName) {
   const looking = $('#scope-select')?.value || 'all';
@@ -8164,9 +8164,9 @@ async function removeDuplicateGroups(plans, button) {
     extras: item.extras.map(bookmark => ({ id: bookmark.id })),
   }));
   const rows = prepared.flatMap(item => [
-    { label: t('duplicateKept'), labelKey: 'duplicateKept', bookmarkId: item.keep.id, value: `${item.keep.title}\n${item.keep.url}\n${item.keep.path}${duplicateExtraNote(item.keep)}` },
-    ...item.extras.map(bookmark => ({ label: t('duplicateRemoved'), labelKey: 'duplicateRemoved', bookmarkId: bookmark.id, value: `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}` })),
-    ...item.group.filter(bookmark => hasRule(bookmark, 'protect')).map(bookmark => ({ label: t('duplicateProtectedRow'), labelKey: 'duplicateProtectedRow', bookmarkId: bookmark.id, value: `${bookmark.title}\n${bookmark.url}\n${bookmark.path}${duplicateExtraNote(bookmark)}` }))
+    { label: t('duplicateKept'), labelKey: 'duplicateKept', bookmarkId: item.keep.id, value: duplicateConfirmValue(item.keep) },
+    ...item.extras.map(bookmark => ({ label: t('duplicateRemoved'), labelKey: 'duplicateRemoved', bookmarkId: bookmark.id, value: duplicateConfirmValue(bookmark) })),
+    ...item.group.filter(bookmark => hasRule(bookmark, 'protect')).map(bookmark => ({ label: t('duplicateProtectedRow'), labelKey: 'duplicateProtectedRow', bookmarkId: bookmark.id, value: duplicateConfirmValue(bookmark) }))
   ]);
   const title = prepared.length === 1 ? t('duplicateRemoveTitle') : t('duplicateBatchTitle', { count: prepared.length });
   const titleKey = prepared.length === 1 ? 'duplicateRemoveTitle' : 'duplicateBatchTitle';

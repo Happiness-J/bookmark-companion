@@ -48669,6 +48669,147 @@ test('assigned shortcut open failure focus journey keeps the failure after Chine
   }
 });
 
+test('duplicate blank and long title journey names the blank row, keeps the long title whole, and removes nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = `${'超长重复标题'.repeat(24)} ${'VeryLongDuplicateTitle'.repeat(8)}`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'blank', title: '   ', url: 'https://dup-title.example/page', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'long', title: longTitle, url: 'https://dup-title.example/page#later', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://dup-title.example/kept', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const details = [...document.querySelectorAll('#action-confirm dd')].map(node => {
+      const rect = node.getBoundingClientRect();
+      return {
+        text: node.textContent,
+        height: Math.round(rect.height),
+        scroll: node.scrollHeight,
+        client: node.clientHeight,
+        right: Math.round(rect.right),
+      };
+    });
+    const titles = [...document.querySelectorAll('#duplicates-list .bookmark-title')].map(node => ({
+      text: node.textContent,
+      wrap: getComputedStyle(node).overflowWrap,
+      right: Math.round(node.getBoundingClientRect().right),
+    }));
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      details,
+      titles,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    assert.equal(await page.locator('.duplicate-group').count(), 1);
+    assert.match(list, /Exact duplicate · 2/);
+    assert.equal(list.includes('Possible duplicate'), false);
+    assert.equal(list.includes('Kept page'), false);
+    const group = page.locator('.duplicate-group');
+    const blank = group.locator('.bookmark-row', { has: page.locator('.bookmark-title', { hasText: 'No title' }) });
+    const long = group.locator('.bookmark-row', { has: page.locator('.bookmark-title', { hasText: longTitle.slice(0, 8) }) });
+    await blank.waitFor();
+    await long.waitFor();
+    assert.equal(await blank.locator('.bookmark-title').innerText(), 'No title');
+    assert.equal(await long.locator('.bookmark-title').innerText(), longTitle);
+    assert.equal(await blank.locator('.bookmark-url').innerText(), 'https://dup-title.example/page');
+    const listed = await measure();
+    const longRow = listed.titles.find(item => item.text === longTitle);
+    assert.ok(longRow);
+    assert.equal(longRow.wrap, 'anywhere');
+    assert.ok(longRow.right <= listed.view + 1);
+    assert.ok(listed.overflow <= 1, `list overflow ${listed.overflow}`);
+    assert.equal(await group.locator('input[type="radio"]').first().inputValue(), 'blank');
+    assert.equal(await group.locator('input[type="radio"]').first().isChecked(), true);
+
+    await group.getByRole('button', { name: 'Remove the other 1 bookmark' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const dialog = await page.locator('#action-confirm').innerText();
+    assert.match(dialog, /Remove the bookmarks you did not keep/);
+    assert.match(dialog, /No title/);
+    assert.match(dialog, new RegExp(longTitle.slice(0, 12)));
+    assert.match(dialog, /dup-title\.example\/page/);
+    assert.equal(dialog.includes('Kept page'), false);
+    const box = await measure();
+    const blankDetail = box.details.find(item => item.text.startsWith('No title'));
+    const longDetail = box.details.find(item => item.text.startsWith(longTitle.slice(0, 8)));
+    assert.ok(blankDetail, JSON.stringify(box.details.map(item => item.text.slice(0, 40))));
+    assert.ok(longDetail);
+    assert.equal(longDetail.text.startsWith(longTitle), true);
+    assert.ok(longDetail.scroll > longDetail.client, 'long title should stay scrollable');
+    assert.ok(box.overflow <= 1, `confirm overflow ${box.overflow}`);
+    assert.ok(box.card.right <= box.view + 1 && longDetail.right <= box.view + 1);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(await places(), before);
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zhBlank = page.locator('.duplicate-group .bookmark-row', { has: page.locator('.bookmark-title', { hasText: '没有标题' }) });
+    await zhBlank.waitFor();
+    assert.equal(await zhBlank.locator('.bookmark-title').innerText(), '没有标题');
+    assert.equal(await page.locator('.duplicate-group .bookmark-title', { hasText: longTitle.slice(0, 8) }).innerText(), longTitle);
+    await page.locator('.duplicate-group').getByRole('button', { name: '删掉其余 1 条' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const zh = await page.locator('#action-confirm').innerText();
+    assert.match(zh, /删掉这组里没选中的书签/);
+    assert.match(zh, /没有标题/);
+    assert.match(zh, new RegExp(longTitle.slice(0, 8)));
+    const zhBox = await measure();
+    assert.ok(zhBox.details.some(item => item.text.startsWith('没有标题')));
+    assert.ok(zhBox.details.some(item => item.text.startsWith(longTitle)));
+    assert.ok(zhBox.overflow <= 1, `zh confirm overflow ${zhBox.overflow}`);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#scope-select').selectOption('bin');
+    await page.waitForFunction(() => /这个范围里没有重复书签/.test(document.querySelector('#duplicates-list')?.textContent || ''));
+    assert.equal(await page.locator('.duplicate-group').count(), 0);
+    await page.locator('#scope-select').selectOption('all');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.equal(await page.locator('.duplicate-group .bookmark-title', { hasText: '没有标题' }).innerText(), '没有标题');
+    assert.equal(await page.locator('.duplicate-group .bookmark-title', { hasText: longTitle.slice(0, 8) }).innerText(), longTitle);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('dup-title.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('added-since persistence journey keeps the previous filter when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
