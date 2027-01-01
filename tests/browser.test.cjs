@@ -45819,3 +45819,112 @@ test('retry analysis entry journey names a missing setup and a bad address witho
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('unread shortcut focus journey keeps the unreadable key after copy and open failures, returns focus, and opens nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://unread-key.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://unread-key.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => {
+      window.testShortcutCommands = null;
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => { throw new Error('commands unreadable'); } };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          if (window.testShortcutOpenFail) throw new Error('shortcuts page blocked');
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => /could not be read/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const unread = await page.locator('#shortcut-status').innerText();
+    assert.match(unread, /The shortcut for this Chrome profile could not be read/);
+    assert.equal(/Alt\+|has no shortcut|Copied|Could not/.test(unread), false);
+    const copy = page.locator('#copy-shortcuts');
+    await copy.focus();
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('clipboard denied'); }; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Could not copy/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const failedCopy = await page.locator('#shortcut-status').innerText();
+    assert.match(failedCopy, /Could not copy it\. Type chrome:\/\/extensions\/shortcuts into the address bar/);
+    assert.equal(/could not be read|Alt\+|has no shortcut/.test(failedCopy), false);
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText().catch(() => '')), '');
+    await page.keyboard.press('Shift+Tab');
+    const open = page.locator('#open-shortcuts');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(/could not be read|Alt\+/.test(await page.locator('#shortcut-status').innerText()), false);
+    await page.keyboard.press('Tab');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /没能复制/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhFailed = await page.locator('#shortcut-status').innerText();
+    assert.match(zhFailed, /没能复制。请在地址栏输入 chrome:\/\/extensions\/shortcuts/);
+    assert.equal(/读不到|还没有给|Alt\+|已复制|没能打开/.test(zhFailed), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /读不到这个 Chrome 档案里的快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhUnread = await page.locator('#shortcut-status').innerText();
+    assert.match(zhUnread, /读不到这个 Chrome 档案里的快捷键/);
+    assert.equal(/Alt\+|没能复制|没能打开|已复制|还没有给/.test(zhUnread), false);
+    await open.focus();
+    await page.evaluate(() => { window.testShortcutOpenFail = true; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /没能打开快捷键页面/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const failedOpen = await page.locator('#shortcut-status').innerText();
+    assert.match(failedOpen, /没能打开快捷键页面。请在地址栏输入 chrome:\/\/extensions\/shortcuts/);
+    assert.equal(/读不到|还没有给|Alt\+|已复制|没能复制/.test(failedOpen), false);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens), []);
+    assert.equal(context.pages().length, 1);
+    await page.keyboard.press('Tab');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(/读不到|Alt\+/.test(await page.locator('#shortcut-status').innerText()), false);
+    await page.evaluate(() => { window.testShortcutOpenFail = false; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.testShortcutOpens || []).length === 1);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts']);
+    assert.match(await page.locator('#shortcut-status').innerText(), /读不到这个 Chrome 档案里的快捷键/);
+    assert.equal(/没能打开|没能复制|已复制|Alt\+/.test(await page.locator('#shortcut-status').innerText()), false);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(context.pages().length, 1);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /读不到这个 Chrome 档案里的快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('unread-key.example')), false);
+  } finally {
+    await session.close();
+  }
+});
