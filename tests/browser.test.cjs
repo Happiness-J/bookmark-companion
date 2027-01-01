@@ -45186,6 +45186,7 @@ test('blank title and long title confirm journey names the blank row, keeps the 
     await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
     assert.deepEqual(await places(), before);
 
+    await long.getByRole('button', { name: 'Change folder' }).click();
     const select = long.locator('select.move-select');
     await select.scrollIntoViewIfNeeded();
     await select.focus();
@@ -46054,6 +46055,132 @@ test('restore defaults persistence journey keeps the changed view when the write
     assert.deepEqual(again.engines, ['bing', 'google']);
     assert.deepEqual(await places(), before);
     assert.equal(session.requests.some(url => url.includes('restore-view.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
+test('organize blank long title journey names the blank suggestion and the empty folder, keeps the long title whole, and changes nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = `${'超长中文标题'.repeat(24)} ${'VeryLongEnglishTitle'.repeat(8)}`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'home', title: 'Home page', url: 'https://titles.example/home', parentId: 'shelf', index: 0, dateAdded: 6 },
+      { id: 'kept', title: 'Kept page', url: 'https://titles.example/kept', parentId: 'shelf', index: 1, dateAdded: 5 },
+      { id: 'spare', title: 'Spare page', url: 'https://titles.example/spare', parentId: 'shelf', index: 2, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'blank', title: '   ', url: 'https://titles.example/blank', parentId: 'drawer', index: 0, dateAdded: 3 },
+      { id: 'long', title: longTitle, url: 'https://titles.example/long?q=1&x=2', parentId: 'drawer', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'bare', title: '   ', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const folders = () => page.evaluate(() => {
+    const walk = node => node.url ? [] : [{ id: node.id, title: node.title, parentId: node.parentId }, ...(node.children || []).flatMap(walk)];
+    return walk(window.testTree[0]);
+  });
+  const measure = () => page.evaluate(() => {
+    const doc = document.documentElement;
+    const title = document.querySelector('#action-confirm dd');
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const titleRect = title ? title.getBoundingClientRect() : null;
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view: window.innerWidth,
+      text: title ? title.textContent : '',
+      right: titleRect ? Math.round(titleRect.right) : 0,
+      scroll: title ? title.scrollHeight : 0,
+      client: title ? title.clientHeight : 0,
+      cardRight: cardRect ? Math.round(cardRect.right) : 0,
+    };
+  });
+  try {
+    const before = await places();
+    const foldersBefore = await folders();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    const rows = page.locator('#organize-list .bookmark-row');
+    assert.equal(await rows.count(), 2);
+    const blank = rows.filter({ has: page.locator('.bookmark-title', { hasText: 'No title' }) });
+    const long = rows.filter({ has: page.locator('.bookmark-title', { hasText: longTitle.slice(0, 12) }) });
+    await blank.waitFor();
+    await long.waitFor();
+    assert.equal(await blank.locator('.bookmark-title').innerText(), 'No title');
+    assert.equal(await long.locator('.bookmark-title').innerText(), longTitle);
+    assert.match(await blank.innerText(), /Bookmarks bar \/ Shelf/);
+    assert.match(await long.innerText(), /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(await page.locator('#organize-list').innerText(), /Home page|Kept page|Spare page/);
+    const listed = await long.locator('.bookmark-title').evaluate(node => ({
+      text: node.textContent,
+      wrap: getComputedStyle(node).overflowWrap,
+      inside: node.getBoundingClientRect().right <= window.innerWidth + 2,
+    }));
+    assert.equal(listed.text, longTitle);
+    assert.equal(listed.wrap, 'anywhere');
+    assert.equal(listed.inside, true);
+    const emptyList = await page.locator('#empty-folder-list').innerText();
+    assert.match(emptyList, /Bookmarks bar/);
+    assert.doesNotMatch(emptyList, /Shelf|Drawer/);
+    await blank.getByRole('button', { name: 'Move' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Move this bookmark/);
+    assert.match(ask, /No title/);
+    assert.match(ask, /Bookmarks bar \/ Shelf/);
+    assert.equal(ask.includes('titles.example/blank'), false);
+    const blankBox = await measure();
+    assert.equal(blankBox.text, 'No title');
+    assert.ok(blankBox.overflow <= 1, `blank confirm overflow ${blankBox.overflow}`);
+    assert.ok(blankBox.right <= blankBox.view + 1 && blankBox.cardRight <= blankBox.view + 1);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 2);
+
+    await long.getByRole('button', { name: 'Move' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const longAsk = await page.locator('#action-confirm').innerText();
+    assert.match(longAsk, /Move this bookmark/);
+    assert.match(longAsk, /Bookmarks bar \/ Shelf/);
+    assert.match(longAsk, /Bookmarks bar \/ Drawer/);
+    const longBox = await measure();
+    assert.equal(longBox.text, longTitle);
+    assert.ok(longBox.scroll > longBox.client, 'long title should stay scrollable');
+    assert.ok(longBox.overflow <= 1, `long confirm overflow ${longBox.overflow}`);
+    assert.ok(longBox.right <= longBox.view + 1 && longBox.cardRight <= longBox.view + 1);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    const zhLong = page.locator('#organize-list .bookmark-row').filter({ has: page.locator('.bookmark-title', { hasText: longTitle.slice(0, 6) }) });
+    await zhLong.getByRole('button', { name: '移过去' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const zhBox = await measure();
+    assert.equal(zhBox.text, longTitle);
+    assert.ok(zhBox.overflow <= 1, `zh confirm overflow ${zhBox.overflow}`);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /没有进行任何修改/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(await folders(), foldersBefore);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('bare');
+    await page.waitForFunction(() => /这个目录是空的/.test(document.querySelector('#library-list')?.textContent || ''));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 0);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(await folders(), foldersBefore);
+    assert.equal(session.requests.some(url => url.includes('titles.example')), false);
     assert.deepEqual(session.errors, []);
   } finally {
     await session.close();
