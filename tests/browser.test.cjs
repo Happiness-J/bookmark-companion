@@ -47704,3 +47704,123 @@ test('folder scope persistence journey keeps the previous folder when the write 
     await session.close();
   }
 });
+
+test('quick add empty and long title journey keeps a blank title as the address, stores only the first 300 characters, and leaves the old bookmark', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = `${'超长中文标题'.repeat(40)} ${'VeryLongEnglishTitle'.repeat(16)}`;
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://quick-title.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const panel = () => page.locator('#quick-add');
+  const bookmarks = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.url.localeCompare(right.url));
+  });
+  const setTab = tab => page.evaluate(next => {
+    window.testActiveTab = next;
+    sessionStorage.setItem('bookmark-companion-test-tab', JSON.stringify(next));
+  }, tab);
+  try {
+    const before = await bookmarks();
+    assert.deepEqual(before, [{ title: 'Kept page', url: 'https://quick-title.example/kept', parentId: 'shelf' }]);
+    await setTab({ title: '   ', url: 'https://quick-title.example/blank' });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await panel().waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#quick-add-title').inputValue(), '');
+    assert.match(await panel().innerText(), /Not saved/);
+    assert.match(await panel().innerText(), /https:\/\/quick-title\.example\/blank/);
+    const fieldBox = await page.locator('#quick-add-title').evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return { right: rect.right, view: window.innerWidth, max: node.maxLength };
+    });
+    assert.ok(fieldBox.right <= fieldBox.view + 1);
+    assert.equal(fieldBox.max, 300);
+    await page.locator('#quick-add-folder').selectOption('drawer');
+    await page.locator('#quick-add-save').click();
+    await page.waitForFunction(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).some(item => item.url === 'https://quick-title.example/blank');
+    });
+    const blank = (await bookmarks()).find(item => item.url === 'https://quick-title.example/blank');
+    assert.equal(blank.title, 'https://quick-title.example/blank');
+    assert.equal(blank.parentId, 'drawer');
+    assert.equal((await bookmarks()).find(item => item.url === 'https://quick-title.example/kept').parentId, 'shelf');
+    await page.locator('#library-list .bookmark-row', { hasText: 'https://quick-title.example/blank' }).locator('.bookmark-title').waitFor();
+    assert.equal(await page.locator('#library-list .bookmark-title', { hasText: 'https://quick-title.example/blank' }).innerText(), 'https://quick-title.example/blank');
+
+    await setTab({ title: longTitle, url: 'https://quick-title.example/long' });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const shown = await page.locator('#quick-add-title').inputValue();
+    assert.equal(shown.length, 300);
+    assert.equal(shown, longTitle.slice(0, 300));
+    assert.equal(longTitle.length > 300, true);
+    const longBox = await page.locator('#quick-add').evaluate(node => {
+      const field = document.querySelector('#quick-add-title');
+      const rect = field.getBoundingClientRect();
+      return {
+        value: field.value,
+        scroll: field.scrollWidth,
+        client: field.clientWidth,
+        right: rect.right,
+        view: window.innerWidth,
+        inside: node.getBoundingClientRect().right <= window.innerWidth + 1,
+      };
+    });
+    assert.equal(longBox.value, longTitle.slice(0, 300));
+    assert.ok(longBox.scroll >= longBox.client);
+    assert.ok(longBox.right <= longBox.view + 1);
+    assert.equal(longBox.inside, true);
+    await page.locator('#quick-add-folder').selectOption('shelf');
+    await page.locator('#quick-add-save').click();
+    await page.waitForFunction(() => {
+      const walk = node => node.url ? [node] : (node.children || []).flatMap(walk);
+      return walk(window.testTree[0]).some(item => item.url === 'https://quick-title.example/long');
+    });
+    const saved = (await bookmarks()).find(item => item.url === 'https://quick-title.example/long');
+    assert.equal(saved.title, longTitle.slice(0, 300));
+    assert.equal(saved.title.length, 300);
+    assert.equal(saved.parentId, 'shelf');
+    const row = page.locator('#library-list .bookmark-row', { hasText: longTitle.slice(0, 12) });
+    await row.waitFor();
+    const rowBox = await row.locator('.bookmark-title').evaluate(node => ({
+      text: node.textContent,
+      wrap: getComputedStyle(node).overflowWrap,
+      right: node.getBoundingClientRect().right,
+      view: window.innerWidth,
+    }));
+    assert.equal(rowBox.text, longTitle.slice(0, 300));
+    assert.equal(rowBox.wrap, 'anywhere');
+    assert.ok(rowBox.right <= rowBox.view + 1);
+
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('#quick-add').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#quick-add').innerText(), /已收藏/);
+    assert.equal(await page.locator('#quick-add-title').inputValue(), longTitle.slice(0, 300));
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => (document.querySelector('#library-list')?.textContent || '').includes('https://quick-title.example/blank'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.equal((await page.locator('#library-list').innerText()).includes(longTitle.slice(0, 12)), false);
+    const after = await bookmarks();
+    assert.equal(after.length, 3);
+    assert.equal(after.find(item => item.url.endsWith('/kept')).title, 'Kept page');
+    assert.equal(after.find(item => item.url.endsWith('/blank')).title, 'https://quick-title.example/blank');
+    assert.equal(after.find(item => item.url.endsWith('/long')).title, longTitle.slice(0, 300));
+    assert.equal(session.requests.some(url => url.includes('quick-title.example')), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
