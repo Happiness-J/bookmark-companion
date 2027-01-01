@@ -46274,6 +46274,93 @@ test('organize blank long title journey names the blank suggestion and the empty
   }
 });
 
+test('batch move stop journey names only the row already moved when the next move fails, and a cancel moves none', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://batchmove.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://batchmove.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://batchmove.example/reed', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://batchmove.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.locator('#search-input').fill('batchmove.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 4'));
+    const before = await places();
+    assert.deepEqual(before, { oak: 'shelf', elm: 'shelf', reed: 'shelf', kept: 'drawer' });
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => /Choose a destination folder first/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /4 bookmarks can move/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /Reed page/);
+    assert.match(ask, /Kept page/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const move = window.chrome.bookmarks.move;
+      let seen = 0;
+      window.chrome.bookmarks.move = async (id, dest) => {
+        seen += 1;
+        if (seen === 2) throw new Error('browser rejected the move');
+        return move(id, dest);
+      };
+    });
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /The rest were not moved/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Moved 1/);
+    assert.match(toast, /The rest were not moved/);
+    assert.equal(/Moved 4|Moved 3|Moved 2/.test(toast), false);
+    assert.equal(/Could not move/.test(toast), false);
+    const after = await places();
+    const moved = Object.entries(after).filter(([, parent]) => parent === 'bin').map(([id]) => id);
+    assert.equal(moved.length, 1);
+    const stayed = { ...after };
+    delete stayed[moved[0]];
+    const expected = { ...before };
+    delete expected[moved[0]];
+    assert.deepEqual(stayed, expected);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /后面的没有移动/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /已经移动 1 条/);
+    assert.match(zh, /后面的没有移动/);
+    assert.equal(/已经移动 [234] 条/.test(zh), false);
+    assert.deepEqual(await places(), after);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /batchmove\.example/.test(url)), false);
+  } finally {
+    await session.close();
+  }
+});
+
 test('narrow duplicate layout journey keeps the group tools and confirm inside 390 and 320, then removes only the unchecked bookmark after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const longTitle = 'Oak page ' + 'with a very long duplicate title '.repeat(8).trim();
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
