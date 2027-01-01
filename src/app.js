@@ -4746,7 +4746,10 @@ function countPhrase(count, singular, plural = `${singular}s`) {
   return englishCount(number, singular, plural);
 }
 function batchProtectedLeft() {
-  return scopedBookmarks.filter(item => !item.managed && hasRule(item, 'protect')).length;
+  const started = suggestionJourney?.scopeId;
+  const looking = $('#scope-select')?.value || 'all';
+  const books = started && started !== looking ? scopeFromLoadedTree(started).bookmarks : scopedBookmarks;
+  return books.filter(item => !item.managed && hasRule(item, 'protect')).length;
 }
 function batchProtectedSkipped() {
   return (batchMoveResult?.lines || []).filter(line => line.reason === 'protected').length;
