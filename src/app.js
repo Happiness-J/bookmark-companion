@@ -448,7 +448,7 @@ function providerStatus(kind, text) {
   const status = $('#ai-status');
   if (!status) return;
   if (kind !== 'profile-saved') delete status.dataset.profileSavedCount;
-  if (kind !== 'setup' && kind !== 'batch-unusable') delete status.dataset.analysisEntry;
+  if (kind !== 'setup' && kind !== 'batch-unusable' && kind !== 'entry-stopped') delete status.dataset.analysisEntry;
   if (text) {
     status.dataset.i18n = '';
     status.dataset.providerStatus = kind;
@@ -490,6 +490,22 @@ function batchUnusableCopy(mode) {
   return zh
     ? `${lead}这次没有开始分析，也没有发送。书签没有改动。${tail}`
     : `${lead} Analysis did not start and nothing was sent. Bookmarks were not changed. ${tail}`;
+}
+function analysisEntryStoppedCopy(mode) {
+  const zh = language === 'zh';
+  if (mode === 'retry') return zh
+    ? '没有失败批次。这次没有重试，也没有发送。书签没有改动。'
+    : 'No failed batches. This did not retry them and nothing was sent. Bookmarks were not changed.';
+  return zh
+    ? '没有可恢复的任务。这次没有继续，也没有发送。书签没有改动。'
+    : 'No saved analysis job. This did not resume one and nothing was sent. Bookmarks were not changed.';
+}
+function sayAnalysisEntryStopped(mode) {
+  const message = analysisEntryStoppedCopy(mode);
+  const status = $('#ai-status');
+  if (status) status.dataset.analysisEntry = mode;
+  providerStatus('entry-stopped', message);
+  toast(message, { key: 'analysisEntryStopped', args: { mode } });
 }
 function analysisEntrySetupCopy(mode) {
   const zh = language === 'zh';
@@ -567,6 +583,7 @@ function currentProviderStatus() {
       : 'That address or model cannot be used. Nothing was analyzed and nothing was sent. Bookmarks were not changed. Fix it, then try again.';
   }
   if (kind === 'batch-unusable') return batchUnusableCopy(status?.dataset.analysisEntry || '');
+  if (kind === 'entry-stopped') return analysisEntryStoppedCopy(status?.dataset.analysisEntry === 'retry' ? 'retry' : 'resume');
   if (kind === 'analysis') {
     const held = rememberAnalysisScope(status);
     if (held?.scopeId) held.scope = analysisScopeTitle(held.scopeId);
@@ -642,7 +659,7 @@ function toast(message, options = {}) {
   // A permission choice stays up so a later language switch can rewrite it.
   // The next toast replaces it. Other notices still leave after a few seconds.
   const languageSwitch = document.documentElement.dataset.languageSave === '1';
-  const hold = options.storageFailure || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || options.key === 'moveTargetMissing' || options.key === 'healthSearchRemoved' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
+  const hold = options.storageFailure || options.key === 'analysisEntryStopped' || options.key === 'welcomeContinue' || options.key === 'revoked' || options.key === 'accessBaseline' || options.key === 'accessBaselineKept' || options.key === 'duplicateProtectedNamed' || options.key === 'duplicateBatchTooMany' || ((options.key === 'exportSaved' || options.key === 'exportUnconfirmed') && languageSwitch) || options.key === 'inboxTemplateSaved' || options.key === 'inboxTemplateRenamed' || options.key === 'inboxTemplateDeleted' || options.key === 'folderMoveDone' || options.key === 'restoredDefaults' || options.key === 'profileWriteFailed' || options.key === 'summarySaved' || options.key === 'summaryWriteFailed' || options.key === 'noteWriteFailed' || options.key === 'tagWriteFailed' || options.key === 'localPresetSaved' || options.key === 'localPresetRenamed' || options.key === 'localPresetDeleted' || options.key === 'presetWriteFailed' || options.key === 'activityUndoMove' || options.key === 'emptyFolderDeleted' || options.key === 'emptyFolderRestored' || options.key === 'searchBatchUndoDone' || options.key === 'moveTargetMissing' || options.key === 'healthSearchRemoved' || ((options.key === 'bookmarkCopied' || options.key === 'bookmarkCopyFailed') && languageSwitch);
   placeToastAction(node, options);
   if (!hold) toastTimer = setTimeout(() => { if (node.dataset.toastStamp === String(stamp)) { node.hidden = true; toastAction = null; } }, 4000);
   return node;
@@ -1177,6 +1194,11 @@ async function translate() {
           : t('searchMoveDone', { moved: saved.moved, left: stayed });
       continueToast.textContent = [lead, recount].filter(Boolean).join(' ');
     }
+  }
+  if (continueToast && !continueToast.hidden && continueToast.dataset.toastKey === 'analysisEntryStopped') {
+    let saved = null;
+    try { saved = JSON.parse(continueToast.dataset.toastArgs || 'null'); } catch { saved = null; }
+    continueToast.textContent = analysisEntryStoppedCopy(saved?.mode === 'retry' ? 'retry' : 'resume');
   }
   repaintSemanticHits();
   const semanticNode = $('#semantic-status');
@@ -9204,7 +9226,7 @@ async function runBatchAnalysis(mode) {
     }
     try { job = createAnalysisJob({bookmarks:items,scopeId:$('#scope-select').value,modelId:JSON.stringify([validateProvider({baseUrl,model,apiKey}).baseUrl]),includePageContent:$('#analysis-page-content').checked}); }
     catch { releaseAnalysisBusy(); return toast(language === 'zh' ? '任务过大或书签信息无效；请缩小目录范围。' : 'Job too large or invalid. Narrow the scope.'); }
-  } else if (!job) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有可恢复的任务。' : 'No saved analysis job.'); }
+  } else if (!job) { releaseAnalysisBusy(); return sayAnalysisEntryStopped(mode === 'retry' ? 'retry' : 'resume'); }
   else if (mode === 'resume' && !job.pending?.length && !job.processing?.length) {
     const paused = (job.failed || []).filter(entry => entry.code === 'cancelled');
     if (!paused.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有可继续的批次。失败的批次要点「重试失败项」。' : 'Nothing left to resume. Failed batches use “Retry failures”.'); }
@@ -9218,7 +9240,7 @@ async function runBatchAnalysis(mode) {
   }
   if (mode === 'retry') {
     if (job.processing?.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '请先点击继续以标记中断批次，核对后再重试。' : 'Resume once to mark interrupted work, then review before retrying.'); }
-    if (!job.failed?.length) { releaseAnalysisBusy(); return toast(language === 'zh' ? '没有失败批次。' : 'No failed batches.'); }
+    if (!job.failed?.length) { releaseAnalysisBusy(); return sayAnalysisEntryStopped('retry'); }
     if (!(await confirmLive('analysis-retry', { failed: job.failed?.length || 0 }))) { releaseAnalysisBusy(); return; }
     try { job = resetFailed(job); } catch { releaseAnalysisBusy(); return toast(t('aiError')); }
   }

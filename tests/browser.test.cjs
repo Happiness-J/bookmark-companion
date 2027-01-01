@@ -48430,3 +48430,133 @@ test('batch move rename stop journey moves only the first bookmark when the dest
     await session.close();
   }
 });
+
+test('missing analysis entry journey names no saved job and no failed batch without sending, then the same line in Chinese', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://missing-entry.example/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'aside', title: 'Aside page', url: 'https://missing-entry.example/aside', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://missing-entry.example/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const savedJob = () => page.evaluate(() => {
+    const job = window.testData.analysisJob;
+    if (!job) return null;
+    return {
+      pending: job.pending.slice(),
+      processing: job.processing.slice(),
+      complete: job.complete.slice(),
+      failed: job.failed.map(item => [item.batchIndex, item.code]),
+    };
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('missing-model');
+    await page.locator('#ai-key').fill('missing-fake-key');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#resume-analysis').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('No saved analysis job') && (document.querySelector('#ai-status')?.textContent || '').includes('did not resume'));
+    const missing = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missing, /No saved analysis job/);
+    assert.match(missing, /This did not resume one and nothing was sent/);
+    assert.match(missing, /Bookmarks were not changed/);
+    assert.equal(/Retry failures|did not start|still missing|cannot be used/.test(missing), false);
+    assert.equal(missing.includes('missing-fake-key'), false);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#toast')?.textContent || '').includes('没有可恢复的任务'));
+    const missingZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missingZh, /没有可恢复的任务/);
+    assert.match(missingZh, /这次没有继续，也没有发送/);
+    assert.match(missingZh, /书签没有改动/);
+    assert.equal(/没有失败批次|这次没有开始分析|还缺/.test(missingZh), false);
+    assert.equal(missingZh.includes('missing-fake-key'), false);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 4200)));
+    assert.equal(await page.locator('#toast').isVisible(), true);
+    assert.match(await page.locator('#toast').innerText(), /没有可恢复的任务/);
+    await page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem('bookmark-companion-test-store') || '{}');
+      saved.language = 'zh';
+      saved.analysisJob = {
+        version: 1,
+        jobId: '11111111-1111-4111-8111-111111111111',
+        scopeId: 'shelf',
+        modelId: JSON.stringify(['http://127.0.0.1:9/v1', 'missing-model']),
+        includePageContent: false,
+        bookmarks: [
+          { id: 'guide', title: 'Guide page', url: 'https://missing-entry.example/guide', parentId: 'shelf', path: 'Bookmarks bar / Shelf' },
+        ],
+        pending: [0],
+        processing: [],
+        complete: [],
+        failed: [],
+        current: null,
+        definitionHash: null,
+      };
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify(saved));
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#ai-endpoint').fill('http://127.0.0.1:9/v1');
+    await page.locator('#ai-model').fill('missing-model');
+    await page.locator('#ai-key').fill('missing-fake-key');
+    await page.locator('#scope-select').selectOption('drawer');
+    const progress = await page.locator('#analysis-progress').innerText();
+    assert.match(progress, /Shelf/);
+    assert.equal(/Drawer/.test(progress), false);
+    assert.match(progress, /还没分析 1/);
+    await page.locator('#retry-analysis').evaluate(node => node.click());
+    await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').includes('没有失败批次') && (document.querySelector('#ai-status')?.textContent || '').includes('没有重试'));
+    const failedZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(await savedJob(), { pending: [0], processing: [], complete: [], failed: [] });
+    assert.match(failedZh, /没有失败批次/);
+    assert.match(failedZh, /这次没有重试，也没有发送/);
+    assert.match(failedZh, /书签没有改动/);
+    assert.equal(/没有可恢复的任务|这次没有继续/.test(failedZh), false);
+    assert.equal(failedZh.includes('missing-fake-key'), false);
+    const progressZh = await page.locator('#analysis-progress').innerText();
+    assert.match(progressZh, /Shelf/);
+    assert.equal(/Drawer/.test(progressZh), false);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(await savedJob(), { pending: [0], processing: [], complete: [], failed: [] });
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(session.requests.some(url => url.includes('missing-entry.example')), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
