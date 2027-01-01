@@ -45528,3 +45528,83 @@ test('note search filter combo journey keeps the folder until the note search ch
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+
+test('undated folder round trip journey keeps the dated sibling first, omits the empty date, and matches the first file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'dated', title: 'Dated shelf', parentId: '1', index: 0, dateAdded: 1700000001000, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://undated.example/oak?q=1&x=2', parentId: 'dated', index: 0, dateAdded: 1700000002000 },
+    ] },
+    { id: 'bare', title: 'Bare shelf', parentId: '1', index: 1, children: [] },
+    { id: 'elm', title: 'Elm & <page>', url: 'https://undated.example/elm', parentId: '1', index: 2, dateAdded: 1700000003000 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => window.testTree[0].children[0].children.map(item => ({
+    id: item.id,
+    title: item.title,
+    index: item.index,
+    dated: Number.isFinite(Number(item.dateAdded)),
+    url: item.url || '',
+    children: item.url ? undefined : (item.children || []).length,
+  })));
+  const save = async () => {
+    await page.locator('[data-view="settings"]').click();
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path());
+  };
+  try {
+    const before = await shape();
+    assert.deepEqual(before.map(item => item.title), ['Dated shelf', 'Bare shelf', 'Elm & <page>']);
+    assert.equal(before[1].dated, false);
+    const first = await save();
+    const html = first.toString('utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 2);
+    assert.equal((html.match(/<A /g) || []).length, 2);
+    assert.equal(html.includes('ADD_DATE="1700000001"'), true);
+    assert.equal(html.includes('>Bare shelf</H3>'), true);
+    assert.equal(html.includes('ADD_DATE=""'), false);
+    assert.equal(html.includes('Elm &amp; &lt;page&gt;'), true);
+    assert.equal(html.includes('https://undated.example/oak?q=1&amp;x=2'), true);
+    assert.equal(html.includes('sk-'), false);
+    const datedAt = html.indexOf('Dated shelf');
+    const bareAt = html.indexOf('Bare shelf');
+    const elmAt = html.indexOf('undated.example/elm');
+    assert.equal(datedAt > 0 && datedAt < bareAt && bareAt < elmAt, true);
+    const bareLine = html.split('\n').find(line => line.includes('Bare shelf'));
+    assert.equal(bareLine.includes('ADD_DATE'), false);
+    await page.evaluate(text => { window.__bookmarkImportOffer = { text, size: text.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /2 added/);
+    assert.match(notice, /4 bookmarks/);
+    const after = await shape();
+    assert.equal(after.length, 6);
+    assert.deepEqual(after.slice(0, 3).map(item => item.id), ['dated', 'bare', 'elm']);
+    assert.equal(after[3].title, 'Dated shelf');
+    assert.equal(after[3].children, 1);
+    assert.equal(after[4].title, 'Bare shelf');
+    assert.equal(after[4].dated, true);
+    assert.equal(after[4].children, 0);
+    assert.equal(after[5].title, 'Elm & <page>');
+    assert.equal(after[5].url, 'https://undated.example/elm');
+    await page.evaluate(() => {
+      const extras = window.testTree[0].children[0].children.filter(item => String(item.id).startsWith('created-'));
+      return Promise.all(extras.map(item => item.url ? window.chrome.bookmarks.remove(item.id) : window.chrome.bookmarks.removeTree(item.id)));
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.length === 3);
+    const second = await save();
+    assert.equal(first.equals(second), true);
+    assert.equal(first.length, second.length);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.some(url => url.includes('undated.example')), false);
+  } finally {
+    await session.close();
+  }
+});
