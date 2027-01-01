@@ -49391,3 +49391,112 @@ test('folder modified date round trip journey keeps the later folder stamp on th
     await session.close();
   }
 });
+
+test('tag empty folder tidy journey keeps the tag after hiding one empty folder and skipping that suggestion', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://tag-empty.example/oak', parentId: 'shelf', index: 0, dateAdded: 6 },
+      { id: 'elm', title: 'Elm page', url: 'https://other-empty.example/elm', parentId: 'shelf', index: 1, dateAdded: 5 },
+      { id: 'bin', title: 'Bin', parentId: 'shelf', index: 2, children: [] },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://tag-empty.example/reed', parentId: 'drawer', index: 0, dateAdded: 4 },
+      { id: 'pad', title: 'Pad page', url: 'https://tag-empty.example/pad', parentId: 'drawer', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'spare', title: 'Spare', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title });
+      else if (node.id && node.id !== '0') found.push({ id: node.id, parentId: node.parentId || '', title: node.title || '', folder: true });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const tags = () => page.evaluate(() => ({
+    oak: window.testData.metadata?.oak || null,
+    elm: window.testData.metadata?.elm || null,
+    reed: window.testData.metadata?.reed || null,
+  }));
+  try {
+    await page.evaluate(() => {
+      window.testData.metadata = { oak: { tags: ['Linen'], note: 'oak note stays', suggestedFolderId: 'drawer' } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 1);
+    const listed = await page.locator('#organize-list').innerText();
+    assert.match(listed, /Oak page/);
+    assert.match(listed, /Linen/);
+    assert.match(listed, /oak note stays/);
+    assert.doesNotMatch(listed, /Elm page|Reed page|Pad page|Bin|Spare/);
+    const empties = await page.locator('#empty-folder-list').innerText();
+    assert.match(empties, /Bin/);
+    assert.doesNotMatch(empties, /Spare/);
+    const before = await places();
+    const bin = page.locator('#empty-folder-list .bookmark-row').filter({ hasText: 'Bin' });
+    await bin.getByRole('button', { name: 'Hide this' }).click();
+    await page.waitForFunction(() => /Nothing was changed in your bookmarks/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.equal((await page.locator('#empty-folder-list').innerText()).includes('Bin'), false);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 1);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual((await tags()).oak.tags, ['Linen']);
+    await page.locator('#skip-shown-suggestions').click();
+    await page.waitForFunction(() => /Skipped 1 suggestion this time/.test(document.querySelector('#toast')?.textContent || ''));
+    const skipped = await page.locator('#toast').innerText();
+    assert.match(skipped, /This scope “Shelf” has 0 folder suggestions now/);
+    assert.match(skipped, /1 skipped folder suggestion in all/);
+    assert.match(skipped, /Of the skipped 1 bookmark, 1 bookmark has a note and 1 bookmark has tags/);
+    assert.match(skipped, /1 bookmark has both a note and tags/);
+    assert.match(skipped, /The note and the tags stay where these bookmarks are/);
+    assert.match(skipped, /Nothing was copied/);
+    assert.match(skipped, /Nothing was moved/);
+    assert.doesNotMatch(skipped, /Drawer|Reed page|Pad page|Spare|went with it/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    assert.equal((await page.locator('#empty-folder-list').innerText()).includes('Bin'), false);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual((await tags()).oak.tags, ['Linen']);
+    assert.equal((await tags()).oak.note, 'oak note stays');
+    assert.equal((await tags()).elm, null);
+    assert.equal((await tags()).reed, null);
+    const records = await page.evaluate(() => window.testData.emptyFolderActions);
+    assert.equal(records.bin?.action, 'ignored');
+    assert.equal(records['bookmark:oak']?.action, 'skipped');
+    assert.equal(Object.keys(records).length, 2);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /这次跳过属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    const shifted = await page.locator('#toast').innerText();
+    assert.match(shifted, /这次跳过了 1 条/);
+    assert.match(shifted, /不是现在下拉框里的范围/);
+    assert.match(shifted, /当前范围「Bookmarks bar \/ Shelf」里目录建议现在 0 条/);
+    assert.match(shifted, /已跳过的目录建议一共 1 条/);
+    assert.match(shifted, /跳过的 1 条里，有笔记 1 条，有标签 1 条/);
+    assert.match(shifted, /其中 1 条笔记和标签都有/);
+    assert.match(shifted, /笔记和标签还在原地，没有另存一份/);
+    assert.match(shifted, /跳过的留在原地，这次没有移动/);
+    assert.equal(/Drawer|Spare/.test(shifted), false);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => (document.querySelector('#organize-list')?.textContent || '').includes('No suggestions') || document.querySelectorAll('#organize-list .bookmark-row').length === 0);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    assert.equal((await page.locator('#empty-folder-list').innerText()).includes('Bin'), false);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual((await tags()).oak.tags, ['Linen']);
+    assert.equal((await tags()).oak.note, 'oak note stays');
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /tag-empty\.example/.test(url)), false);
+  } finally {
+    await session.close();
+  }
+});
