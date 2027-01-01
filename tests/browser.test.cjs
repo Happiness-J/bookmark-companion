@@ -46916,3 +46916,66 @@ test('shortcut open success focus journey keeps the assigned key after opening, 
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('language persistence journey keeps the previous language when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://lang-persist.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://lang-persist.example/aside', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+    const before = await places();
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => document.querySelector('#scope-select')?.value === 'drawer' && window.testData.libraryScope === 'drawer');
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.languageWrites = 0;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'language')) {
+          window.languageWrites += 1;
+          if (window.languageWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /the language was not saved/i.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /Extension storage is nearly full/);
+    assert.match(failed, /use “Retry this write”/);
+    assert.match(failed, /Bookmarks were not changed/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'language');
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+    assert.equal(await page.evaluate(() => window.testData.language), 'en');
+    assert.match(await page.locator('#nav-label, [data-view="library"]').first().innerText(), /Library/);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    assert.deepEqual(await places(), before);
+    await page.locator('#toast').getByRole('button', { name: 'Retry this write' }).click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && window.testData.language === 'zh' && document.querySelector('#toast')?.hidden === true);
+    assert.equal(await page.evaluate(() => window.languageWrites), 2);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && document.querySelector('#scope-select')?.value === 'drawer');
+    assert.equal(await page.evaluate(() => window.testData.language), 'zh');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('lang-persist.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});

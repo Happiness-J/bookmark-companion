@@ -12033,6 +12033,12 @@ function switchLanguage() {
   }
   document.documentElement.dataset.languageSave = '1';
   const languageSave = chrome.storage.local.set({ language: next }).then(() => {
+    const savedToast = $('#toast');
+    if (savedToast && (savedToast.dataset.storageRetry === 'language' || String(savedToast.dataset.storageFailure || '').endsWith(':language'))) {
+      savedToast.hidden = true;
+      delete savedToast.dataset.storageFailure;
+      delete savedToast.dataset.storageRetry;
+    }
     if (heldSettingsLine) {
       const status = $('#semantic-status');
       if (status && !status.dataset.detail) {
@@ -12055,9 +12061,11 @@ function switchLanguage() {
     else restoreProtectionStatus();
     if (languageChoice === next) noteLanguageChoice('');
     if (view === 'organize' || view === 'inbox') showBatchResult();
-  }).catch(error => {
+  }).catch(async error => {
     if (languageChoice !== next) return;
-    noteLanguageChoice('');
+    noteLanguageChoice(previous);
+    language = previous;
+    try { await translate(); } catch { /* the failure line still names the language */ }
     if (heldFailure) {
       const node = $('#toast');
       if (node) {
