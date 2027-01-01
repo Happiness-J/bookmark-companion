@@ -33316,7 +33316,7 @@ test('formula-looking fake titles and folders export as text cells in csv', { sk
   }
 });
 
-async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '', pages = 1 } = {}) {
+async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '', pages = 1, failNewOnly = false } = {}) {
   const { chromium } = playwright;
   const root = resolve(__dirname, '..');
   const server = createServer((req, res) => {
@@ -33346,6 +33346,21 @@ async function openFakeLibrary(tree, { width = 1280, lang = 'zh', language = '',
   await context.addInitScript(() => { window.testGrantDefault = true; window.__nativeFetch = window.fetch; });
   if (language) await context.addInitScript(value => { window.testData = { language: value }; }, language);
   await context.addInitScript(chromeMock, tree);
+  if (failNewOnly) await context.addInitScript(() => {
+    const local = window.chrome.storage.local;
+    const original = local.set.bind(local);
+    local.set = async items => {
+      if (items && Object.prototype.hasOwnProperty.call(items, 'newOnly')) {
+        window.viewWrites = (window.viewWrites || 0) + 1;
+        if (window.viewWrites === 1) {
+          const error = new Error('write failed');
+          error.name = 'QuotaExceededError';
+          throw error;
+        }
+      }
+      return original(items);
+    };
+  });
   if (pages > 1) await context.addInitScript(() => {
     const local = window.chrome.storage.local;
     const read = async keys => {
@@ -44273,6 +44288,8 @@ test('folder rule save journey keeps the failed write on the folder it started, 
   });
   try {
     await page.locator('#library-list .bookmark-row').first().waitFor();
+    await page.evaluate(() => window.chrome.storage.local.set({ newBookmarksSince: 3000 }));
+    await page.waitForFunction(() => window.testData.newBookmarksSince === 3000);
     await page.locator('#scope-select').selectOption('shelf');
     await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('1'));
     const before = await places();
@@ -48646,6 +48663,83 @@ test('assigned shortcut open failure focus journey keeps the failure after Chine
     assert.equal(context.pages().length, 1);
     assert.equal(session.requests.some(url => url.includes('open-fail-focus.example')), false);
     assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
+test('added-since persistence journey keeps the previous filter when the write fails, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'old', title: 'Old page', url: 'https://added-since-persist.example/old', parentId: 'shelf', index: 0, dateAdded: 1000 },
+      { id: 'fresh', title: 'Fresh page', url: 'https://added-since-persist.example/fresh', parentId: 'shelf', index: 1, dateAdded: 5000 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://added-since-persist.example/kept', parentId: 'drawer', index: 0, dateAdded: 4000 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en', failNewOnly: true });
+  const page = session.page;
+  const titles = () => page.locator('#library-list .bookmark-title').allInnerTexts();
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId, index: node.index }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await page.locator('#library-list .bookmark-row').first().waitFor();
+    await page.evaluate(() => window.chrome.storage.local.set({ newBookmarksSince: 3000 }));
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => window.testData.newBookmarksSince === 3000);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-title').length === 2);
+    assert.equal(await page.locator('#new-only').isChecked(), false);
+    assert.deepEqual(await titles(), ['Fresh page', 'Old page']);
+    const before = await places();
+    await page.locator('#new-only').evaluate(node => { node.checked = true; node.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.waitForFunction(() => /Extension storage is nearly full, so added since access was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /use “Retry this write”/);
+    assert.match(toast, /This line belongs to “Bookmarks bar \/ Shelf”/);
+    assert.match(toast, /Bookmarks were not changed/);
+    assert.equal(toast.includes('review view'), false);
+    assert.equal(toast.includes('Drawer'), false);
+    assert.equal(toast.includes('All bookmarks'), false);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'view');
+    assert.equal(await page.locator('#new-only').isChecked(), false);
+    assert.deepEqual(await titles(), ['Fresh page', 'Old page']);
+    assert.equal(await page.evaluate(() => window.testData.newOnly || false), false);
+    assert.deepEqual(await places(), before);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /插件存储快满了，授权后新添加这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /这句属于开始时的「Bookmarks bar \/ Shelf」，不是现在下拉框里的范围/);
+    assert.equal(zh.includes('待处理视图'), false);
+    assert.equal(zh.includes('Drawer'), false);
+    assert.equal(zh.includes('全部书签'), false);
+    assert.match(zh, /书签没有改动/);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#new-only').isChecked(), false);
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => window.testData.newOnly === true && document.querySelector('#new-only').checked);
+    assert.equal(await page.evaluate(() => window.viewWrites), 2);
+    await page.locator('[data-view="library"]').click();
+    assert.deepEqual(await titles(), ['Kept page']);
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join('|') === 'Fresh page');
+    assert.deepEqual(await titles(), ['Fresh page']);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    assert.equal(await page.locator('#new-only').isChecked(), true);
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].map(node => node.textContent).join('|') === 'Fresh page');
+    assert.deepEqual(await titles(), ['Fresh page']);
+    assert.equal(await page.evaluate(() => window.testData.newOnly), true);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('added-since-persist.example')), false);
     assert.deepEqual(session.errors, []);
   } finally {
     await session.close();

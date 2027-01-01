@@ -234,7 +234,7 @@ function storageWriteKind(kind) {
     sort: ['排序', 'the sort'],
     engines: ['搜索引擎', 'the search engine list'],
     page: ['抓取网页正文', 'fetch page content'],
-    view: ['待处理视图', 'the review view'],
+    view: ['授权后新添加', 'added since access'],
     defaults: ['默认显示', 'the view defaults'],
     theme: ['主题', 'the theme'],
     scope: ['查看范围', 'the folder'],
@@ -284,7 +284,7 @@ function retryStorageWrite(kind) {
     const status = $('#ai-status');
     if (status) status.dataset.presetRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope, action: pending.action || 'save', id: pending.id || '', name: pending.name || '' });
   }
-  if ((kind === 'engines' || kind === 'page' || kind === 'view') && pending?.scope) {
+  if ((kind === 'engines' || kind === 'page') && pending?.scope) {
     const status = $('#semantic-status');
     if (status) status.dataset.settingsRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope });
   }
@@ -293,7 +293,11 @@ function retryStorageWrite(kind) {
     return $('#library-sort')?.dispatchEvent(new Event('change'));
   }
   if (kind === 'view') {
-    if (pending) $('#new-only').checked = pending.value;
+    if (pending) {
+      $('#new-only').checked = pending.value;
+      const toastNode = $('#toast');
+      if (toastNode && pending.scope) toastNode.dataset.viewRetryScope = JSON.stringify({ scopeId: pending.scopeId || 'all', scope: pending.scope });
+    }
     return $('#new-only')?.dispatchEvent(new Event('change'));
   }
   if (kind === 'page') {
@@ -11705,10 +11709,21 @@ $('#new-only').addEventListener('change', () => {
   rewriteClearKeptStatus();
   rewriteExportDuplicateStatus();
   const checked = $('#new-only').checked;
-  chrome.storage.local.set({ newOnly: checked }).catch(error => {
+  let startedScopeId = $('#scope-select')?.value || 'all';
+  let startedScope = libraryScopePath() || libraryScopeName();
+  let retryScope = null;
+  try { retryScope = JSON.parse($('#toast')?.dataset.viewRetryScope || 'null'); } catch { retryScope = null; }
+  delete $('#toast')?.dataset.viewRetryScope;
+  if (retryScope?.scope) {
+    startedScopeId = retryScope.scopeId || startedScopeId;
+    startedScope = retryScope.scope;
+  }
+  chrome.storage.local.set({ newOnly: checked }).then(() => {
+    renderLibrary();
+  }).catch(error => {
     $('#new-only').checked = !checked;
-    pendingStorageRetry = { kind: 'view', value: checked, scopeId: $('#scope-select')?.value || 'all', scope: libraryScopePath() || libraryScopeName() };
-    markStorageFailure(error, 'view', 'view', $('#scope-select')?.value || 'all', libraryScopePath() || libraryScopeName());
+    pendingStorageRetry = { kind: 'view', value: checked, scopeId: startedScopeId, scope: startedScope };
+    markStorageFailure(error, 'view', 'view', startedScopeId, startedScope);
     rewriteExportDuplicateStatus();
     renderLibrary();
   });
