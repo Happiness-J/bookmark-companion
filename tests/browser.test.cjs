@@ -47054,3 +47054,92 @@ test('long title delete confirm journey keeps the whole title readable, cancels 
     await session.close();
   }
 });
+
+test('partial metadata export journey keeps the readable tag, drops the unreadable note, and names that one partial note', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://partial-export.example/kept', parentId: 'shelf', index: 0, dateAdded: 3 },
+      { id: 'gone', title: 'Gone page', url: 'https://partial-export.example/gone', parentId: 'shelf', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'aside', title: 'Aside page', url: 'https://partial-export.example/aside', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId, index: node.index }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        kept: { note: 12, summary: false, tags: ['linen', 4] },
+        gone: 'not-an-entry',
+      };
+      window.testData.profiles = [{ id: 'keyed', name: 'Keyed setup', apiKey: 'sk-partial-export-secret' }];
+      window.testDownloads = [];
+      if (!HTMLAnchorElement.prototype.__partialExportHook) {
+        const anchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.download) window.testDownloads.unshift({ filename: this.download, state: 'complete' });
+          return anchorClick.call(this);
+        };
+        HTMLAnchorElement.prototype.__partialExportHook = true;
+      }
+    });
+    await page.locator('[data-view="settings"]').click();
+    const dataFile = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-data').click(),
+    ]).then(([file]) => file);
+    const raw = readFileSync(await dataFile.path(), 'utf8');
+    const payload = JSON.parse(raw);
+    assert.deepEqual(payload.metadata.kept, { tags: ['linen'] });
+    assert.equal('note' in payload.metadata.kept, false);
+    assert.equal('summary' in payload.metadata.kept, false);
+    assert.equal('gone' in payload.metadata, false);
+    assert.equal(payload.profiles.length, 0);
+    assert.equal(payload.profilesOmittedForKey, 1);
+    assert.equal(payload.omittedBad.notes, 1);
+    assert.equal(payload.omittedBad.partialNotes, 1);
+    assert.equal(raw.includes('sk-partial-export-secret'), false);
+    assert.equal(raw.includes('Keyed setup'), false);
+    assert.equal(raw.includes('not-an-entry'), false);
+    assert.equal(raw.includes('"12"'), false);
+    assert.equal(raw.includes('false'), false);
+    await page.waitForFunction(() => /kept only the readable fields/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /0 with a note/);
+    assert.match(toast, /0 with a summary/);
+    assert.match(toast, /1 with tags/);
+    assert.match(toast, /Left out for that reason: 1/);
+    assert.match(toast, /1 notes,/);
+    assert.match(toast, /1 notes that kept only the readable fields/);
+    assert.match(toast, /Those counts are not included above/);
+    assert.match(toast, /not the whole bookmark library/);
+    assert.equal(toast.includes('partial-export.example'), false);
+    assert.equal(toast.includes('sk-partial-export-secret'), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /只留下能读字段的笔记 1 条/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /0 条笔记/);
+    assert.match(zh, /0 条摘要/);
+    assert.match(zh, /1 条标签/);
+    assert.match(zh, /因此这次没有写入 1 条/);
+    assert.match(zh, /读不全的也不写入：笔记 1 条/);
+    assert.match(zh, /没有整份书签库/);
+    assert.equal(zh.includes('partial-export.example'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('partial-export.example')), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
