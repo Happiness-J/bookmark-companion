@@ -48136,6 +48136,111 @@ test('narrow organize move layout journey keeps the suggestion row and confirm i
 });
 
 
+test('tag skip listed journey keeps both tags where they are, names both after the folder changes, and moves nothing', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://tag-skip.example/oak', parentId: 'shelf', index: 0, dateAdded: 6 },
+      { id: 'elm', title: 'Elm page', url: 'https://tag-skip.example/elm', parentId: 'shelf', index: 1, dateAdded: 5 },
+      { id: 'held', title: 'Held page', url: 'https://tag-skip.example/held', parentId: 'shelf', index: 2, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://tag-skip.example/reed', parentId: 'drawer', index: 0, dateAdded: 3 },
+      { id: 'pad', title: 'Pad page', url: 'https://tag-skip.example/pad', parentId: 'drawer', index: 1, dateAdded: 2 },
+    ] },
+    { id: 'spare', title: 'Spare', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const tags = () => page.evaluate(() => ({
+    oak: window.testData.metadata?.oak || null,
+    elm: window.testData.metadata?.elm || null,
+    held: window.testData.metadata?.held || null,
+    reed: window.testData.metadata?.reed || null,
+    pad: window.testData.metadata?.pad || null,
+  }));
+  try {
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        oak: { tags: ['Linen'], note: 'oak note stays', suggestedFolderId: 'drawer' },
+        elm: { tags: ['Linen'], suggestedFolderId: 'drawer' },
+      };
+      window.testData.protectionRules = { held: { protect: true } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 2);
+    const listed = await page.locator('#organize-list').innerText();
+    assert.match(listed, /Oak page/);
+    assert.match(listed, /Elm page/);
+    assert.match(listed, /Linen/);
+    assert.match(listed, /oak note stays/);
+    assert.doesNotMatch(listed, /Reed page|Pad page|Held page|Spare/);
+    const before = await places();
+    await page.locator('#skip-shown-suggestions').click();
+    await page.waitForFunction(() => /Skipped 2 suggestions this time/.test(document.querySelector('#toast')?.textContent || ''));
+    const skipped = await page.locator('#toast').innerText();
+    assert.match(skipped, /This scope “Shelf” has 0 folder suggestions now/);
+    assert.match(skipped, /2 skipped folder suggestions in all/);
+    assert.match(skipped, /1 bookmark cannot be moved or removed and was not in this list/);
+    assert.match(skipped, /Of the skipped 2 bookmarks, 1 bookmark has a note and 2 bookmarks have tags/);
+    assert.match(skipped, /1 bookmark has both a note and tags/);
+    assert.match(skipped, /The note and the tags stay where these bookmarks are/);
+    assert.match(skipped, /Nothing was copied/);
+    assert.match(skipped, /Nothing was moved/);
+    assert.doesNotMatch(skipped, /Drawer|Reed page|Pad page|went with it/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual((await tags()).oak.tags, ['Linen']);
+    assert.equal((await tags()).oak.note, 'oak note stays');
+    assert.deepEqual((await tags()).elm.tags, ['Linen']);
+    assert.equal((await tags()).reed, null);
+    assert.equal((await tags()).pad, null);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /这次跳过属于开始时的「Bookmarks bar \/ Shelf」/.test(document.querySelector('#toast')?.textContent || ''));
+    const shifted = await page.locator('#toast').innerText();
+    assert.match(shifted, /这次跳过了 2 条/);
+    assert.match(shifted, /不是现在下拉框里的范围/);
+    assert.match(shifted, /当前范围「Bookmarks bar \/ Shelf」里目录建议现在 0 条/);
+    assert.match(shifted, /已跳过的目录建议一共 2 条/);
+    assert.match(shifted, /另外 1 条不能移动或删除/);
+    assert.match(shifted, /跳过的 2 条里，有笔记 1 条，有标签 2 条/);
+    assert.match(shifted, /其中 1 条笔记和标签都有/);
+    assert.match(shifted, /笔记和标签还在原地/);
+    assert.match(shifted, /没有另存一份/);
+    assert.match(shifted, /这次没有移动/);
+    assert.doesNotMatch(shifted, /Drawer|Reed page|Pad page|跟着建议换目录|2 条目录建议现在/);
+    assert.deepEqual(await places(), before);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => /0 suggestions|0 条/.test(document.querySelector('#organize-count')?.textContent || ''));
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 0);
+    const kept = await places();
+    assert.equal(kept.find(item => item.id === 'oak').parentId, 'shelf');
+    assert.equal(kept.find(item => item.id === 'elm').parentId, 'shelf');
+    assert.equal(kept.find(item => item.id === 'reed').parentId, 'drawer');
+    assert.deepEqual((await tags()).oak.tags, ['Linen']);
+    assert.equal((await tags()).oak.note, 'oak note stays');
+    assert.deepEqual((await tags()).elm.tags, ['Linen']);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /tag-skip\.example/.test(url)), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
 test('non-public address round trip journey keeps those rows in the file, adds none of them back, and matches the first file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'web', title: 'Web & <page>', url: 'https://scheme-round.example/web?q=1&x=2', parentId: '1', index: 0, dateAdded: 1700000001000 },

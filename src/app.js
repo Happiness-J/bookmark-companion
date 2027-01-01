@@ -671,7 +671,8 @@ function syncBookmarkDenial() {
   if (toastNode.dataset.toastKey === 'batchSkipShownDone') {
     const skipMeta = acceptedSuggestionNote?.kind === 'ignored' ? suggestionMetaLine(metadata[acceptedSuggestionNote.id], { moved: false, ignored: true }) : '';
     const skipDecision = acceptedSuggestionNote?.kind === 'ignored' ? ignoredSuggestionCopy() : '';
-    toastNode.textContent = [suggestionJourneyCopy(), skipMeta, skipDecision].filter(Boolean).join(' ');
+    const skipTags = !acceptedSuggestionNote && Array.isArray(suggestionJourney?.ids) ? batchTagKeepCopy({ ...suggestionTagFacts(suggestionJourney.ids), skipped: true }) : '';
+    toastNode.textContent = [suggestionJourneyCopy(), skipTags, skipMeta, skipDecision].filter(Boolean).join(' ');
     placeToastAction(toastNode, { keep: true });
     return;
   }
@@ -1709,7 +1710,9 @@ async function updateScope({reset = true} = {}) {
     if (view === 'inbox' || suggestionJourney) showBatchResult();
     const journeyToast = $('#toast');
     if (journeyToast && !journeyToast.hidden && ['batchSkipShownDone', 'batchSuggestionTags', 'batchUndoDone'].includes(journeyToast.dataset.toastKey)) {
-      const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
+      const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone'
+        ? (acceptedSuggestionNote?.kind === 'ignored' || !Array.isArray(suggestionJourney?.ids) ? '' : batchTagKeepCopy({ ...suggestionTagFacts(suggestionJourney.ids), skipped: true }))
+        : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
       const decision = journeyToast.dataset.toastKey === 'batchSkipShownDone' && acceptedSuggestionNote?.kind === 'ignored'
         ? [suggestionMetaLine(metadata[acceptedSuggestionNote.id], { moved: false, ignored: true }), ignoredSuggestionCopy()]
         : journeyToast.dataset.toastKey === 'batchSuggestionTags' && acceptedSuggestionNote?.kind === 'accepted'
@@ -4705,13 +4708,15 @@ async function skipShownSuggestions(button) {
   }
   emptyFolderActions = next;
   for (const id of ids) batchSelection.delete(id);
+  acceptedSuggestionNote = null;
   suggestionJourney = {
     kind: 'skipped',
     acted: ids.length,
+    ids: [...ids],
     scopeId: $('#scope-select')?.value || 'all',
     scope: libraryScopePath(),
   };
-  toast(suggestionJourneyCopy(), { key: 'batchSkipShownDone' });
+  toast([suggestionJourneyCopy(), batchTagKeepCopy({ ...suggestionTagFacts(ids), skipped: true })].filter(Boolean).join(' '), { key: 'batchSkipShownDone' });
   render();
   button?.focus();
 }
@@ -7726,17 +7731,26 @@ function batchTagKeepCopy(facts) {
   const both = Number(counts.both) || 0;
   if (!moved) return '';
   const zh = language === 'zh';
-  const undone = batchMoveResult?.undone === true;
+  const skipped = counts.skipped === true;
+  const undone = !skipped && batchMoveResult?.undone === true;
   const kept = batchKeptParts(notes, summaries, tags, zh);
   const names = batchKeptNames(notes, summaries, tags, zh);
   const plural = zh || [notes, summaries, tags].filter(Boolean).length !== 1 || tags > 0;
+  const bothLine = both
+    ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
+    : '';
+  if (skipped) {
+    if (!kept) return zh
+      ? `跳过的 ${moved} 条本来就没有笔记、摘要或标签。没有另存一份。`
+      : `The skipped ${englishCount(moved, 'bookmark')} had no note, summary or tags. Nothing was copied.`;
+    return zh
+      ? `跳过的 ${moved} 条里，${kept}。${bothLine}${names}还在原地，没有另存一份。`
+      : `Of the skipped ${englishCount(moved, 'bookmark')}, ${kept}. ${bothLine}${names[0].toUpperCase()}${names.slice(1)} ${plural ? 'stay' : 'stays'} where these bookmarks are. Nothing was copied.`;
+  }
   if (undone) {
     if (!kept) return zh
       ? `放回去的 ${moved} 条本来就没有笔记、摘要或标签。没有另存一份。`
       : `${englishCount(moved, 'bookmark')} put back had no note, summary or tags. Nothing was copied.`;
-    const bothLine = both
-      ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
-      : '';
     return zh
       ? `放回去的 ${moved} 条里，${kept}。${bothLine}${names}还在原来的编号上，没有另存一份。`
       : `Of the ${englishCount(moved, 'bookmark')} put back, ${kept}. ${bothLine}${names[0].toUpperCase()}${names.slice(1)} ${plural ? 'stay' : 'stays'} on the same bookmark. Nothing was copied.`;
@@ -7744,9 +7758,6 @@ function batchTagKeepCopy(facts) {
   if (!kept) return zh
     ? `接受的 ${moved} 条本来就没有笔记、摘要或标签。没有另存一份。`
     : `The accepted ${englishCount(moved, 'bookmark')} had no note, summary or tags. Nothing was copied.`;
-  const bothLine = both
-    ? (zh ? `其中 ${both} 条笔记和标签都有。` : `${englishCount(both, 'bookmark')} ${both === 1 ? 'has' : 'have'} both a note and tags. `)
-    : '';
   return zh
     ? `接受的 ${moved} 条里，${kept}。${bothLine}${names}还在原来的编号上，跟着这条去了新目录，没有另存一份。`
     : `Of the accepted ${englishCount(moved, 'bookmark')}, ${kept}. ${bothLine}${names[0].toUpperCase()}${names.slice(1)} ${plural ? 'stay' : 'stays'} on the same bookmark and went with it to the new folder. Nothing was copied.`;
@@ -12027,7 +12038,9 @@ function switchLanguage() {
     if (saved) journeyToast.textContent = localPresetDoneCopy(journeyToast.dataset.toastKey, saved);
   }
   if (journeyToast && !journeyToast.hidden && (journeyToast.dataset.toastKey === 'batchSkipShownDone' || journeyToast.dataset.toastKey === 'batchSuggestionTags' || journeyToast.dataset.toastKey === 'batchUndoDone')) {
-    const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone' ? '' : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
+    const tags = journeyToast.dataset.toastKey === 'batchSkipShownDone'
+        ? (acceptedSuggestionNote?.kind === 'ignored' || !Array.isArray(suggestionJourney?.ids) ? '' : batchTagKeepCopy({ ...suggestionTagFacts(suggestionJourney.ids), skipped: true }))
+        : batchTagKeepCopy(suggestionTagFacts(journeyToast.dataset.toastKey === 'batchUndoDone' ? (batchMoveResult?.placements || []).map(item => item.bookmarkId) : (batchMoveResult?.appliedIds || [])));
     const decision = journeyToast.dataset.toastKey === 'batchSkipShownDone' && acceptedSuggestionNote?.kind === 'ignored'
       ? [suggestionMetaLine(metadata[acceptedSuggestionNote.id], { moved: false, ignored: true }), ignoredSuggestionCopy()]
       : journeyToast.dataset.toastKey === 'batchSuggestionTags' && acceptedSuggestionNote?.kind === 'accepted'
