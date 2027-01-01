@@ -47903,3 +47903,148 @@ test('multi tracking duplicate detection journey keeps one near group, leaves a 
     await session.close();
   }
 });
+
+
+test('narrow organize move layout journey keeps the suggestion row and confirm inside 390 and 320, then moves only that bookmark after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = 'Oak page ' + 'with a very long organize title '.repeat(8).trim();
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: longTitle, url: 'https://narrow-organize.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://narrow-organize.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://narrow-organize.example/kept', parentId: 'drawer', index: 0, dateAdded: 2 },
+      { id: 'twin', title: 'Twin page', url: 'https://narrow-organize.example/twin', parentId: 'drawer', index: 1, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const seen = [];
+    const interesting = '#organize-list .bookmark-row button, #organize-list .bookmark-row input, #organize-list .bookmark-title, #action-confirm button, #action-confirm .confirm-card, #action-confirm dd';
+    for (const node of document.querySelectorAll(interesting)) {
+      if (node.closest('[hidden]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+      const inside = rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+      if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+    }
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const buttons = [...document.querySelectorAll('#organize-list .bookmark-row button, #action-confirm .button-row button')].map(node => {
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent.trim().slice(0, 40), confirm: Boolean(node.closest('#action-confirm')), left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      seen,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      buttons,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="organize"]').click();
+    const row = page.locator('#organize-list .bookmark-row', { hasText: 'Oak page' });
+    await row.waitFor();
+    assert.match(await page.locator('#organize-count').innerText(), /4 suggestions/);
+    const list = await page.locator('#organize-list').innerText();
+    assert.match(list, /Oak page/);
+    assert.match(list, /Put it in Bookmarks bar \/ Drawer/);
+    assert.match(list, /Elm page/);
+    assert.match(list, /Kept page/);
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 4);
+    const wide = await measure();
+    assert.ok(wide.overflow <= 1, `390 overflow ${wide.overflow}`);
+    assert.deepEqual(wide.seen, [], `390 ${JSON.stringify(wide.seen)}`);
+    for (const button of wide.buttons) {
+      assert.ok(button.left >= -1 && button.right <= wide.view + 1, button.text);
+      assert.ok(button.width >= 24 && button.height >= 24, button.text);
+    }
+    await page.setViewportSize({ width: 320, height: 700 });
+    const narrow = await measure();
+    assert.ok(narrow.overflow <= 1, `320 overflow ${narrow.overflow}`);
+    assert.deepEqual(narrow.seen, [], `320 ${JSON.stringify(narrow.seen)}`);
+    for (const button of narrow.buttons) {
+      assert.ok(button.left >= -1 && button.right <= narrow.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= narrow.height + 1, button.text);
+    }
+    await row.getByRole('button', { name: 'Move here' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Move this bookmark/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Shelf/);
+    assert.match(ask, /Drawer/);
+    assert.equal(ask.includes('Elm page'), false);
+    assert.equal(ask.includes('Kept page'), false);
+    const dialog = await measure();
+    assert.ok(dialog.overflow <= 1, `320 confirm overflow ${dialog.overflow}`);
+    assert.deepEqual(dialog.seen, [], `320 confirm ${JSON.stringify(dialog.seen)}`);
+    assert.ok(dialog.card && dialog.card.left >= -1 && dialog.card.right <= dialog.view + 1);
+    assert.ok(dialog.card.top >= -1 && dialog.card.bottom <= dialog.height + 1);
+    const confirmButtons = dialog.buttons.filter(button => button.confirm);
+    assert.equal(confirmButtons.length, 3);
+    for (const button of confirmButtons) {
+      assert.ok(button.left >= -1 && button.right <= dialog.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= dialog.height + 1, button.text);
+    }
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="organize"]').click();
+    await row.waitFor();
+    assert.match(await page.locator('#organize-count').innerText(), /4 条建议/);
+    const zh = await page.locator('#organize-list').innerText();
+    assert.match(zh, /建议放进 Bookmarks bar \/ Drawer/);
+    assert.match(zh, /Elm page/);
+    await row.getByRole('button', { name: '移过去' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const zhAsk = await page.locator('#action-confirm').innerText();
+    assert.match(zhAsk, /确认移动此书签/);
+    assert.match(zhAsk, /Oak page/);
+    assert.match(zhAsk, /Drawer/);
+    const zhBox = await measure();
+    assert.ok(zhBox.overflow <= 1, `zh confirm overflow ${zhBox.overflow}`);
+    assert.deepEqual(zhBox.seen, [], `zh confirm ${JSON.stringify(zhBox.seen)}`);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /已移动/.test(document.querySelector('#toast')?.textContent || ''));
+    const after = await places();
+    assert.equal(after.find(item => item.id === 'oak').parentId, 'drawer');
+    assert.equal(after.find(item => item.id === 'elm').parentId, 'shelf');
+    assert.equal(after.find(item => item.id === 'kept').parentId, 'drawer');
+    assert.equal(after.find(item => item.id === 'twin').parentId, 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const refreshed = await places();
+    assert.equal(refreshed.find(item => item.id === 'oak').parentId, 'drawer');
+    assert.equal(refreshed.find(item => item.id === 'elm').parentId, 'shelf');
+    assert.equal(refreshed.find(item => item.id === 'kept').parentId, 'drawer');
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('narrow-organize.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
