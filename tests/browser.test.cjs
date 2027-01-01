@@ -47824,3 +47824,82 @@ test('quick add empty and long title journey keeps a blank title as the address,
     await session.close();
   }
 });
+
+test('multi tracking duplicate detection journey keeps one near group, leaves a real query out, and recounts an empty folder', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'plain', title: 'Plain page', url: 'https://multi-track.example/page', parentId: 'shelf', index: 0, dateAdded: 6 },
+      { id: 'both', title: 'Both tags', url: 'https://multi-track.example/page?utm_source=mail&utm_campaign=spring', parentId: 'shelf', index: 1, dateAdded: 5 },
+      { id: 'asked', title: 'Asked page', url: 'https://multi-track.example/page?ref=shelf', parentId: 'shelf', index: 2, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'click', title: 'Click tag', url: 'https://multi-track.example/page?gclid=click&fbclid=share', parentId: 'drawer', index: 0, dateAdded: 3 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    assert.equal(await page.locator('.duplicate-group').count(), 1);
+    assert.equal(list.includes('Exact duplicate'), false);
+    const group = await page.locator('.duplicate-group').innerText();
+    assert.match(group, /Possible duplicate · 3/);
+    assert.match(group, /Plain page/);
+    assert.match(group, /Both tags/);
+    assert.match(group, /Click tag/);
+    assert.match(group, /utm_source=mail/);
+    assert.match(group, /fbclid=share/);
+    assert.equal(await page.locator('.duplicate-group .bookmark-row', { hasText: 'Asked page' }).count(), 0);
+    assert.equal(await page.locator('.duplicate-group .bookmark-url', { hasText: 'ref=shelf' }).count(), 0);
+    assert.equal(list.includes('ref=shelf'), false);
+    const first = page.locator('.duplicate-group input[type="radio"]').first();
+    assert.equal(await first.isChecked(), true);
+    assert.equal(await first.inputValue(), 'plain');
+    await page.locator('#scope-select').selectOption('bin');
+    await page.waitForFunction(() => /No duplicate groups in this scope/.test(document.querySelector('#duplicates-list')?.textContent || ''));
+    assert.equal(await page.locator('.duplicate-group').count(), 0);
+    assert.equal((await page.locator('#duplicates-list').innerText()).includes('Plain page'), false);
+    await page.locator('#scope-select').selectOption('all');
+    await page.locator('.duplicate-group').first().waitFor();
+    assert.match(await page.locator('#duplicates-list').innerText(), /Possible duplicate · 3/);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /可能重复 · 3/);
+    assert.match(zh, /去掉 utm_ 开头、gclid、fbclid、msclkid/);
+    assert.match(zh, /Both tags/);
+    assert.match(zh, /Click tag/);
+    assert.equal(await page.locator('.duplicate-group .bookmark-row', { hasText: 'Asked page' }).count(), 0);
+    assert.equal(await page.locator('.duplicate-group .small', { hasText: '完全重复' }).count(), 0);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const afterReload = await page.locator('#duplicates-list').innerText();
+    assert.match(afterReload, /可能重复 · 3/);
+    assert.equal(await page.locator('.duplicate-group').count(), 1);
+    assert.equal(await page.locator('.duplicate-group .bookmark-row', { hasText: 'Asked page' }).count(), 0);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('multi-track.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
