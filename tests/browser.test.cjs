@@ -45928,3 +45928,134 @@ test('unread shortcut focus journey keeps the unreadable key after copy and open
     await session.close();
   }
 });
+
+test('restore defaults persistence journey keeps the changed view when the write fails, then one retry saves the defaults in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://restore-view.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://restore-view.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://restore-view.example/reed', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  const view = () => page.evaluate(() => ({
+    language: window.testData.language,
+    theme: window.testData.theme || 'system',
+    sort: window.testData.librarySort,
+    added: window.testData.newOnly === true,
+    page: window.testData.analysisPageContent === true,
+    engines: [...(window.testData.searchEngines || [])].sort(),
+    themeChoice: document.querySelector('#theme-choice')?.value || '',
+    sortChoice: document.querySelector('#library-sort')?.value || '',
+    addedChoice: document.querySelector('#new-only')?.checked === true,
+    pageChoice: document.querySelector('#analysis-page-content')?.checked === true,
+    scope: document.querySelector('#scope-select')?.value || '',
+  }));
+  try {
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#library-list').getByText('Oak page', { exact: true }).waitFor();
+    await page.locator('#theme-choice').selectOption('dark');
+    await page.locator('#library-sort').selectOption('title');
+    await page.locator('#new-only').check();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#analysis-page-content').check();
+    await page.locator('#engine-baidu').check();
+    await page.waitForFunction(() => window.testData.theme === 'dark' && window.testData.librarySort === 'title' && window.testData.newOnly === true && window.testData.analysisPageContent === true && (window.testData.searchEngines || []).includes('baidu'));
+    const before = await places();
+    const changed = await view();
+    assert.equal(changed.scope, 'shelf');
+    assert.deepEqual(changed.engines, ['baidu', 'bing', 'google']);
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.restoreWrites = 0;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'searchEngines') && Object.prototype.hasOwnProperty.call(items, 'theme') && Object.prototype.hasOwnProperty.call(items, 'librarySort')) {
+          window.restoreWrites += 1;
+          if (window.restoreWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#restore-defaults').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Restore the view defaults/);
+    assert.match(ask, /Bookmarks bar \/ Shelf/);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#action-confirm').getByRole('button', { name: 'Continue' }).click();
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /Extension storage is nearly full, so the view defaults were not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const failed = await page.locator('#toast').innerText();
+    assert.match(failed, /Bookmarks were not changed/);
+    assert.match(failed, /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(failed, /Restored the view defaults|已恢复默认显示|Drawer/);
+    assert.equal(await page.locator('#toast [data-toast-action]').count(), 0);
+    const stayed = await view();
+    assert.equal(stayed.language, 'en');
+    assert.equal(stayed.theme, 'dark');
+    assert.equal(stayed.sort, 'title');
+    assert.equal(stayed.added, true);
+    assert.equal(stayed.page, true);
+    assert.deepEqual(stayed.engines, ['baidu', 'bing', 'google']);
+    assert.equal(stayed.themeChoice, 'dark');
+    assert.equal(stayed.sortChoice, 'title');
+    assert.equal(stayed.addedChoice, true);
+    assert.equal(stayed.pageChoice, true);
+    assert.equal(stayed.scope, 'drawer');
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && /插件存储快满了，默认显示这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const failedZh = await page.locator('#toast').innerText();
+    assert.match(failedZh, /书签没有改动/);
+    assert.match(failedZh, /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(failedZh, /已恢复默认显示|Drawer/);
+    assert.equal(await page.evaluate(() => window.restoreWrites), 1);
+    await page.locator('#restore-defaults').click();
+    await page.locator('#action-confirm').getByRole('button', { name: '继续' }).click();
+    await page.locator('#action-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => /已恢复默认显示/.test(document.querySelector('#toast')?.textContent || '') && window.testData.language === 'zh' && window.testData.theme === 'system' && window.testData.librarySort === 'recent' && window.testData.newOnly === false && window.testData.analysisPageContent === false);
+    const restored = await page.locator('#toast').innerText();
+    assert.match(restored, /没有改动书签/);
+    assert.match(restored, /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(restored, /Drawer|这次没有写上/);
+    const saved = await view();
+    assert.deepEqual(saved.engines, ['bing', 'google']);
+    assert.equal(saved.themeChoice, 'system');
+    assert.equal(saved.sortChoice, 'recent');
+    assert.equal(saved.addedChoice, false);
+    assert.equal(saved.pageChoice, false);
+    assert.equal(saved.scope, 'drawer');
+    assert.equal(await page.evaluate(() => window.restoreWrites), 2);
+    assert.equal(await page.locator('#library-list').getByText('Reed page', { exact: true }).count(), 1);
+    assert.equal(await page.locator('#library-list').getByText('Oak page', { exact: true }).count(), 0);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    const again = await view();
+    assert.equal(again.language, 'zh');
+    assert.equal(again.theme, 'system');
+    assert.equal(again.sort, 'recent');
+    assert.equal(again.added, false);
+    assert.equal(again.page, false);
+    assert.deepEqual(again.engines, ['bing', 'google']);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('restore-view.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});

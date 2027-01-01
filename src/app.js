@@ -235,6 +235,7 @@ function storageWriteKind(kind) {
     engines: ['搜索引擎', 'the search engine list'],
     page: ['抓取网页正文', 'fetch page content'],
     view: ['待处理视图', 'the review view'],
+    defaults: ['默认显示', 'the view defaults'],
     theme: ['主题', 'the theme'],
     empty: ['空文件夹记录', 'the empty-folder record'],
   };
@@ -251,9 +252,10 @@ function storageFailureText(error, kind, scopeId, scope) {
   const again = language === 'zh' ? '点「重试这次写入」。' : 'Use “Retry this write”.';
   const place = scope ? settingsStartedLine(scopeId, scope) : '';
   const owned = place ? (language === 'zh' ? place : ` ${place}`) : '';
+  const verb = kind === 'defaults' ? 'were' : 'was';
   return language === 'zh'
     ? (full ? `插件存储快满了，${what}这次没有写上。已经在的笔记、规则和设置还在，没有改成一份读不全的。${owned}书签没有改动。删掉一些笔记、检查结果或操作记录后${again}` : `${what}这次没有写上。已经在的笔记、规则和设置还在。${owned}书签没有改动。${again}`)
-    : (full ? `Extension storage is nearly full, so ${what} was not saved. Notes, rules and settings already here stay, and were not replaced with an unreadable copy.${owned} Bookmarks were not changed. Remove some notes, check results or activity, then ${again[0].toLowerCase()}${again.slice(1)}` : `${what[0].toUpperCase()}${what.slice(1)} was not saved. Notes, rules and settings already here stay.${owned} Bookmarks were not changed. ${again}`);
+    : (full ? `Extension storage is nearly full, so ${what} ${verb} not saved. Notes, rules and settings already here stay, and were not replaced with an unreadable copy.${owned} Bookmarks were not changed. Remove some notes, check results or activity, then ${again[0].toLowerCase()}${again.slice(1)}` : `${what[0].toUpperCase()}${what.slice(1)} ${verb} not saved. Notes, rules and settings already here stay.${owned} Bookmarks were not changed. ${again}`);
 }
 
 let pendingStorageRetry = null;
@@ -11793,10 +11795,10 @@ $('#restore-defaults').addEventListener('click', async () => {
   try {
     await chrome.storage.local.set(DEFAULT_VIEW);
     applyViewDefaults();
+    toast(`${t('restoredDefaults')} ${settingsStartedLine(startedScopeId, startedScope)}`, { key: 'restoredDefaults', args: { scopeId: startedScopeId, scope: startedScope } });
   } catch (error) {
-    toast(storageFailureText(error));
+    markStorageFailure(error, 'defaults', '', startedScopeId, startedScope);
   }
-  toast(`${t('restoredDefaults')} ${settingsStartedLine(startedScopeId, startedScope)}`, { key: 'restoredDefaults', args: { scopeId: startedScopeId, scope: startedScope } });
 });
 $('#inbox-template-select').addEventListener('change',()=>{
   const drafts = editorDrafts().filter(draft => (draft.value || '').trim());
