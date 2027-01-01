@@ -47314,3 +47314,113 @@ test('organize move uncertain journey moves only the first suggestion when the n
     await session.close();
   }
 });
+
+test('tag folder accept journey keeps the tag count from the folder it started after another folder and another language', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://tag-accept.example/oak', parentId: 'shelf', index: 0, dateAdded: 8 },
+      { id: 'elm', title: 'Elm page', url: 'https://tag-accept.example/elm', parentId: 'shelf', index: 1, dateAdded: 7 },
+      { id: 'held', title: 'Held page', url: 'https://tag-accept.example/held', parentId: 'shelf', index: 2, dateAdded: 6 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://tag-accept.example/reed', parentId: 'drawer', index: 0, dateAdded: 5 },
+      { id: 'pad-a', title: 'Pad one', url: 'https://tag-accept.example/pad-a', parentId: 'drawer', index: 1, dateAdded: 4 },
+      { id: 'pad-b', title: 'Pad two', url: 'https://tag-accept.example/pad-b', parentId: 'drawer', index: 2, dateAdded: 3 },
+      { id: 'pad-c', title: 'Pad three', url: 'https://tag-accept.example/pad-c', parentId: 'drawer', index: 3, dateAdded: 2 },
+    ] },
+    { id: 'spare', title: 'Spare', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const tags = () => page.evaluate(() => ({
+    oak: window.testData.metadata?.oak || null,
+    elm: window.testData.metadata?.elm || null,
+    held: window.testData.metadata?.held || null,
+    reed: window.testData.metadata?.reed || null,
+  }));
+  try {
+    await page.evaluate(() => {
+      window.testData.metadata = {
+        oak: { tags: ['Linen'], note: 'oak note stays', suggestedFolderId: 'drawer' },
+        elm: { tags: ['Linen'], suggestedFolderId: 'drawer' },
+        held: { suggestedFolderId: 'drawer' },
+      };
+      window.testData.protectionRules = { held: { protect: true } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 2);
+    const list = await page.locator('#organize-list').innerText();
+    assert.match(list, /Oak page/);
+    assert.match(list, /Elm page/);
+    assert.match(list, /Linen/);
+    assert.doesNotMatch(list, /Reed page|Held page|Pad one|Spare/);
+    const before = await places();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Oak page' }).locator('input[type="checkbox"]').check();
+    await page.locator('#organize-list .bookmark-row', { hasText: 'Elm page' }).locator('input[type="checkbox"]').check();
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /2 bookmarks can move/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.doesNotMatch(ask, /Reed page|Held page|Spare/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was moved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.deepEqual((await tags()).oak.tags, ['Linen']);
+    assert.equal((await tags()).oak.note, 'oak note stays');
+    assert.deepEqual((await tags()).elm.tags, ['Linen']);
+    assert.equal((await tags()).reed, null);
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /Of the accepted 2 bookmarks/.test(document.querySelector('#toast')?.textContent || ''));
+    const accepted = await page.locator('#toast').innerText();
+    assert.match(accepted, /Moved 2 suggestions/);
+    assert.match(accepted, /1 bookmark has a note and 2 bookmarks have tags/);
+    assert.match(accepted, /1 bookmark has both a note and tags/);
+    assert.match(accepted, /stay on the same bookmark and went with it to the new folder/);
+    assert.match(accepted, /Nothing was copied/);
+    assert.match(accepted, /This scope “Shelf” has 0 folder suggestions now/);
+    assert.match(accepted, /1 bookmark cannot be moved or removed and was not in this list/);
+    assert.doesNotMatch(accepted, /Reed page|0 bookmarks have tags|Spare/);
+    assert.match(await page.locator('#organize-result .batch-tag-keep').innerText(), /2 bookmarks have tags/);
+    const moved = await places();
+    assert.equal(moved.find(item => item.id === 'oak').parentId, 'drawer');
+    assert.equal(moved.find(item => item.id === 'elm').parentId, 'drawer');
+    assert.equal(moved.find(item => item.id === 'held').parentId, 'shelf');
+    assert.equal(moved.find(item => item.id === 'reed').parentId, 'drawer');
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /接受的 2 条里，有笔记 1 条，有标签 2 条/.test(document.querySelector('#toast')?.textContent || ''));
+    const shifted = await page.locator('#toast').innerText();
+    assert.match(shifted, /这次接受属于开始时的「Bookmarks bar \/ Shelf」/);
+    assert.match(shifted, /不是现在下拉框里的范围/);
+    assert.match(shifted, /其中 1 条笔记和标签都有/);
+    assert.match(shifted, /笔记和标签还在原来的编号上，跟着这条去了新目录，没有另存一份/);
+    assert.doesNotMatch(shifted, /Drawer|Reed page|有标签 0 条|接受的 4 条|接受的 6 条/);
+    assert.match(await page.locator('#organize-result .batch-tag-keep').innerText(), /有标签 2 条/);
+    const kept = await tags();
+    assert.deepEqual(kept.oak.tags, ['Linen']);
+    assert.equal(kept.oak.note, 'oak note stays');
+    assert.deepEqual(kept.elm.tags, ['Linen']);
+    assert.equal(kept.held.tags, undefined);
+    assert.equal(kept.held.note, undefined);
+    assert.equal(kept.reed, null);
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'spare' && !(item.children || []).length)), true);
+    assert.equal(session.requests.some(url => url.includes('tag-accept.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
