@@ -12327,6 +12327,10 @@ async function appendNetscapeBookmarks(text) {
     const raw = Number(node?.getAttribute?.('add_date'));
     return Number.isInteger(raw) && raw >= 0 ? raw * 1000 : undefined;
   };
+  const fileModified = node => {
+    const raw = Number(node?.getAttribute?.('last_modified'));
+    return Number.isInteger(raw) && raw >= 0 ? raw * 1000 : undefined;
+  };
   const walk = async (list, parentId) => {
     for (const item of list.children) {
       if (item.tagName !== 'DT') continue;
@@ -12354,7 +12358,9 @@ async function appendNetscapeBookmarks(text) {
           try { const title = link.textContent || '';
           const props = { parentId, title: title.trim() ? title : '', url };
           const added = fileDate(link);
+          const modified = fileModified(link);
           if (added !== undefined) props.dateAdded = added;
+          if (modified !== undefined) props.dateGroupModified = modified;
           created = await chrome.bookmarks.create(props); }
           catch (error) {
             error.importLanded = { written, addedIds: [...addedIds], addedFolderIds: [...addedFolderIds] };

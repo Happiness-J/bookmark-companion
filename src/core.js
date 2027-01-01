@@ -7,7 +7,7 @@ export function flattenBookmarks(tree) {
       bookmarks.push({
         id: node.id, title: String(node.title || '').trim() ? node.title : '', url: node.url,
         parentId: node.parentId, index: node.index, path: path.join(' / '),
-        managed: isManaged, dateAdded: node.dateAdded
+        managed: isManaged, dateAdded: node.dateAdded, dateGroupModified: node.dateGroupModified
       });
       return;
     }
