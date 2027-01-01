@@ -15,7 +15,7 @@ export function flattenBookmarks(tree) {
     if (node.id !== '0') {
       folders.push({
         id: node.id, parentId: node.parentId, path: nextPath.join(' / '), title: node.title,
-        managed: isManaged, index: node.index, dateAdded: node.dateAdded
+        managed: isManaged, index: node.index, dateAdded: node.dateAdded, dateGroupModified: node.dateGroupModified
       });
     }
     for (const child of node.children || []) visit(child, nextPath, isManaged);

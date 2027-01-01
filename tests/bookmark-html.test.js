@@ -95,6 +95,20 @@ test('folder headings keep ADD_DATE and sibling folders follow bookmark-bar inde
   assert.equal(html.includes('ADD_DATE=""'), false);
 });
 
+test('a folder heading keeps LAST_MODIFIED when the folder changed after it was added', () => {
+  const html = buildBookmarkHtml({
+    bookmarks: [],
+    folders: [{
+      id: 'shelf', parentId: '0', title: 'Shelf', index: 0,
+      dateAdded: 1700000030000, dateGroupModified: 1700000039000,
+    }],
+    scopeId: 'all',
+  });
+  assert.equal(html.includes('ADD_DATE="1700000030"'), true);
+  assert.equal(html.includes('LAST_MODIFIED="1700000039"'), true);
+  assert.equal(html.includes('LAST_MODIFIED="1700000030"'), false);
+});
+
 test('a folder without dateAdded omits ADD_DATE and does not throw', () => {
   const html = buildBookmarkHtml({
     bookmarks: [],
@@ -109,7 +123,7 @@ test('flattening keeps folder dateAdded and index for export order', async () =>
   const { flattenBookmarks } = await import('../src/core.js');
   const flat = flattenBookmarks([{ id: '0', children: [{
     id: 'bar', title: 'Bookmarks bar', parentId: '0', index: 0, dateAdded: 1700000020000, children: [
-      { id: 'later', title: 'Later', parentId: 'bar', index: 1, dateAdded: 1700000022000, children: [] },
+      { id: 'later', title: 'Later', parentId: 'bar', index: 1, dateAdded: 1700000022000, dateGroupModified: 1700000029000, children: [] },
       { id: 'sooner', title: 'Sooner', parentId: 'bar', index: 0, dateAdded: 1700000021000, children: [] },
       { id: 'undated', title: 'Undated', parentId: 'bar', children: [] },
     ],
@@ -120,10 +134,13 @@ test('flattening keeps folder dateAdded and index for export order', async () =>
   assert.equal(byId.get('sooner').dateAdded, 1700000021000);
   assert.equal(byId.get('undated').index, undefined);
   assert.equal(byId.get('undated').dateAdded, undefined);
+  assert.equal(byId.get('later').dateGroupModified, 1700000029000);
+  assert.equal(byId.get('sooner').dateGroupModified, undefined);
   const html = buildBookmarkHtml({ bookmarks: [], folders: flat.folders, scopeId: 'bar' });
   const sooner = html.indexOf(`ADD_DATE="${chromeTimestamp(1700000021000)}"`);
   const later = html.indexOf(`ADD_DATE="${chromeTimestamp(1700000022000)}"`);
   assert.ok(sooner >= 0 && sooner < later);
+  assert.equal(html.includes('LAST_MODIFIED="1700000029"'), true);
   assert.equal(html.includes('<DT><H3>Undated</H3>'), true);
 });
 

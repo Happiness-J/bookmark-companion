@@ -49302,3 +49302,92 @@ test('address search filter combo journey keeps the folder until the address sea
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('folder modified date round trip journey keeps the later folder stamp on the copy, leaves the old folder, and matches the first file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf & <bin>', parentId: '1', index: 0, dateAdded: 1700000001000, dateGroupModified: 1700000009000, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://folder-mod.example/oak?q=1&x=2', parentId: 'shelf', index: 0, dateAdded: 1700000002000 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => window.testTree[0].children[0].children.map(item => ({
+    id: item.id,
+    title: item.title,
+    index: item.index,
+    url: item.url || '',
+    added: Number(item.dateAdded),
+    modified: Number(item.dateGroupModified),
+    children: item.url ? undefined : (item.children || []).map(child => ({ title: child.title, url: child.url || '', added: Number(child.dateAdded) })),
+  })));
+  const save = async () => {
+    await page.locator('[data-view="settings"]').click();
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path());
+  };
+  try {
+    const before = await shape();
+    assert.deepEqual(before.map(item => item.id), ['shelf']);
+    assert.equal(before[0].modified, 1700000009000);
+    const first = await save();
+    const html = first.toString('utf8');
+    assert.equal((html.match(/<H3/g) || []).length, 1);
+    assert.equal((html.match(/<A /g) || []).length, 1);
+    assert.equal(html.includes('ADD_DATE="1700000001"'), true);
+    assert.equal(html.includes('LAST_MODIFIED="1700000009"'), true);
+    assert.equal(html.includes('LAST_MODIFIED="1700000001"'), false);
+    assert.equal(html.includes('ADD_DATE="1700000002"'), true);
+    assert.equal(html.includes('Shelf &amp; &lt;bin&gt;'), true);
+    assert.equal(html.includes('https://folder-mod.example/oak?q=1&amp;x=2'), true);
+    assert.equal(html.includes('sk-'), false);
+    assert.equal(html.indexOf('Shelf &amp; &lt;bin&gt;') < html.indexOf('folder-mod.example/oak'), true);
+    await page.evaluate(source => { window.__bookmarkImportOffer = { text: source, size: source.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /1 added/);
+    assert.match(notice, /2 bookmarks/);
+    const after = await shape();
+    assert.equal(after.length, 2);
+    assert.equal(after[0].id, 'shelf');
+    assert.equal(after[0].added, 1700000001000);
+    assert.equal(after[0].modified, 1700000009000);
+    assert.equal(after[0].children.length, 1);
+    assert.equal(after[1].title, 'Shelf & <bin>');
+    assert.equal(after[1].added, 1700000001000);
+    assert.equal(after[1].modified, 1700000009000);
+    assert.equal(after[1].children.length, 1);
+    assert.equal(after[1].children[0].title, 'Oak page');
+    assert.equal(after[1].children[0].url, 'https://folder-mod.example/oak?q=1&x=2');
+    assert.equal(after[1].children[0].added, 1700000002000);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /新增 1 条/.test(document.querySelector('#import-notice')?.textContent || ''));
+    const zh = await page.locator('#import-notice').innerText();
+    assert.match(zh, /现在一共 2 条/);
+    await page.evaluate(() => {
+      const extras = window.testTree[0].children[0].children.filter(item => String(item.id).startsWith('created-'));
+      return Promise.all(extras.map(item => item.url ? window.chrome.bookmarks.remove(item.id) : window.chrome.bookmarks.removeTree(item.id)));
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.length === 1);
+    const second = await save();
+    assert.equal(first.equals(second), true);
+    assert.equal(first.length, second.length);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const kept = await shape();
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].id, 'shelf');
+    assert.equal(kept[0].modified, 1700000009000);
+    assert.equal(kept[0].children.length, 1);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /folder-mod\.example/.test(url)), false);
+  } finally {
+    await session.close();
+  }
+});

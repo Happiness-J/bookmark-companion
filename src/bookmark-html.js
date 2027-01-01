@@ -54,8 +54,12 @@ function childrenOf(parentId, folders, bookmarks) {
 function writeFolder(lines, folder, folders, bookmarks, depth) {
   const indent = '    '.repeat(depth);
   const added = chromeTimestamp(folder.dateAdded);
-  const date = added ? ` ADD_DATE="${added}"` : '';
-  lines.push(`${indent}<DT><H3${date}>${escapeHtml(folder.title || '')}</H3>`);
+  const modified = chromeTimestamp(folder.dateGroupModified);
+  const dates = [
+    added ? ` ADD_DATE="${added}"` : '',
+    modified ? ` LAST_MODIFIED="${modified}"` : '',
+  ].join('');
+  lines.push(`${indent}<DT><H3${dates}>${escapeHtml(folder.title || '')}</H3>`);
   lines.push(`${indent}<DL><p>`);
   for (const child of childrenOf(folder.id, folders, bookmarks)) {
     if (child.kind === 'folder') writeFolder(lines, child.item, folders, bookmarks, depth + 1);

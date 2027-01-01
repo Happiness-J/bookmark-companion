@@ -12401,7 +12401,9 @@ async function appendNetscapeBookmarks(text) {
         try {
           const props = { parentId, title: folder.textContent || '' };
           const added = fileDate(folder);
+          const modified = fileModified(folder);
           if (added !== undefined) props.dateAdded = added;
+          if (modified !== undefined) props.dateGroupModified = modified;
           created = await chrome.bookmarks.create(props);
         }
         catch (error) {
