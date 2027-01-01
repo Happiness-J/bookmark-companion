@@ -46273,3 +46273,140 @@ test('organize blank long title journey names the blank suggestion and the empty
     await session.close();
   }
 });
+
+test('narrow duplicate layout journey keeps the group tools and confirm inside 390 and 320, then removes only the unchecked bookmark after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const longTitle = 'Oak page ' + 'with a very long duplicate title '.repeat(8).trim();
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: longTitle, url: 'https://narrow-dup.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://narrow-dup.example/oak#later', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://narrow-dup.example/kept', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, title: node.title, url: node.url, parentId: node.parentId });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const seen = [];
+    const interesting = '#duplicates-list button, #duplicates-list input, #duplicates-list .bookmark-title, #action-confirm button, #action-confirm .confirm-card, #action-confirm dd';
+    for (const node of document.querySelectorAll(interesting)) {
+      if (node.closest('[hidden]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+      const inside = rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+      if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+    }
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const buttons = [...document.querySelectorAll('#duplicates-list button, #action-confirm .button-row button')].map(node => {
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent.trim().slice(0, 40), left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      seen,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      buttons,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const list = await page.locator('#duplicates-list').innerText();
+    assert.match(list, /Showing 1 of 1 group/);
+    assert.match(list, /Exact duplicate · 2/);
+    assert.match(list, new RegExp(longTitle.slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(list, /Elm page/);
+    assert.equal(list.includes('Kept page'), false);
+    const wide = await measure();
+    assert.ok(wide.overflow <= 1, `390 overflow ${wide.overflow}`);
+    assert.deepEqual(wide.seen, [], `390 ${JSON.stringify(wide.seen)}`);
+    for (const button of wide.buttons) {
+      assert.ok(button.left >= -1 && button.right <= wide.view + 1, button.text);
+      assert.ok(button.width >= 24 && button.height >= 24, button.text);
+    }
+    await page.setViewportSize({ width: 320, height: 700 });
+    const narrow = await measure();
+    assert.ok(narrow.overflow <= 1, `320 overflow ${narrow.overflow}`);
+    assert.deepEqual(narrow.seen, [], `320 ${JSON.stringify(narrow.seen)}`);
+    for (const button of narrow.buttons) {
+      assert.ok(button.left >= -1 && button.right <= narrow.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= narrow.height + 1, button.text);
+    }
+    const group = page.locator('.duplicate-group').first();
+    await group.getByRole('button', { name: /Remove the other/ }).click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Remove the bookmarks you did not keep/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /narrow-dup\.example\/oak/);
+    assert.equal(ask.includes('Kept page'), false);
+    const dialog = await measure();
+    assert.ok(dialog.overflow <= 1, `320 confirm overflow ${dialog.overflow}`);
+    assert.deepEqual(dialog.seen, [], `320 confirm ${JSON.stringify(dialog.seen)}`);
+    assert.ok(dialog.card && dialog.card.left >= -1 && dialog.card.right <= dialog.view + 1);
+    assert.ok(dialog.card.top >= -1 && dialog.card.bottom <= dialog.height + 1);
+    const confirmButtons = dialog.buttons.filter(button => /^(Continue|Not now)$/.test(button.text));
+    assert.equal(confirmButtons.length, 2);
+    for (const button of confirmButtons) {
+      assert.ok(button.left >= -1 && button.right <= dialog.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= dialog.height + 1, button.text);
+    }
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.locator('[data-view="duplicates"]').click();
+    await page.locator('.duplicate-group').first().waitFor();
+    const zh = await page.locator('#duplicates-list').innerText();
+    assert.match(zh, /显示 1 \/ 1 组/);
+    assert.match(zh, /完全重复 · 2/);
+    await page.locator('.duplicate-group').first().getByRole('button', { name: /删掉其余/ }).click();
+    await page.locator('#action-confirm').waitFor();
+    const zhAsk = await page.locator('#action-confirm').innerText();
+    assert.match(zhAsk, /删掉这组里没选中的书签/);
+    assert.match(zhAsk, /Elm page/);
+    const zhBox = await measure();
+    assert.ok(zhBox.overflow <= 1, `zh confirm overflow ${zhBox.overflow}`);
+    assert.deepEqual(zhBox.seen, [], `zh confirm ${JSON.stringify(zhBox.seen)}`);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /已删除 1/.test(document.querySelector('#toast')?.textContent || ''));
+    const after = await places();
+    assert.equal(after.some(item => item.id === 'elm'), false);
+    assert.equal(after.some(item => item.id === 'oak'), true);
+    assert.equal(after.some(item => item.id === 'kept'), true);
+    assert.equal(after.find(item => item.id === 'oak').parentId, 'shelf');
+    assert.equal(after.find(item => item.id === 'kept').parentId, 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const refreshed = await places();
+    assert.equal(refreshed.some(item => item.id === 'elm'), false);
+    assert.equal(refreshed.some(item => item.id === 'oak'), true);
+    assert.equal(refreshed.some(item => item.id === 'kept'), true);
+    assert.equal(session.requests.some(url => url.includes('narrow-dup.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
