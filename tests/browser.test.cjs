@@ -47143,3 +47143,97 @@ test('partial metadata export journey keeps the readable tag, drops the unreadab
     await session.close();
   }
 });
+
+test('organize move uncertain journey moves only the first suggestion when the next move fails, and a cancel moves none', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://orgstop.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://orgstop.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://orgstop.example/reed', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://orgstop.example/kept', parentId: 'bin', index: 0, dateAdded: 1 },
+      { id: 'spare', title: 'Spare page', url: 'https://orgstop.example/spare', parentId: 'bin', index: 1, dateAdded: 1 },
+      { id: 'extra', title: 'Extra page', url: 'https://orgstop.example/extra', parentId: 'bin', index: 2, dateAdded: 1 },
+      { id: 'more', title: 'More page', url: 'https://orgstop.example/more', parentId: 'bin', index: 3, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  try {
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    const rows = await page.locator('#organize-list .bookmark-row').count();
+    assert.equal(rows, 3);
+    const before = await places();
+    assert.deepEqual(before, { oak: 'shelf', elm: 'shelf', reed: 'shelf', kept: 'bin', spare: 'bin', extra: 'bin', more: 'bin' });
+    await page.locator('#select-suggestions').click();
+    await page.waitForFunction(() => /3 of 3 selected/.test(document.querySelector('#suggestion-selection')?.textContent || ''));
+    await page.locator('#apply-suggestions').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /Move 3 bookmarks/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /Reed page/);
+    assert.equal(ask.includes('Kept page'), false);
+    assert.equal(ask.includes('Spare page'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was moved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const move = window.chrome.bookmarks.move;
+      let seen = 0;
+      window.chrome.bookmarks.move = async (id, dest) => {
+        seen += 1;
+        if (seen === 2) throw new Error('browser rejected the move');
+        return move(id, dest);
+      };
+    });
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /still needs a look/.test(document.querySelector('#organize-result')?.textContent || ''));
+    const result = await page.locator('#organize-result').innerText();
+    const toast = await page.locator('#toast').innerText();
+    assert.match(result, /Moved 1/);
+    assert.match(result, /Skipped 0/);
+    assert.match(result, /still needs a look/);
+    assert.match(result, /1 were not started/);
+    assert.equal(/Moved 3|Moved 2/.test(result), false);
+    assert.match(toast, /Accepted 1 suggestion/);
+    assert.equal(/Accepted [23]/.test(toast), false);
+    const after = await places();
+    const moved = Object.entries(after).filter(([id, parent]) => parent === 'bin' && before[id] === 'shelf').map(([id]) => id);
+    assert.deepEqual(moved.sort(), ['oak']);
+    assert.equal(after.elm, 'shelf');
+    assert.equal(after.reed, 'shelf');
+    assert.equal(after.kept, 'bin');
+    assert.equal(after.spare, 'bin');
+    assert.equal(after.extra, 'bin');
+    assert.equal(after.more, 'bin');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /还要对一下/.test(document.querySelector('#organize-result')?.textContent || ''));
+    const zh = await page.locator('#organize-result').innerText();
+    assert.match(zh, /已移动 1 条/);
+    assert.match(zh, /后面 1 条没有开始/);
+    assert.equal(/已移动 [23] 条/.test(zh), false);
+    assert.deepEqual(await places(), after);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /orgstop\.example/.test(url)), false);
+  } finally {
+    await session.close();
+  }
+});
