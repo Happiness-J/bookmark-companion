@@ -46748,3 +46748,93 @@ test('tag folder skip journey keeps the skipped row, its tag and the folder it s
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('start analysis entry journey names a missing setup and a bad address without starting analysis', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://start-entry.example/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'aside', title: 'Aside page', url: 'https://start-entry.example/aside', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://start-entry.example/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('still missing') && (document.querySelector('#toast')?.textContent || '').includes('Nothing was sent'));
+    const missing = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missing, /address, model and key are still missing/);
+    assert.match(missing, /Fill in whichever is empty above, then analyze/);
+    assert.match(missing, /Nothing was sent/);
+    assert.equal(/Retry failures|Resume|did not start/.test(missing), false);
+    assert.equal(await page.locator('#start-analysis').innerText(), 'Start batch analysis');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'ai-endpoint');
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#ai-endpoint').fill('ftp://model.example/v1');
+    await page.locator('#ai-model').fill('start-model');
+    await page.locator('#ai-key').fill('start-fake-key');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => /not a usable http/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const badAddress = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(badAddress, /not a usable http/);
+    assert.match(badAddress, /Nothing was sent and no bookmark was changed/);
+    assert.equal(/Retry failures|Resume|Analysis did not start/.test(badAddress), false);
+    assert.equal(badAddress.includes('start-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#ai-endpoint').fill('http://model.example/v1');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('cannot be used') && (document.querySelector('#toast')?.textContent || '').includes('did not start'));
+    const unusable = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(unusable, /That address or model cannot be used/);
+    assert.match(unusable, /Analysis did not start and nothing was sent/);
+    assert.match(unusable, /Bookmarks were not changed/);
+    assert.equal(/Retry failures|Resume/.test(unusable), false);
+    assert.equal(unusable.includes('start-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#ai-status')?.textContent || '').includes('没有开始分析'));
+    const unusableZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(unusableZh, /这个地址或模型没法用/);
+    assert.match(unusableZh, /这次没有开始分析，也没有发送/);
+    assert.match(unusableZh, /书签没有改动/);
+    assert.equal(/重试失败项|继续任务/.test(unusableZh), false);
+    assert.equal(unusableZh.includes('start-fake-key'), false);
+    await page.locator('#ai-key').fill('');
+    await page.locator('#start-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺密钥') && (document.querySelector('#toast')?.textContent || '').includes('没有发送'));
+    const missingZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missingZh, /还缺密钥/);
+    assert.match(missingZh, /先补上缺的那一项，再点分析/);
+    assert.match(missingZh, /这次没有发送任何请求/);
+    assert.equal(/重试失败项|继续任务|这次没有开始分析/.test(missingZh), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'ai-key');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.equal(await page.evaluate(() => window.testData.analysisJob || null), null);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
