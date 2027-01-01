@@ -437,6 +437,7 @@ function providerStatus(kind, text) {
   const status = $('#ai-status');
   if (!status) return;
   if (kind !== 'profile-saved') delete status.dataset.profileSavedCount;
+  if (kind !== 'setup' && kind !== 'batch-unusable') delete status.dataset.analysisEntry;
   if (text) {
     status.dataset.i18n = '';
     status.dataset.providerStatus = kind;
@@ -465,12 +466,38 @@ function rememberAnalysisScope(node) {
   }
   return held;
 }
-function sayAnalysisNeedsSetup() {
+function batchUnusableCopy(mode) {
+  const zh = language === 'zh';
+  const lead = zh ? '这个地址或模型没法用。' : 'That address or model cannot be used.';
+  const tail = zh ? '改好后再试。' : 'Fix it, then try again.';
+  if (mode === 'retry') return zh
+    ? `${lead}这是「重试失败项」。失败的批次还在，这次没有重试，也没有发送。书签没有改动。${tail}`
+    : `${lead} This is “Retry failures”. The failed batches stay. This did not retry them and nothing was sent. Bookmarks were not changed. ${tail}`;
+  if (mode === 'resume') return zh
+    ? `${lead}这是「继续任务」。已保存的进度还在，这次没有继续，也没有发送。书签没有改动。${tail}`
+    : `${lead} This is “Resume”. The saved progress stays. This did not resume it and nothing was sent. Bookmarks were not changed. ${tail}`;
+  return zh
+    ? `${lead}这次没有开始分析，也没有发送。书签没有改动。${tail}`
+    : `${lead} Analysis did not start and nothing was sent. Bookmarks were not changed. ${tail}`;
+}
+function analysisEntrySetupCopy(mode) {
+  const zh = language === 'zh';
+  if (mode === 'retry') return zh
+    ? '这是「重试失败项」。失败的批次还在，这次没有重试，也没有发送。书签没有改动。'
+    : 'This is “Retry failures”. The failed batches stay. This did not retry them and nothing was sent. Bookmarks were not changed.';
+  if (mode === 'resume') return zh
+    ? '这是「继续任务」。已保存的进度还在，这次没有继续，也没有发送。书签没有改动。'
+    : 'This is “Resume”. The saved progress stays. This did not resume it and nothing was sent. Bookmarks were not changed.';
+  return t('analysisNeedsSetup');
+}
+function sayAnalysisNeedsSetup(mode) {
   const baseUrl = $('#ai-endpoint').value.trim();
   const model = $('#ai-model').value.trim();
   const apiKey = $('#ai-key').value;
   const gap = providerFieldGap(baseUrl, model, apiKey);
-  const message = `${gap} ${t('analysisNeedsSetup')}`.trim();
+  const message = `${gap} ${analysisEntrySetupCopy(mode)}`.trim();
+  const status = $('#ai-status');
+  if (status && (mode === 'retry' || mode === 'resume')) status.dataset.analysisEntry = mode;
   providerStatus('setup', message);
   toast(message);
   (baseUrl ? (model ? $('#ai-key') : $('#ai-model')) : $('#ai-endpoint')).focus();
@@ -520,7 +547,7 @@ function currentProviderStatus() {
       : '';
     return [`${language === 'zh' ? '已选择' : 'Selected'}: ${title}`, owned].filter(Boolean).join(' ');
   }
-  if (kind === 'setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${t('analysisNeedsSetup')}`.trim();
+  if (kind === 'setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${analysisEntrySetupCopy(status?.dataset.analysisEntry || '')}`.trim();
   if (kind === 'test-setup') return `${providerFieldGap(baseUrl, model, apiKey)} ${t('testNeedsSetup')}`.trim();
   if (kind === 'address') return t('aiAddressInvalid');
   if (kind === 'unusable') {
@@ -528,11 +555,7 @@ function currentProviderStatus() {
       ? '这个地址或模型没法用。这次没有分析，也没有发送。书签没有改动。改好后再试。'
       : 'That address or model cannot be used. Nothing was analyzed and nothing was sent. Bookmarks were not changed. Fix it, then try again.';
   }
-  if (kind === 'batch-unusable') {
-    return language === 'zh'
-      ? '这个地址或模型没法用。这次没有开始分析，也没有发送。书签没有改动。改好后再试。'
-      : 'That address or model cannot be used. Analysis did not start and nothing was sent. Bookmarks were not changed. Fix it, then try again.';
-  }
+  if (kind === 'batch-unusable') return batchUnusableCopy(status?.dataset.analysisEntry || '');
   if (kind === 'analysis') {
     const held = rememberAnalysisScope(status);
     if (held?.scopeId) held.scope = analysisScopeTitle(held.scopeId);
@@ -9126,13 +9149,13 @@ async function runBatchAnalysis(mode) {
   const releaseAnalysisBusy = () => { if (!analysisAccepted) { analysisStartPending = false; setAnalysisBusy(false); } };
   const baseUrl = $('#ai-endpoint').value.trim(), apiKey = $('#ai-key').value;
   let model = $('#ai-model').value.trim();
-  if (!baseUrl || !model || !apiKey) { releaseAnalysisBusy(); return sayAnalysisNeedsSetup(); }
+  if (!baseUrl || !model || !apiKey) { releaseAnalysisBusy(); return sayAnalysisNeedsSetup(mode); }
   try { validateProvider({baseUrl,model,apiKey}); } catch {
     releaseAnalysisBusy();
     const kind = baseUrl.startsWith('http://') || baseUrl.startsWith('https://') ? 'batch-unusable' : 'address';
-    const message = kind === 'batch-unusable'
-      ? (language === 'zh' ? '这个地址或模型没法用。这次没有开始分析，也没有发送。书签没有改动。改好后再试。' : 'That address or model cannot be used. Analysis did not start and nothing was sent. Bookmarks were not changed. Fix it, then try again.')
-      : t('aiAddressInvalid');
+    const status = $('#ai-status');
+    if (status && kind === 'batch-unusable' && (mode === 'retry' || mode === 'resume')) status.dataset.analysisEntry = mode;
+    const message = kind === 'batch-unusable' ? batchUnusableCopy(mode) : t('aiAddressInvalid');
     providerStatus(kind, message);
     return toast(message);
   }
