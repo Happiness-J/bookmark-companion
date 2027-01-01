@@ -48980,3 +48980,146 @@ test('fragment and empty query duplicate detection journey keeps the hash with t
     await session.close();
   }
 });
+
+test('narrow selected organize layout journey keeps the suggestion tools and confirm inside 390 and 320, then moves only the checked bookmark after continue', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://narrow-selected-organize.example/oak', parentId: 'shelf', index: 0, dateAdded: 5 },
+      { id: 'elm', title: 'Elm page', url: 'https://narrow-selected-organize.example/elm', parentId: 'shelf', index: 1, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://narrow-selected-organize.example/kept', parentId: 'drawer', index: 0, dateAdded: 3 },
+      { id: 'twin', title: 'Twin page', url: 'https://narrow-selected-organize.example/twin', parentId: 'drawer', index: 1, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const pick = title => page.locator('#organize-list .bookmark-row', { hasText: title }).locator('input[type="checkbox"]');
+  const places = () => page.evaluate(() => {
+    const found = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = node.parentId;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found;
+  });
+  const measure = () => page.evaluate(() => {
+    const view = window.innerWidth;
+    const height = window.innerHeight;
+    const doc = document.documentElement;
+    const seen = [];
+    const interesting = '#select-shown-suggestions, #apply-suggestions, #organize-list .bookmark-row button, #organize-list .bookmark-row select, #organize-list .bookmark-row input, #action-confirm button, #action-confirm .confirm-card';
+    for (const node of document.querySelectorAll(interesting)) {
+      if (node.closest('[hidden]')) continue;
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const label = (node.id || node.getAttribute('aria-label') || node.textContent || node.tagName).trim().slice(0, 48);
+      const inside = rect.left >= -1 && rect.right <= view + 1 && rect.top >= -1 && rect.bottom <= height + 1;
+      if (!inside) seen.push({ label, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) });
+    }
+    const card = document.querySelector('#action-confirm .confirm-card');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const buttons = [...document.querySelectorAll('#select-shown-suggestions, #apply-suggestions, #action-confirm .button-row button')].map(node => {
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent.trim().slice(0, 32), left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height), confirm: Boolean(node.closest('#action-confirm')) };
+    });
+    return {
+      overflow: doc.scrollWidth - doc.clientWidth,
+      view,
+      height,
+      seen,
+      card: cardRect ? { left: Math.round(cardRect.left), right: Math.round(cardRect.right), top: Math.round(cardRect.top), bottom: Math.round(cardRect.bottom) } : null,
+      buttons,
+    };
+  });
+  try {
+    const before = await places();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list .bookmark-row').length === 2);
+    assert.match(await page.locator('#organize-count').innerText(), /2 suggestions/);
+    const list = await page.locator('#organize-list').innerText();
+    assert.match(list, /Oak page/);
+    assert.match(list, /Elm page/);
+    assert.match(list, /Put it in Bookmarks bar \/ Drawer/);
+    assert.equal(list.includes('Kept page'), false);
+    assert.equal(list.includes('Twin page'), false);
+    await pick('Oak page').check();
+    assert.equal(await pick('Elm page').isChecked(), false);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /1 of 2 selected/);
+    const wide = await measure();
+    assert.ok(wide.overflow <= 1, `390 overflow ${wide.overflow}`);
+    assert.deepEqual(wide.seen, [], `390 ${JSON.stringify(wide.seen)}`);
+    for (const button of wide.buttons) {
+      assert.ok(button.left >= -1 && button.right <= wide.view + 1, button.text);
+      assert.ok(button.width >= 24 && button.height >= 24, button.text);
+    }
+    await page.setViewportSize({ width: 320, height: 700 });
+    const narrow = await measure();
+    assert.ok(narrow.overflow <= 1, `320 overflow ${narrow.overflow}`);
+    assert.deepEqual(narrow.seen, [], `320 ${JSON.stringify(narrow.seen)}`);
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Move 1 bookmark\?/);
+    assert.match(ask, /Oak page/);
+    assert.equal(ask.includes('Elm page'), false);
+    assert.match(ask, /Shelf/);
+    assert.match(ask, /Drawer/);
+    assert.equal(ask.includes('Kept page'), false);
+    const dialog = await measure();
+    assert.ok(dialog.overflow <= 1, `320 confirm overflow ${dialog.overflow}`);
+    assert.deepEqual(dialog.seen, [], `320 confirm ${JSON.stringify(dialog.seen)}`);
+    assert.ok(dialog.card && dialog.card.left >= -1 && dialog.card.right <= dialog.view + 1);
+    assert.ok(dialog.card.top >= -1 && dialog.card.bottom <= dialog.height + 1);
+    const confirmButtons = dialog.buttons.filter(button => button.confirm);
+    assert.equal(confirmButtons.length, 3);
+    for (const button of confirmButtons) {
+      assert.ok(button.left >= -1 && button.right <= dialog.view + 1, button.text);
+      assert.ok(button.top >= -1 && button.bottom <= dialog.height + 1, button.text);
+    }
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was moved/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN');
+    await page.locator('[data-view="organize"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#organize-list .bookmark-row').length === 2);
+    assert.match(await page.locator('#suggestion-selection').innerText(), /已选 1 \/ 这个筛选共 2 条建议/);
+    const zh = await page.locator('#organize-list').innerText();
+    assert.match(zh, /Oak page/);
+    assert.match(zh, /Elm page/);
+    assert.equal(await pick('Oak page').isChecked(), true);
+    assert.equal(await pick('Elm page').isChecked(), false);
+    assert.match(zh, /建议放进 Bookmarks bar \/ Drawer/);
+    await page.locator('#apply-suggestions').click();
+    await page.locator('#action-confirm').waitFor();
+    const zhAsk = await page.locator('#action-confirm').innerText();
+    assert.match(zhAsk, /移动这 1 条？/);
+    assert.match(zhAsk, /Oak page/);
+    assert.equal(zhAsk.includes('Elm page'), false);
+    const zhBox = await measure();
+    assert.ok(zhBox.overflow <= 1, `zh confirm overflow ${zhBox.overflow}`);
+    assert.deepEqual(zhBox.seen, [], `zh confirm ${JSON.stringify(zhBox.seen)}`);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /已移动 1 条/.test(document.querySelector('#toast')?.textContent || ''));
+    const after = await places();
+    assert.equal(after.oak, 'drawer');
+    assert.equal(after.elm, 'shelf');
+    assert.equal(after.kept, 'drawer');
+    assert.equal(after.twin, 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const refreshed = await places();
+    assert.equal(refreshed.oak, 'drawer');
+    assert.equal(refreshed.elm, 'shelf');
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('narrow-selected-organize.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
