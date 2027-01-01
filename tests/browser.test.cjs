@@ -48136,6 +48136,92 @@ test('narrow organize move layout journey keeps the suggestion row and confirm i
 });
 
 
+test('non-public address round trip journey keeps those rows in the file, adds none of them back, and matches the first file byte for byte', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'web', title: 'Web & <page>', url: 'https://scheme-round.example/web?q=1&x=2', parentId: '1', index: 0, dateAdded: 1700000001000 },
+    { id: 'script', title: 'Script page', url: 'javascript:void(0)', parentId: '1', index: 1, dateAdded: 1700000002000 },
+    { id: 'data', title: 'Data page', url: 'data:text/plain,hello', parentId: '1', index: 2, dateAdded: 1700000003000 },
+    { id: 'file', title: 'File page', url: 'file:///tmp/scheme-round.txt', parentId: '1', index: 3, dateAdded: 1700000004000 },
+    { id: 'chrome', title: 'Chrome page', url: 'chrome://bookmarks/', parentId: '1', index: 4, dateAdded: 1700000005000 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const shape = () => page.evaluate(() => window.testTree[0].children[0].children.map(item => ({
+    id: item.id,
+    title: item.title,
+    index: item.index,
+    url: item.url || '',
+    added: Number(item.dateAdded),
+  })));
+  const save = async () => {
+    await page.locator('[data-view="settings"]').click();
+    const file = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#export-bookmarks').click(),
+    ]).then(([item]) => item);
+    return readFileSync(await file.path());
+  };
+  try {
+    const before = await shape();
+    assert.deepEqual(before.map(item => item.id), ['web', 'script', 'data', 'file', 'chrome']);
+    const first = await save();
+    const html = first.toString('utf8');
+    assert.equal((html.match(/<A /g) || []).length, 5);
+    assert.equal((html.match(/<H3/g) || []).length, 0);
+    assert.equal(html.includes('Web &amp; &lt;page&gt;'), true);
+    assert.equal(html.includes('https://scheme-round.example/web?q=1&amp;x=2'), true);
+    assert.equal(html.includes('HREF="javascript:void(0)"'), true);
+    assert.equal(html.includes('HREF="data:text/plain,hello"'), true);
+    assert.equal(html.includes('HREF="file:///tmp/scheme-round.txt"'), true);
+    assert.equal(html.includes('HREF="chrome://bookmarks/"'), true);
+    assert.equal(html.includes('sk-'), false);
+    const webAt = html.indexOf('scheme-round.example/web');
+    const scriptAt = html.indexOf('javascript:void(0)');
+    const dataAt = html.indexOf('data:text/plain,hello');
+    const fileAt = html.indexOf('file:///tmp/scheme-round.txt');
+    const chromeAt = html.indexOf('chrome://bookmarks/');
+    assert.equal(webAt > 0 && webAt < scriptAt && scriptAt < dataAt && dataAt < fileAt && fileAt < chromeAt, true);
+    await page.evaluate(source => { window.__bookmarkImportOffer = { text: source, size: source.length }; }, html);
+    await page.locator('#import-bookmarks').click();
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#import-notice').waitFor();
+    const notice = await page.locator('#import-notice').innerText();
+    assert.match(notice, /1 added/);
+    assert.match(notice, /6 bookmarks/);
+    const after = await shape();
+    assert.equal(after.length, 6);
+    assert.deepEqual(after.slice(0, 5).map(item => item.id), ['web', 'script', 'data', 'file', 'chrome']);
+    assert.deepEqual(after.slice(0, 5).map(item => item.url), before.map(item => item.url));
+    assert.equal(after[5].title, 'Web & <page>');
+    assert.equal(after[5].url, 'https://scheme-round.example/web?q=1&x=2');
+    assert.equal(after.filter(item => /^(javascript:|data:|file:|chrome:)/.test(item.url)).length, 4);
+    assert.equal(after.filter(item => item.title === 'Script page').length, 1);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /新增 1 条/.test(document.querySelector('#import-notice')?.textContent || ''));
+    const zh = await page.locator('#import-notice').innerText();
+    assert.match(zh, /现在一共 6 条/);
+    assert.match(zh, /其中 1 个网址原来就有/);
+    assert.equal(/其中 [234] 个网址原来就有/.test(zh), false);
+    await page.evaluate(() => {
+      const extras = window.testTree[0].children[0].children.filter(item => String(item.id).startsWith('created-'));
+      return Promise.all(extras.map(item => window.chrome.bookmarks.remove(item.id)));
+    });
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => window.testTree[0].children[0].children.length === 5);
+    const second = await save();
+    assert.equal(first.equals(second), true);
+    assert.equal(first.length, second.length);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const kept = await shape();
+    assert.deepEqual(kept.map(item => item.id), ['web', 'script', 'data', 'file', 'chrome']);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.some(url => url.includes('scheme-round.example')), false);
+  } finally {
+    await session.close();
+  }
+});
+
 test('batch move rename stop journey moves only the first bookmark when the destination is renamed before the next one, and a cancel moves none', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
