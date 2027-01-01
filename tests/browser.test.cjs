@@ -46838,3 +46838,81 @@ test('start analysis entry journey names a missing setup and a bad address witho
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('shortcut open success focus journey keeps the assigned key after opening, then the same key in Chinese without another page', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://key-open.example/oak', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://key-open.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => {
+      window.testShortcutCommands = [{ name: '_execute_action', shortcut: 'Alt+Shift+U' }];
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => window.testShortcutCommands };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => /Alt\+Shift\+U/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const open = page.locator('#open-shortcuts');
+    await open.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.testShortcutOpens || []).length === 1);
+    const opened = await page.locator('#shortcut-status').innerText();
+    assert.match(opened, /This Chrome profile opens Bookmark Companion with Alt\+Shift\+U/);
+    assert.equal(/Copied|Could not copy|Could not open|could not be read|has no shortcut/.test(opened), false);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts']);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(context.pages().length, 1);
+    await page.keyboard.press('Tab');
+    const copy = page.locator('#copy-shortcuts');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /Alt\+Shift\+U/.test(document.querySelector('#shortcut-status')?.textContent || '') && /打开 Bookmark Companion/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zh = await page.locator('#shortcut-status').innerText();
+    assert.match(zh, /这个 Chrome 档案用 Alt\+Shift\+U 打开 Bookmark Companion/);
+    assert.equal(/已复制|没能复制|没能打开|读不到|还没有给/.test(zh), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts']);
+    assert.equal(context.pages().length, 1);
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('[data-view="library"]').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#library-list .bookmark-title')].some(node => node.textContent === 'Kept page'));
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /Alt\+Shift\+U/.test(document.querySelector('#shortcut-status')?.textContent || '') && /打开 Bookmark Companion/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('key-open.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
