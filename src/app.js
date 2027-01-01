@@ -237,6 +237,7 @@ function storageWriteKind(kind) {
     view: ['待处理视图', 'the review view'],
     defaults: ['默认显示', 'the view defaults'],
     theme: ['主题', 'the theme'],
+    scope: ['查看范围', 'the folder'],
     empty: ['空文件夹记录', 'the empty-folder record'],
   };
   return names[kind] ? (zh ? names[kind][0] : names[kind][1]) : (zh ? '这项' : 'this');
@@ -311,6 +312,14 @@ function retryStorageWrite(kind) {
     const control = $('#theme-choice');
     if (control && pending?.value) control.value = pending.value;
     return control?.dispatchEvent(new Event('change'));
+  }
+  if (kind === 'scope') {
+    const select = $('#scope-select');
+    if (select && pending?.value) {
+      select.value = pending.value;
+      select.dataset.pendingScope = pending.value;
+    }
+    return select?.dispatchEvent(new Event('change'));
   }
   if (kind === 'preset') {
     const action = pending?.action || 'save';
@@ -11579,7 +11588,7 @@ $('#open-shortcuts').addEventListener('click',()=>openShortcutsPage());
 $('#copy-shortcuts').addEventListener('click',()=>copyShortcutsPage());
 
 $('#scope-select').addEventListener('focus', () => { scopeBeforeChange = $('#scope-select').value || 'all'; });
-$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); if ($('#action-confirm')?.dataset.confirmLive !== 'analysis-one') aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; librarySelectionFollows = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
+$('#scope-select').addEventListener('change',()=>{ holdLibraryDrafts(editorDrafts()); if ($('#action-confirm')?.dataset.confirmLive !== 'analysis-one') aiTargetId = null; const searching = Boolean($('#search-input').value.trim()); const previousId = scopeBeforeChange || 'all'; if (searching && !searchStartedScope) { const previous = scopeFromLoadedTree(previousId); const folder = previousId === 'all' ? null : previous.folders.find(item => item.id === previousId) || folderMap.get(previousId); searchStartedScope = { scopeId: previousId, scope: folder ? (folder.path || folder.title || t('all')) : t('all') }; } const nextScope = storedLibraryScope($('#scope-select').value); $('#scope-select').dataset.pendingScope = nextScope; scopeBeforeChange = nextScope; searchScopeOverride = searching; librarySelectionFollows = searching; const openConfirm = Boolean($('#action-confirm') || $('#health-confirm')); chrome.storage.local.set({ libraryScope: nextScope }).catch(error => { $('#scope-select').value = previousId; if (previousId === 'all') delete $('#scope-select').dataset.pendingScope; else $('#scope-select').dataset.pendingScope = previousId; scopeBeforeChange = previousId; pendingStorageRetry = { kind: 'scope', value: nextScope, scopeId: previousId, scope: libraryScopePath() || libraryScopeName() }; markStorageFailure(error, 'scope', 'scope', previousId, libraryScopePath() || libraryScopeName()); updateScope().catch(() => {}); }); (openConfirm ? refresh() : updateScope()).catch(()=>toast(t('permissionMissing'))); });
 $('#search-input').addEventListener('input',()=>{displayLimit=50;folderLimit=50;searchScopeOverride=false;searchStartedScope=null;librarySelectionFollows=false;renderLibrary();rewriteExportDuplicateStatus();});
 const onLibraryScroll = () => { const list = $('#library-list'); if (!list) return; if (list.dataset.windowed === '1' || libraryWindowList.length > LIBRARY_WINDOW_AFTER) scheduleLibraryWindow(); };
 window.addEventListener('scroll', onLibraryScroll, { passive: true });

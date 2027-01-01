@@ -47628,3 +47628,79 @@ test('assigned shortcut copy success focus journey keeps the copied line after l
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('folder scope persistence journey keeps the previous folder when the write fails, then one retry saves the next folder in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://scope-persist.example/kept', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://scope-persist.example/other', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [{ id: node.id, parentId: node.parentId, index: node.index }] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    assert.equal(await page.locator('#scope-select').inputValue(), 'all');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    const before = await places();
+    await page.evaluate(() => {
+      window.originalStorageSet = window.chrome.storage.local.set;
+      window.chrome.storage.local.set = async items => {
+        if (items && Object.prototype.hasOwnProperty.call(items, 'libraryScope')) {
+          window.scopeWrites = (window.scopeWrites || 0) + 1;
+          if (window.scopeWrites === 1) {
+            const error = new Error('write failed');
+            error.name = 'QuotaExceededError';
+            throw error;
+          }
+        }
+        return window.originalStorageSet(items);
+      };
+    });
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.waitForFunction(() => /Extension storage is nearly full, so the folder was not saved/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /use “Retry this write”/);
+    assert.match(toast, /This line belongs to “All bookmarks”/);
+    assert.match(toast, /Bookmarks were not changed/);
+    assert.equal(toast.includes('Drawer'), false);
+    assert.equal(toast.includes('Shelf'), false);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), 'Retry this write');
+    assert.equal(await page.locator('#toast').getAttribute('data-storage-retry'), 'scope');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'all');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 2);
+    assert.equal(await page.evaluate(() => window.testData.libraryScope || 'all'), 'all');
+    assert.deepEqual(await places(), before);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /插件存储快满了，查看范围这次没有写上/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /这句属于「全部书签」/);
+    assert.match(zh, /书签没有改动/);
+    assert.equal(zh.includes('Drawer'), false);
+    assert.equal(zh.includes('Shelf'), false);
+    assert.equal(await page.locator('#toast [data-toast-action]').innerText(), '重试这次写入');
+    assert.equal(await page.locator('#scope-select').inputValue(), 'all');
+    await page.locator('#toast').getByRole('button', { name: '重试这次写入' }).click();
+    await page.waitForFunction(() => window.testData.libraryScope === 'drawer' && document.querySelector('#scope-select').value === 'drawer');
+    assert.equal(await page.evaluate(() => window.scopeWrites), 2);
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.match(await page.locator('#library-list').innerText(), /Other page/);
+    assert.equal((await page.locator('#library-list').innerText()).includes('Kept page'), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#scope-select').inputValue(), 'drawer');
+    assert.equal(await page.evaluate(() => window.testData.libraryScope), 'drawer');
+    assert.equal(await page.locator('#library-list .bookmark-row').count(), 1);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('scope-persist.example')), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
