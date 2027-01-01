@@ -48134,3 +48134,108 @@ test('narrow organize move layout journey keeps the suggestion row and confirm i
     await session.close();
   }
 });
+
+
+test('batch move rename stop journey moves only the first bookmark when the destination is renamed before the next one, and a cancel moves none', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://rename-stop.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://rename-stop.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://rename-stop.example/reed', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://rename-stop.example/kept', parentId: 'bin', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = {};
+    const folders = {};
+    (function walk(node) {
+      if (node.url) found[node.id] = { parentId: node.parentId, title: node.title };
+      else if (node.id && node.id !== '0') folders[node.id] = node.title;
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return { found, folders };
+  });
+  try {
+    await page.locator('#search-input').fill('rename-stop.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 4 of 4'));
+    const before = await places();
+    assert.deepEqual(Object.fromEntries(Object.entries(before.found).map(([id, item]) => [id, item.parentId])), { oak: 'shelf', elm: 'shelf', reed: 'shelf', kept: 'bin' });
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => /Choose a destination folder first/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /3 bookmarks can move/);
+    assert.match(ask, /1 bookmark already in that folder stays/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /Reed page/);
+    assert.equal(ask.includes('Kept page'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const move = window.chrome.bookmarks.move;
+      window.chrome.bookmarks.move = async (id, dest) => {
+        const moved = await move(id, dest);
+        if (!window.__renameStopDone) {
+          window.__renameStopDone = id;
+          const walk = node => {
+            if (node.id === 'bin') node.title = 'Bin renamed';
+            for (const child of node.children || []) walk(child);
+          };
+          walk(window.testTree[0]);
+        }
+        return moved;
+      };
+    });
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /renamed while these were selected/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Moved 1/);
+    assert.match(toast, /Nothing more was moved/);
+    assert.match(toast, /0 bookmarks that cannot be moved or removed stay/);
+    assert.equal(/Moved [234]/.test(toast.replace('Moved 1', '')), false);
+    assert.equal(/The rest were not moved/.test(toast), false);
+    const after = await places();
+    const movedId = await page.evaluate(() => window.__renameStopDone);
+    assert.equal(after.folders.bin, 'Bin renamed');
+    assert.equal(after.found[movedId].parentId, 'bin');
+    for (const id of ['oak', 'elm', 'reed']) {
+      if (id === movedId) continue;
+      assert.equal(after.found[id].parentId, 'shelf');
+    }
+    assert.equal(after.found.kept.parentId, 'bin');
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /那个目录改了名/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /已经移动 1 条/);
+    assert.match(zh, /后面的没有移动/);
+    assert.match(zh, /不能移动或删除的 0 条留着/);
+    assert.equal(/已经移动 [234] 条/.test(zh), false);
+    assert.deepEqual(await places(), after);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const refreshed = await places();
+    assert.equal(refreshed.folders.bin, 'Bin renamed');
+    assert.equal(refreshed.found[movedId].parentId, 'bin');
+    assert.equal(refreshed.found.kept.parentId, 'bin');
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /rename-stop\.example/.test(url)), false);
+  } finally {
+    await session.close();
+  }
+});
