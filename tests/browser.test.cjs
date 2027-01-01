@@ -45608,3 +45608,96 @@ test('undated folder round trip journey keeps the dated sibling first, omits the
     await session.close();
   }
 });
+
+test('tag organize tidy journey keeps the tag on the moved bookmark, leaves the other folder, and keeps that tag after refresh', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://tag-tidy.example/oak', parentId: 'shelf', index: 0, dateAdded: 5 },
+      { id: 'elm', title: 'Elm page', url: 'https://tag-tidy.example/elm', parentId: 'shelf', index: 1, dateAdded: 4 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'reed', title: 'Reed page', url: 'https://tag-tidy.example/reed', parentId: 'drawer', index: 0, dateAdded: 3 },
+    ] },
+    { id: 'spare', title: 'Spare', parentId: '1', index: 2, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    const walk = node => {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    };
+    walk(window.testTree[0]);
+    return found;
+  });
+  const meta = () => page.evaluate(() => ({
+    reed: window.testData.metadata?.reed || null,
+    oak: window.testData.metadata?.oak || null,
+    elm: window.testData.metadata?.elm || null,
+  }));
+  try {
+    await page.evaluate(() => {
+      window.testData.metadata = { reed: { tags: ['Field'], note: 'reed note stays' } };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="organize"]').click();
+    await page.locator('#organize-list .bookmark-row').first().waitFor();
+    const listed = await page.locator('#organize-list .bookmark-row').count();
+    assert.equal(listed, 1);
+    const row = page.locator('#organize-list .bookmark-row');
+    assert.match(await row.innerText(), /Reed page/);
+    assert.match(await row.innerText(), /Field/);
+    assert.match(await row.innerText(), /Bookmarks bar \/ Shelf/);
+    assert.doesNotMatch(await row.innerText(), /Oak page|Elm page|Spare/);
+    const before = await places();
+    await row.getByRole('button', { name: 'Move' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const canceled = await page.locator('#action-confirm').innerText();
+    assert.match(canceled, /Reed page/);
+    assert.match(canceled, /Bookmarks bar \/ Drawer/);
+    assert.match(canceled, /Bookmarks bar \/ Shelf/);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.deepEqual((await meta()).reed.tags, ['Field']);
+    assert.equal((await meta()).reed.note, 'reed note stays');
+    assert.equal(await page.locator('#organize-list .bookmark-row').count(), 1);
+    const again = page.locator('#organize-list .bookmark-row');
+    await again.getByRole('button', { name: 'Move' }).click();
+    await page.locator('#action-confirm').waitFor();
+    const ask = await page.locator('#action-confirm').innerText();
+    assert.match(ask, /Reed page/);
+    assert.doesNotMatch(ask, /Oak page|Elm page|Spare/);
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => window.testTree[0].children[0].children.find(item => item.id === 'shelf').children.some(item => item.id === 'reed'));
+    const moved = await places();
+    assert.equal(moved.find(item => item.id === 'reed').parentId, 'shelf');
+    assert.equal(moved.find(item => item.id === 'oak').parentId, 'shelf');
+    assert.equal(moved.find(item => item.id === 'elm').parentId, 'shelf');
+    const kept = await meta();
+    assert.deepEqual(kept.reed.tags, ['Field']);
+    assert.equal(kept.reed.note, 'reed note stays');
+    assert.equal(kept.oak, null);
+    assert.equal(kept.elm, null);
+    await page.locator('[data-view="library"]').click();
+    await page.locator('#scope-select').selectOption('shelf');
+    await page.locator('#search-input').fill('Field');
+    await page.waitForFunction(() => document.querySelectorAll('#library-list .bookmark-row').length === 1);
+    assert.match(await page.locator('#library-list').innerText(), /Reed page/);
+    assert.match(await page.locator('#library-list').innerText(), /Field/);
+    assert.doesNotMatch(await page.locator('#library-list').innerText(), /Oak page|Elm page/);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('#scope-select').selectOption('shelf');
+    const after = await places();
+    assert.equal(after.find(item => item.id === 'reed').parentId, 'shelf');
+    assert.deepEqual((await meta()).reed.tags, ['Field']);
+    assert.equal((await meta()).reed.note, 'reed note stays');
+    assert.equal(await page.evaluate(() => window.testTree[0].children[0].children.some(item => item.id === 'spare' && !(item.children || []).length)), true);
+    assert.equal(session.requests.some(url => url.includes('tag-tidy.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
