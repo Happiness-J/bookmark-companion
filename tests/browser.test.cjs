@@ -49124,6 +49124,107 @@ test('narrow selected organize layout journey keeps the suggestion tools and con
   }
 });
 
+test('batch move address stop journey moves only the first bookmark when the next address changes before the move, and a cancel moves none', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://addr-stop.example/oak', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'elm', title: 'Elm page', url: 'https://addr-stop.example/elm', parentId: 'shelf', index: 1, dateAdded: 3 },
+      { id: 'reed', title: 'Reed page', url: 'https://addr-stop.example/reed', parentId: 'shelf', index: 2, dateAdded: 2 },
+    ] },
+    { id: 'bin', title: 'Bin', parentId: '1', index: 1, children: [] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const found = [];
+    (function walk(node) {
+      if (node.url) found.push({ id: node.id, parentId: node.parentId, title: node.title, url: node.url });
+      for (const child of node.children || []) walk(child);
+    })(window.testTree[0]);
+    return found.sort((left, right) => left.id.localeCompare(right.id));
+  });
+  try {
+    await page.locator('#search-input').fill('addr-stop.example');
+    await page.waitForFunction(() => (document.querySelector('#library-count')?.textContent || '').includes('Showing 3 of 3'));
+    const before = await places();
+    assert.equal(before.length, 3);
+    assert.equal(before.every(item => item.parentId === 'shelf'), true);
+    await page.locator('#search-move-listed').click();
+    await page.waitForFunction(() => /Choose a destination folder first/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    const dialog = page.locator('#action-confirm');
+    await dialog.waitFor();
+    const ask = await dialog.innerText();
+    assert.match(ask, /3 bookmarks can move/);
+    assert.match(ask, /Oak page/);
+    assert.match(ask, /Elm page/);
+    assert.match(ask, /Reed page/);
+    assert.equal(ask.includes('Kept page'), false);
+    await page.clickConfirm(false);
+    await page.waitForFunction(() => /Nothing was changed/.test(document.querySelector('#toast')?.textContent || ''));
+    assert.deepEqual(await places(), before);
+    assert.equal(await page.locator('#action-confirm').count(), 0);
+    await page.evaluate(() => {
+      const set = window.chrome.storage.local.set.bind(window.chrome.storage.local);
+      window.chrome.storage.local.set = async value => {
+        const result = await set(value);
+        const pending = Array.isArray(value?.history) && value.history.some(item => item?.state === 'pending' && item?.searchBatchKind === 'move');
+        if (pending && !window.__addrStopShifted) {
+          window.__addrStopShifted = value.history.find(item => item?.state === 'pending')?.bookmarkId || '';
+          const walk = node => {
+            if (node.url && node.id !== window.__addrStopShifted) node.url = `${node.url}-shifted`;
+            for (const child of node.children || []) walk(child);
+          };
+          walk(window.testTree[0]);
+        }
+        return result;
+      };
+    });
+    await page.locator('#search-move-folder').selectOption('bin');
+    await page.locator('#search-move-listed').click();
+    await page.locator('#action-confirm').waitFor();
+    await page.clickConfirm(true);
+    await page.waitForFunction(() => /The rest were not moved/.test(document.querySelector('#toast')?.textContent || ''));
+    const toast = await page.locator('#toast').innerText();
+    assert.match(toast, /Moved 1/);
+    assert.match(toast, /The rest were not moved/);
+    assert.match(toast, /0 bookmarks that cannot be moved or removed stay/);
+    assert.equal(/Moved [23]/.test(toast), false);
+    assert.equal(/Move status is uncertain|Could not move/.test(toast), false);
+    const after = await places();
+    const moved = after.filter(item => item.parentId === 'bin');
+    const stayed = after.filter(item => item.parentId === 'shelf');
+    assert.equal(moved.length, 1);
+    assert.equal(stayed.length, 2);
+    assert.equal(moved[0].url.endsWith('-shifted'), false);
+    assert.equal(stayed.every(item => item.url.endsWith('-shifted')), true);
+    const shifted = await page.evaluate(() => window.__addrStopShifted);
+    assert.equal(moved[0].id, shifted);
+    await page.locator('[data-view="activity"]').click();
+    await page.locator('#activity-list .bookmark-row').first().waitFor();
+    const activity = await page.locator('#activity-list').innerText();
+    assert.match(activity, /Moved “/);
+    assert.match(activity, /1 row that can be undone/);
+    assert.equal(/still needs a look/.test(activity), false);
+    assert.equal(await page.locator('#activity-list .bookmark-row button').count(), 1);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /后面的没有移动/.test(document.querySelector('#toast')?.textContent || ''));
+    const zh = await page.locator('#toast').innerText();
+    assert.match(zh, /已经移动 1 条/);
+    assert.match(zh, /后面的没有移动/);
+    assert.match(zh, /不能移动或删除的 0 条留着/);
+    assert.equal(/已经移动 [23] 条/.test(zh), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    assert.deepEqual(await places(), after);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => /addr-stop\.example/.test(url)), false);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
 test('address search filter combo journey keeps the folder until the address search changes, then added-since still leaves the old address out', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const cutoff = 1700000000000;
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
