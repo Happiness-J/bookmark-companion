@@ -47424,3 +47424,121 @@ test('tag folder accept journey keeps the tag count from the folder it started a
     assert.deepEqual(session.errors, []);
   } finally { await session.close(); }
 });
+
+test('resume analysis entry journey names a missing setup and a bad address without resuming the saved batch', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'guide', title: 'Guide page', url: 'https://resume-entry.example/guide', parentId: 'shelf', index: 0, dateAdded: 4 },
+      { id: 'aside', title: 'Aside page', url: 'https://resume-entry.example/aside', parentId: 'shelf', index: 1, dateAdded: 3 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'other', title: 'Other page', url: 'https://resume-entry.example/other', parentId: 'drawer', index: 0, dateAdded: 2 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const page = session.page;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url ? [[node.id, node.parentId, node.url]] : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    const before = await places();
+    await page.evaluate(() => {
+      localStorage.setItem('bookmark-companion-test-store', JSON.stringify({
+        language: 'en',
+        analysisJob: {
+          version: 1,
+          jobId: 'resume-entry-job',
+          scopeId: 'shelf',
+          modelId: JSON.stringify(['http://127.0.0.1:9/v1', 'resume-model']),
+          includePageContent: false,
+          bookmarks: [
+            { id: 'guide', title: 'Guide page', url: 'https://resume-entry.example/guide', parentId: 'shelf', path: 'Bookmarks bar / Shelf' },
+            { id: 'aside', title: 'Aside page', url: 'https://resume-entry.example/aside', parentId: 'shelf', path: 'Bookmarks bar / Shelf' },
+          ],
+          pending: [],
+          processing: [],
+          complete: [],
+          failed: [{ batchIndex: 0, code: 'cancelled' }],
+        },
+      }));
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.__aiCalls = 0;
+      window.fetch = (url) => {
+        const href = String(url);
+        if (href.startsWith(location.origin)) return window.__nativeFetch(url);
+        window.__aiCalls += 1;
+        return Promise.reject(new TypeError('unexpected'));
+      };
+    });
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#advanced-settings').evaluate(node => { node.open = true; });
+    await page.locator('#scope-select').selectOption('drawer');
+    await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('This is “Resume”') && (document.querySelector('#toast')?.textContent || '').includes('did not resume'));
+    const missing = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missing, /address, model and key are still missing/);
+    assert.match(missing, /This is “Resume”/);
+    assert.match(missing, /The saved progress stays/);
+    assert.match(missing, /This did not resume it and nothing was sent/);
+    assert.match(missing, /Bookmarks were not changed/);
+    assert.equal(/Retry failures|did not start|Fill in whichever is empty/.test(missing), false);
+    assert.equal(await page.locator('#resume-analysis').innerText(), 'Resume');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'ai-endpoint');
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.deepEqual(await page.evaluate(() => window.testData.analysisJob.failed.map(item => item.code)), ['cancelled']);
+    assert.deepEqual(await page.evaluate(() => window.testData.analysisJob.pending), []);
+    await page.locator('#ai-endpoint').fill('ftp://model.example/v1');
+    await page.locator('#ai-model').fill('resume-model');
+    await page.locator('#ai-key').fill('resume-fake-key');
+    await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => /not a usable http/.test(document.querySelector('#ai-status')?.textContent || ''));
+    const badAddress = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(badAddress, /not a usable http/);
+    assert.match(badAddress, /Nothing was sent/);
+    assert.equal(badAddress.includes('resume-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    await page.locator('#ai-endpoint').fill('http://model.example/v1');
+    await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('This is “Resume”') && (document.querySelector('#toast')?.textContent || '').includes('did not resume'));
+    const unusable = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(unusable, /That address or model cannot be used/);
+    assert.match(unusable, /This is “Resume”/);
+    assert.match(unusable, /The saved progress stays/);
+    assert.match(unusable, /This did not resume it and nothing was sent/);
+    assert.equal(/Analysis did not start|Retry failures/.test(unusable), false);
+    assert.equal(unusable.includes('resume-fake-key'), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.deepEqual(await page.evaluate(() => window.testData.analysisJob.failed.map(item => [item.batchIndex, item.code])), [[0, 'cancelled']]);
+    assert.deepEqual(await page.evaluate(() => window.testData.analysisJob.complete), []);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => document.documentElement.lang === 'zh-CN' && (document.querySelector('#ai-status')?.textContent || '').includes('继续任务'));
+    const unusableZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(unusableZh, /这个地址或模型没法用/);
+    assert.match(unusableZh, /这是「继续任务」/);
+    assert.match(unusableZh, /已保存的进度还在，这次没有继续，也没有发送/);
+    assert.match(unusableZh, /书签没有改动/);
+    assert.equal(/这次没有开始分析|重试失败项/.test(unusableZh), false);
+    assert.equal(unusableZh.includes('resume-fake-key'), false);
+    await page.locator('#ai-key').fill('');
+    await page.locator('#resume-analysis').click();
+    await page.waitForFunction(() => (document.querySelector('#ai-status')?.textContent || '').includes('还缺密钥') && (document.querySelector('#toast')?.textContent || '').includes('没有继续'));
+    const missingZh = `${await page.locator('#ai-status').innerText()} ${await page.locator('#toast').innerText()}`;
+    assert.match(missingZh, /还缺密钥/);
+    assert.match(missingZh, /这是「继续任务」/);
+    assert.match(missingZh, /已保存的进度还在/);
+    assert.equal(/先补上缺的那一项，再点分析/.test(missingZh), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'ai-key');
+    const progress = await page.locator('#analysis-progress').innerText();
+    assert.match(progress, /Shelf/);
+    assert.equal(/Drawer/.test(progress), false);
+    assert.equal(await page.evaluate(() => window.__aiCalls), 0);
+    assert.deepEqual(await places(), before);
+    assert.equal(session.requests.some(url => url.includes('resume-entry.example')), false);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
