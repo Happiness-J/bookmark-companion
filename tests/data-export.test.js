@@ -159,6 +159,30 @@ test('an empty library still exports every section and the same clock as the fil
   assert.equal(text.includes('semanticIndex'), false);
 });
 
+test('export docs state and omit any API key or key field from payload', () => {
+  const payload = buildExportPayload({
+    profiles: [
+      { id: 'plain', name: 'Plain' },
+      { id: 'keyed', name: 'Keyed', apiKey: 'not-a-real-key', key: 'also-not-real' },
+    ],
+    metadata: {
+      a: { note: 'Keep', summary: 'Summary', tags: ['one'] },
+      b: { note: 'Keep', apiKey: 'stored-note-key', key: 'stored-note-key-2' },
+    },
+  }, new Date('2026-12-24T01:02:00.000Z'));
+  assert.equal(payload.profiles.length, 1);
+  assert.equal('apiKey' in payload.profiles[0], false);
+  assert.equal('key' in payload.profiles[0], false);
+  assert.deepEqual(payload.metadata, {
+    a: { note: 'Keep', summary: 'Summary', tags: ['one'] },
+    b: { note: 'Keep' },
+  });
+  const text = serializeExportPayload(payload);
+  assert.equal(text.includes('not-a-real-key'), false);
+  assert.equal(text.includes('also-not-real'), false);
+  assert.equal(text.includes('stored-note-key'), false);
+});
+
 test('clear confirmation counts notes, summaries, tags and the whole index separately', () => {
   const counts = clearDataCounts({
     metadata: {

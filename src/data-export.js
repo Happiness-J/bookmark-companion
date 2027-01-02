@@ -42,6 +42,7 @@ function readableMetadataEntry(entry) {
     if (tags.length) next.tags = tags;
     else delete next.tags;
   }
+if ('apiKey' in next || 'key' in next) { delete next.apiKey; delete next.key; }
   const keptField = (typeof next.note === 'string' && next.note.trim())
     || (typeof next.summary === 'string' && next.summary.trim())
     || (Array.isArray(next.tags) && next.tags.length);
