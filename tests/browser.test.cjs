@@ -46096,6 +46096,94 @@ test('unread shortcut focus journey keeps the unreadable key after copy and open
   }
 });
 
+test('unread shortcut copy success focus journey keeps the copied line after leaving the button, then returns to the unread line in both languages without another page', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://unread-copy.example/oak', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://unread-copy.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => {
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => { throw new Error('commands unreadable'); } };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => /could not be read/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const unread = await page.locator('#shortcut-status').innerText();
+    assert.match(unread, /The shortcut for this Chrome profile could not be read/);
+    assert.equal(/Alt\+|has no shortcut|Copied|Could not/.test(unread), false);
+    const copy = page.locator('#copy-shortcuts');
+    await copy.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Copied\. Paste it into the address bar/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const copied = await page.locator('#shortcut-status').innerText();
+    assert.match(copied, /Copied\. Paste it into the address bar/);
+    assert.equal(/could not be read|has no shortcut|Alt\+|Could not/.test(copied), false);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'chrome://extensions/shortcuts');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens), []);
+    assert.equal(context.pages().length, 1);
+    await page.keyboard.press('Shift+Tab');
+    const open = page.locator('#open-shortcuts');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.match(await page.locator('#shortcut-status').innerText(), /Copied\. Paste it into the address bar/);
+    await page.keyboard.press('Tab');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    assert.equal(/could not be read|Alt\+/.test(await page.locator('#shortcut-status').innerText()), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已复制。粘贴到地址栏即可/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhCopied = await page.locator('#shortcut-status').innerText();
+    assert.match(zhCopied, /已复制。粘贴到地址栏即可/);
+    assert.equal(/读不到|还没有给|Alt\+|没能复制|没能打开/.test(zhCopied), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens), []);
+    assert.equal(context.pages().length, 1);
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /读不到这个 Chrome 档案里的快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhUnread = await page.locator('#shortcut-status').innerText();
+    assert.match(zhUnread, /读不到这个 Chrome 档案里的快捷键/);
+    assert.equal(/Alt\+|已复制|没能复制|没能打开|还没有给/.test(zhUnread), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /could not be read/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const enUnread = await page.locator('#shortcut-status').innerText();
+    assert.match(enUnread, /The shortcut for this Chrome profile could not be read/);
+    assert.equal(/Copied|Alt\+|has no shortcut|Could not/.test(enUnread), false);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /could not be read/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.match(await page.locator('#shortcut-status').innerText(), /The shortcut for this Chrome profile could not be read/);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('unread-copy.example')), false);
+  } finally { await session.close(); }
+});
+
 test('restore defaults persistence journey keeps the changed view when the write fails, then one retry saves the defaults in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
