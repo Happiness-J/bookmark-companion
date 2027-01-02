@@ -391,3 +391,10 @@ test('the action shortcut avoids the browser bookmark accelerator', async () => 
   assert.equal(command.suggested_key.mac, 'MacCtrl+Shift+U');
   assert.equal(JSON.stringify(manifest).includes('Alt+Shift+B'), false);
 });
+
+test('the extension version matches package.json', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.version, pkg.version);
+});
