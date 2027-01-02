@@ -49500,3 +49500,88 @@ test('tag empty folder tidy journey keeps the tag after hiding one empty folder 
     await session.close();
   }
 });
+
+test('unassigned shortcut copy success focus journey keeps the empty key after copy, leaves focus on copy, and stays unassigned in Chinese', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
+      { id: 'oak', title: 'Oak page', url: 'https://empty-copy.example/oak', parentId: 'shelf', index: 0, dateAdded: 2 },
+    ] },
+    { id: 'drawer', title: 'Drawer', parentId: '1', index: 1, children: [
+      { id: 'kept', title: 'Kept page', url: 'https://empty-copy.example/kept', parentId: 'drawer', index: 0, dateAdded: 1 },
+    ] },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 1280, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  const places = () => page.evaluate(() => {
+    const walk = node => node.url
+      ? [{ id: node.id, title: node.title, url: node.url, parentId: node.parentId }]
+      : (node.children || []).flatMap(walk);
+    return walk(window.testTree[0]);
+  });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await context.addInitScript(() => {
+      window.testShortcutCommands = [{ name: '_execute_action', shortcut: '' }];
+      window.testShortcutOpens = [];
+      const install = () => {
+        window.chrome.commands = { getAll: async () => window.testShortcutCommands };
+        window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+        window.chrome.tabs.create = async options => {
+          window.testShortcutOpens.push(options);
+          return { id: window.testShortcutOpens.length, ...options };
+        };
+      };
+      install();
+    });
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    const before = await places();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => /has no shortcut/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const empty = await page.locator('#shortcut-status').innerText();
+    assert.match(empty, /This Chrome profile has no shortcut for Open Bookmark Companion yet/);
+    assert.equal(/Alt\+|Copied|Could not|could not be read/.test(empty), false);
+    const copy = page.locator('#copy-shortcuts');
+    await copy.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /Copied/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const copied = await page.locator('#shortcut-status').innerText();
+    assert.match(copied, /Copied\. Paste it into the address bar/);
+    assert.equal(/has no shortcut|Alt\+|Could not|could not be read/.test(copied), false);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'chrome://extensions/shortcuts');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Shift+Tab');
+    const open = page.locator('#open-shortcuts');
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await copy.evaluate(node => document.activeElement === node), true);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /已复制。粘贴到地址栏即可/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhCopied = await page.locator('#shortcut-status').innerText();
+    assert.match(zhCopied, /已复制。粘贴到地址栏即可/);
+    assert.equal(/还没有给|Alt\+|没能复制|读不到/.test(zhCopied), false);
+    assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'language-toggle');
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /还没有给「打开 Bookmark Companion」分配快捷键/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const zhEmpty = await page.locator('#shortcut-status').innerText();
+    assert.match(zhEmpty, /这个 Chrome 档案还没有给「打开 Bookmark Companion」分配快捷键/);
+    assert.equal(/Alt\+|已复制|没能复制|读不到/.test(zhEmpty), false);
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /has no shortcut/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const enEmpty = await page.locator('#shortcut-status').innerText();
+    assert.match(enEmpty, /This Chrome profile has no shortcut for Open Bookmark Companion yet/);
+    assert.equal(/Copied|Alt\+/.test(enEmpty), false);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens), []);
+    assert.equal(context.pages().length, 1);
+    await page.reload();
+    await page.locator('#workspace').waitFor({ state: 'visible' });
+    await page.locator('[data-view="settings"]').click();
+    await page.waitForFunction(() => /has no shortcut/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.match(await page.locator('#shortcut-status').innerText(), /This Chrome profile has no shortcut for Open Bookmark Companion yet/);
+    assert.deepEqual(await places(), before);
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.requests.every(url => url.startsWith(`http://127.0.0.1:${session.port}/`)), true);
+    assert.equal(session.requests.some(url => url.includes('empty-copy.example')), false);
+  } finally { await session.close(); }
+});
