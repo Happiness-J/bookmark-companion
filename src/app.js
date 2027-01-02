@@ -238,6 +238,7 @@ function storageWriteKind(kind) {
     defaults: ['默认显示', 'the view defaults'],
     theme: ['主题', 'the theme'],
     scope: ['查看范围', 'the folder'],
+    search: ['搜索页提醒', 'the search reminder'],
     empty: ['空文件夹记录', 'the empty-folder record'],
   };
   return names[kind] ? (zh ? names[kind][0] : names[kind][1]) : (zh ? '这项' : 'this');
@@ -325,6 +326,7 @@ function retryStorageWrite(kind) {
     }
     return select?.dispatchEvent(new Event('change'));
   }
+  if (kind === 'search') return toggleSearch({ confirmed: true });
   if (kind === 'preset') {
     const action = pending?.action || 'save';
     if (pending?.name != null) $('#local-preset-name').value = pending.name;
@@ -9417,18 +9419,27 @@ async function syncSearchReminder() {
   await renderPermissionStatus();
   return searchReminderActive;
 }
-async function toggleSearch() {
+async function toggleSearch({ confirmed = false } = {}) {
   if (searchEnabled && searchReminderActive) {
+    try { await chrome.storage.local.set({ searchEnabled: false }); }
+    catch (error) {
+      pendingStorageRetry = { kind: 'search', value: false };
+      paintSearchToggle();
+      await renderPermissionStatus();
+      markStorageFailure(error, 'search', 'search');
+      return;
+    }
     searchEnabled = false;
     searchReminderActive = false;
-    await chrome.storage.local.set({ searchEnabled });
     try { await chrome.scripting.unregisterContentScripts({ ids:['bookmark-search'] }); } catch { /* Already unregistered. */ }
     paintSearchToggle();
     await renderPermissionStatus();
     return toast(searchDisabledCopy(), { key: 'searchDisabled' });
   }
-  const accepted = await confirmAction({ title: t('confirmSearch'), titleKey: 'confirmSearch', body: t('searchPrivacy'), bodyKey: 'searchPrivacy' });
-  if (!accepted) return;
+  if (!confirmed) {
+    const accepted = await confirmAction({ title: t('confirmSearch'), titleKey: 'confirmSearch', body: t('searchPrivacy'), bodyKey: 'searchPrivacy' });
+    if (!accepted) return;
+  }
   const engines = [
     {id:'google',origin:'https://www.google.com/*',match:'https://www.google.com/search*'},
     {id:'bing',origin:'https://www.bing.com/*',match:'https://www.bing.com/search*'},
@@ -9442,9 +9453,17 @@ async function toggleSearch() {
     const scripts = await chrome.scripting.getRegisteredContentScripts({ ids:['bookmark-search'] });
     if (scripts.length) await chrome.scripting.unregisterContentScripts({ids:['bookmark-search']});
     await chrome.scripting.registerContentScripts([{ id:'bookmark-search', matches:engines.map(item=>item.match), js:['src/search-content.js'], runAt:'document_idle', persistAcrossSessions:true }]);
+    try { await chrome.storage.local.set({ searchEnabled: true, searchEngines: engines.map(item=>item.id) }); }
+    catch (error) {
+      try { await chrome.scripting.unregisterContentScripts({ ids:['bookmark-search'] }); } catch { /* Already unregistered. */ }
+      pendingStorageRetry = { kind: 'search', value: true };
+      paintSearchToggle();
+      await renderPermissionStatus();
+      markStorageFailure(error, 'search', 'search');
+      return;
+    }
     searchEnabled = true;
     searchReminderActive = true;
-    await chrome.storage.local.set({ searchEnabled, searchEngines:engines.map(item=>item.id) });
     paintSearchToggle();
     await renderPermissionStatus();
     toast(t('searchEnabled'), { key: 'searchEnabled' });

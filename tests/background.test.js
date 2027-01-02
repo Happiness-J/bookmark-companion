@@ -392,9 +392,12 @@ test('the action shortcut avoids the browser bookmark accelerator', async () => 
   assert.equal(JSON.stringify(manifest).includes('Alt+Shift+B'), false);
 });
 
-test('the extension version matches package.json', async () => {
+test('the extension version matches package.json and package-lock.json', async () => {
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
   assert.equal(manifest.version, pkg.version);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[''].version, pkg.version);
 });
