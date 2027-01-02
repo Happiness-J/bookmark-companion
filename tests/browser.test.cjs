@@ -42236,6 +42236,72 @@ test('shortcut focus journey keeps the assigned key after copy and open failures
   }
 });
 
+test('unreadable shortcut journey opens the shortcuts page without inventing a key and keeps the could-not-read note in both languages, then returns focus without a real tab', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
+  const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
+    { id: 'unknown-page', title: 'Unknown page', url: 'https://unknown-open.example/page', parentId: '1', index: 0, dateAdded: 1 },
+  ] }] }];
+  const session = await openFakeLibrary(tree, { width: 390, lang: 'en', language: 'en' });
+  const { page, context } = session;
+  try {
+    await page.evaluate(() => {
+      window.testShortcutCommands = null;
+      window.testShortcutOpens = [];
+      window.chrome.commands = { getAll: async () => window.testShortcutCommands };
+      window.chrome.tabs = window.chrome.tabs || { query: async () => [] };
+      window.chrome.tabs.create = async options => {
+        window.testShortcutOpens.push(options);
+        return { id: window.testShortcutOpens.length, ...options };
+      };
+    });
+    await page.locator('#refresh-button').click();
+    await page.locator('[data-view="settings"]').click();
+    await page.locator('#shortcut-status').waitFor();
+    await page.waitForFunction(() => (document.querySelector('#shortcut-status')?.textContent || '').includes('could not be read'));
+    const unknownEn = await page.locator('#shortcut-status').innerText();
+    assert.match(unknownEn, /could not be read/);
+    assert.equal(/opens Bookmark Companion with/.test(unknownEn), false);
+    assert.equal(/no shortcut/.test(unknownEn), false);
+    const open = page.locator('#open-shortcuts');
+    await open.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.testShortcutOpens || []).length === 1);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts']);
+    const afterOpenEn = await page.locator('#shortcut-status').innerText();
+    assert.match(afterOpenEn, /could not be read/);
+    assert.equal(/opens Bookmark Companion with/.test(afterOpenEn), false);
+    assert.equal(/no shortcut/.test(afterOpenEn), false);
+    assert.equal(/Could not open/.test(afterOpenEn), false);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(context.pages().length, 1);
+    await page.locator('#refresh-button').click();
+    await page.waitForFunction(() => /could not be read/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    await page.locator('#language-toggle').click();
+    await page.waitForFunction(() => /读不到/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    const unknownZh = await page.locator('#shortcut-status').innerText();
+    assert.match(unknownZh, /读不到这个 Chrome 档案里的快捷键/);
+    assert.equal(unknownZh.includes('打开 Bookmark Companion'), false);
+    assert.equal(unknownZh.includes('还没有给'), false);
+    await open.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window.testShortcutOpens || []).length === 2);
+    assert.deepEqual(await page.evaluate(() => window.testShortcutOpens.map(item => item.url)), ['chrome://extensions/shortcuts', 'chrome://extensions/shortcuts']);
+    await page.waitForFunction(() => /读不到/.test(document.querySelector('#shortcut-status')?.textContent || ''));
+    assert.match(await page.locator('#shortcut-status').innerText(), /读不到/);
+    assert.equal(await open.evaluate(node => document.activeElement === node), true);
+    assert.equal(context.pages().length, 1);
+    const treeIds = await page.evaluate(() => {
+      const found = [];
+      (function walk(node) { if (node.url) found.push(node.id); for (const child of node.children || []) walk(child); })(window.testTree[0]);
+      return found;
+    });
+    assert.deepEqual(treeIds, ['unknown-page']);
+    assert.equal(session.requests.some(url => url.includes('unknown-open.example')), false);
+    assert.deepEqual(session.errors, []);
+  } finally {
+    await session.close();
+  }
+});
+
 test('settings persistence journey keeps a failed theme on the previous choice, then one retry saves it in both languages', { skip: (!playwright || !chromePath) && 'playwright-core and a local Chrome binary are required', timeout: 90000 }, async () => {
   const tree = [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks bar', parentId: '0', children: [
     { id: 'shelf', title: 'Shelf', parentId: '1', index: 0, children: [
